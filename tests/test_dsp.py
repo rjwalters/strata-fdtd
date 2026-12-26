@@ -672,8 +672,13 @@ class TestImports:
 
     def test_import_from_top_level(self):
         """Test DSP classes can be imported from strata_fdtd."""
-        from strata_fdtd import Crossover, DelayedWaveform, FilteredWaveform
-        from strata_fdtd import ParametricEQ, ThreeWayCrossover
+        from strata_fdtd import (
+            Crossover,
+            DelayedWaveform,
+            FilteredWaveform,
+            ParametricEQ,
+            ThreeWayCrossover,
+        )
 
         assert Crossover is not None
         assert DelayedWaveform is not None
@@ -686,7 +691,6 @@ class TestImports:
         from strata_fdtd.dsp import (
             Crossover,
             DelayedWaveform,
-            EQBand,
             EQWaveform,
             FilteredWaveform,
             ParametricEQ,
@@ -695,6 +699,11 @@ class TestImports:
         )
 
         assert Crossover is not None
+        assert DelayedWaveform is not None
+        assert FilteredWaveform is not None
+        assert ParametricEQ is not None
+        assert ThreeWayCrossover is not None
+        assert EQWaveform is not None
         assert EQBand is not None
         assert create_baffle_step_compensation is not None
 

@@ -9,6 +9,7 @@
  * - https://en.wikipedia.org/wiki/Reverberation_time
  */
 
+import AcousticsWorker from "../workers/acoustics.worker?worker&inline";
 import { nextPowerOf2 } from "./fft";
 
 // =============================================================================
@@ -658,10 +659,7 @@ function getAcousticsWorker(): Worker | null {
 
   if (!acousticsWorker) {
     try {
-      acousticsWorker = new Worker(
-        new URL("../workers/acoustics.worker.ts", import.meta.url),
-        { type: "module" }
-      );
+      acousticsWorker = new AcousticsWorker();
 
       acousticsWorker.onmessage = (event: MessageEvent<AcousticsWorkerMessage>) => {
         const message = event.data;
