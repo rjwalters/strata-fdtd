@@ -5,6 +5,7 @@
  * in a background thread to avoid blocking the main thread.
  */
 
+import DataWorker from "../workers/dataWorker?worker&inline";
 import { useRef, useEffect, useCallback } from "react";
 import type {
   DownsampleOptions,
@@ -52,10 +53,7 @@ export function useDataWorker(): UseDataWorkerReturn {
   useEffect(() => {
     try {
       // Create worker using Vite's worker import syntax
-      const worker = new Worker(
-        new URL("@/workers/dataWorker.ts", import.meta.url),
-        { type: "module" }
-      );
+      const worker = new DataWorker();
 
       worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
         const response = event.data;

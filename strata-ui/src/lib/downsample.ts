@@ -258,6 +258,7 @@ export function logBinDownsample(
 // Web Worker Support
 // =============================================================================
 
+import DownsampleWorker from "../workers/downsample.worker?worker&inline";
 import type {
   DownsampleWorkerRequest,
   DownsampleWorkerMessage,
@@ -311,10 +312,7 @@ function getDownsampleWorker(): Worker | null {
 
   if (!downsampleWorker) {
     try {
-      downsampleWorker = new Worker(
-        new URL("../workers/downsample.worker.ts", import.meta.url),
-        { type: "module" }
-      );
+      downsampleWorker = new DownsampleWorker();
 
       downsampleWorker.onmessage = (event: MessageEvent<DownsampleWorkerMessage>) => {
         const message = event.data;

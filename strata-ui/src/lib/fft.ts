@@ -677,6 +677,7 @@ export function welchPSD(
 // Web Worker Support
 // =============================================================================
 
+import FftWorker from "../workers/fft.worker?worker&inline";
 import type {
   FFTWorkerRequest,
   FFTWorkerMessage,
@@ -709,10 +710,7 @@ function getFFTWorker(): Worker | null {
 
   if (!fftWorker) {
     try {
-      fftWorker = new Worker(
-        new URL("../workers/fft.worker.ts", import.meta.url),
-        { type: "module" }
-      );
+      fftWorker = new FftWorker();
 
       fftWorker.onmessage = (event: MessageEvent<FFTWorkerMessage>) => {
         const message = event.data;
