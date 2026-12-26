@@ -2080,13 +2080,19 @@ class FDTDSolver:
         """Native C++ implementation of FDTD step.
 
         Uses separate velocity and pressure updates to allow rigid boundary
-        application between phases, matching the Python implementation's order
-        of operations for proper energy conservation.
+        application and native ADE pole updates between phases, matching the
+        Python implementation's order of operations.
         """
+        if self.has_materials:
+            self._update_ade_density_poles()
+
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity(
             self.p, self.vx, self.vy, self.vz, self._coeff_v
         )
+
+        if self.has_materials:
+            self._apply_ade_velocity_correction()
 
         # Phase 2: Apply rigid boundaries (must come AFTER velocity update,
         # BEFORE pressure update to prevent boundary velocities from
@@ -2096,10 +2102,17 @@ class FDTDSolver:
                 self.vx, self.vy, self.vz, self._boundary_cells
             )
 
+        if self.has_materials:
+            self._update_ade_modulus_poles()
+
         # Phase 3: Update pressure from velocity divergence
         _kernels.update_pressure(
             self.p, self.vx, self.vy, self.vz, self.geometry, self._coeff_p
         )
+
+        if self.has_materials:
+            self._apply_ade_pressure_correction()
+            self.p[~self.geometry] = 0.0
 
     def _step_native_nonuniform(self) -> None:
         """Native C++ implementation of FDTD step for nonuniform grids.
@@ -2107,11 +2120,17 @@ class FDTDSolver:
         Uses separate velocity and pressure updates with per-cell spacing
         arrays for variable cell sizes.
         """
+        if self.has_materials:
+            self._update_ade_density_poles()
+
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity_nonuniform(
             self.p, self.vx, self.vy, self.vz,
             self._native_grid_data, self._coeff_v_base
         )
+
+        if self.has_materials:
+            self._apply_ade_velocity_correction()
 
         # Phase 2: Apply rigid boundaries
         if self._boundary_cells is not None:
@@ -2119,11 +2138,18 @@ class FDTDSolver:
                 self.vx, self.vy, self.vz, self._boundary_cells
             )
 
+        if self.has_materials:
+            self._update_ade_modulus_poles()
+
         # Phase 3: Update pressure from velocity divergence
         _kernels.update_pressure_nonuniform(
             self.p, self.vx, self.vy, self.vz, self.geometry,
             self._native_grid_data, self._coeff_p_base
         )
+
+        if self.has_materials:
+            self._apply_ade_pressure_correction()
+            self.p[~self.geometry] = 0.0
 
     def _step_python(self) -> None:
         """Pure Python/NumPy implementation of FDTD step."""
@@ -3124,18 +3150,20 @@ class FDTDSolver:
         # Get max material ID
         max_mat_id = max(self._materials.keys()) if self._materials else 0
 
-        # Initialize material property arrays (index 0 is unused/air)
-        ade_data.rho_inf = [0.0] * (max_mat_id + 1)
-        ade_data.K_inf = [0.0] * (max_mat_id + 1)
-
-        # Populate material properties
+        # Build Python lists first (pybind11 std::vector properties return copies on attribute access!)
+        rho_inf_list = [0.0] * (max_mat_id + 1)
+        k_inf_list = [0.0] * (max_mat_id + 1)
         for mat_id, material in self._materials.items():
-            ade_data.rho_inf[mat_id] = float(material.rho_inf)
-            ade_data.K_inf[mat_id] = float(material.K_inf)
+            rho_inf_list[mat_id] = float(material.rho_inf)
+            k_inf_list[mat_id] = float(material.K_inf)
+        ade_data.rho_inf = rho_inf_list
+        ade_data.K_inf = k_inf_list
 
         # Count poles and assign field indices
         debye_field_idx = 0
         lorentz_field_idx = 0
+        debye_poles_list = []
+        lorentz_poles_list = []
 
         for mat_id, material in self._materials.items():
             for pole in material.poles:
@@ -3151,7 +3179,7 @@ class FDTDSolver:
                     coeffs.beta = float(beta)
                     debye_pole.coeffs = coeffs
 
-                    ade_data.debye_poles.append(debye_pole)
+                    debye_poles_list.append(debye_pole)
                     debye_field_idx += 1
                 else:  # Lorentz
                     lorentz_pole = _kernels.ADELorentzPole()
@@ -3166,9 +3194,11 @@ class FDTDSolver:
                     coeffs.d = float(d)
                     lorentz_pole.coeffs = coeffs
 
-                    ade_data.lorentz_poles.append(lorentz_pole)
+                    lorentz_poles_list.append(lorentz_pole)
                     lorentz_field_idx += 1
 
+        ade_data.debye_poles = debye_poles_list
+        ade_data.lorentz_poles = lorentz_poles_list
         ade_data.n_debye_fields = debye_field_idx
         ade_data.n_lorentz_fields = lorentz_field_idx
 

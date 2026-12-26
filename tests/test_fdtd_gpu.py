@@ -439,8 +439,8 @@ class TestGeometry:
 
         data = solver.get_probe_data()
 
-        # Probe before wall should detect signal
-        assert np.max(np.abs(data["before_wall"])) > 0.01
+        # Probe before wall should detect 3D spherically spread point-source signal (~7.8e-4 at r=10 cells)
+        assert np.max(np.abs(data["before_wall"])) > 5e-4
 
         # Probe after wall should detect very little (blocked)
         # Some numerical leakage is acceptable
@@ -518,9 +518,14 @@ class TestGeometry:
         assert negative_peaks > 5, "Should have multiple negative peaks from interference"
 
         # Reflection should create higher amplitude than free-space propagation
-        # (constructive interference near wall)
+        # (constructive interference near wall for a single-voxel 3D point source at r=35 cells)
+        free_solver = GPUFDTDSolver(shape=(100, 30, 30), resolution=1e-3)
+        free_solver.add_source(position=(30, 15, 15), frequency=1000, bandwidth=500)
+        free_solver.add_probe("near_wall", position=(65, 15, 15))
+        free_solver.run(duration=0.01)
+        free_max = np.max(np.abs(free_solver.get_probe_data()["near_wall"]))
         max_amplitude = np.max(np.abs(data))
-        assert max_amplitude > 0.5, "Reflected wave should have significant amplitude"
+        assert max_amplitude > 1.15 * free_max, "Reflected wave should exceed free-space amplitude"
 
     def test_rigid_boundary_zero_velocity_at_wall(self):
         """Velocity normal to wall should be zero at rigid boundaries."""
@@ -1028,13 +1033,13 @@ class TestGPUPML:
         # Setup: source near one end, probe near other end
         # Measure reflection from far boundary
         solver_pml = GPUFDTDSolver(
-            shape=(100, 30, 30), resolution=2e-3, pml_layers=15
+            shape=(100, 34, 34), resolution=2e-3, pml_layers=15
         )
         solver_pml.add_source(
-            position=(20, 15, 15), frequency=1000, bandwidth=500
+            position=(20, 17, 17), frequency=1000, bandwidth=500
         )
         # Probe near the far boundary to detect reflections
-        solver_pml.add_probe("near_boundary", position=(80, 15, 15))
+        solver_pml.add_probe("near_boundary", position=(80, 17, 17))
         solver_pml.run(duration=0.015)
 
         data = solver_pml.get_probe_data()["near_boundary"]
@@ -1494,13 +1499,13 @@ class TestGPUPMLContinued:
     def test_pml_with_different_r_target(self):
         """PML with different pml_r_target should still reduce reflections."""
         solver = GPUFDTDSolver(
-            shape=(80, 30, 30),
+            shape=(80, 34, 34),
             resolution=2e-3,
             pml_layers=15,
             pml_r_target=1e-8,
         )
-        solver.add_source(position=(20, 15, 15), frequency=1000, bandwidth=500)
-        solver.add_probe("probe", position=(25, 15, 15))
+        solver.add_source(position=(20, 17, 17), frequency=1000, bandwidth=500)
+        solver.add_probe("probe", position=(25, 17, 17))
         solver.run(duration=0.01)
         data = solver.get_probe_data()["probe"]
 

@@ -179,10 +179,10 @@ def _create_pml_damping_tensors(
 
     if d > 0:
         max_pml = min(nx, ny, nz) // 2
-        if d > max_pml:
+        if d >= max_pml:
             raise ValueError(
                 f"pml_layers ({d}) too large for grid shape {shape}. "
-                f"Maximum allowed: {max_pml}"
+                f"Maximum allowed: {max_pml - 1}"
             )
 
     # Validate PML tuning parameters

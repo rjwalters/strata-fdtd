@@ -1361,11 +1361,12 @@ class TestNativeADEKernels:
         resolution = 2e-3
         n_steps = 20
 
-        # Create material (uses Zener model)
+        # Create CFL-stable soft acoustic damping material (uses Zener Debye model)
         material = DampingMaterial(
             name="test_damping",
-            density=1500,
-            youngs_modulus=2e9,
+            density=40.0,
+            youngs_modulus=5e4,
+            poissons_ratio=0.3,
             loss_factor=0.1,
             num_poles=2,
         )
@@ -1395,16 +1396,17 @@ class TestNativeADEKernels:
             solver_py.step()
             solver_nat.step()
 
+        assert np.all(np.isfinite(solver_py.p))
+        assert np.all(np.isfinite(solver_nat.p))
+
         # Compare pressure fields
-        # Allow some tolerance due to floating point differences
         diff = np.abs(solver_py.p - solver_nat.p)
         max_diff = np.max(diff)
         mean_p = np.mean(np.abs(solver_py.p))
+        assert mean_p > 1e-6
 
-        # Relative error should be small
-        if mean_p > 1e-10:
-            rel_error = max_diff / mean_p
-            assert rel_error < 0.01, f"Relative error {rel_error:.2%} too large"
+        rel_error = max_diff / mean_p
+        assert rel_error < 0.01, f"Relative error {rel_error:.2%} too large"
 
     def test_lorentz_pole_with_resonator(self, has_native):
         """Test Lorentz poles with resonator materials."""
