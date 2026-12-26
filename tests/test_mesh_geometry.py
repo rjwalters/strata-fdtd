@@ -11,10 +11,8 @@ import pytest
 from strata_fdtd import (
     PML,
     Box,
-    Difference,
     FDTDSolver,
     GaussianPulse,
-    Sphere,
     TriangleMesh,
     UniformGrid,
     voxelize_solids,
