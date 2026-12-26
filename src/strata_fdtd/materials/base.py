@@ -420,7 +420,7 @@ class AcousticMaterial(ABC):
             Attenuation coefficient in Np/m (nepers per meter)
         """
         k = self.wavenumber(omega)
-        return np.imag(k)
+        return np.abs(np.imag(k))
 
     def attenuation_db_per_meter(
         self, omega: float | NDArray[np.floating]

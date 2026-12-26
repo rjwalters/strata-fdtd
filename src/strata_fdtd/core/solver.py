@@ -69,10 +69,10 @@ from .grid import NonuniformGrid, UniformGrid
 
 if TYPE_CHECKING:
     from strata_fdtd.analysis.weighting import WeightingType
+    from strata_fdtd.geometry.material_assignment import MaterializedGeometry
+    from strata_fdtd.geometry.sdf import SDFPrimitive
 
     from .grid import NonuniformGrid, UniformGrid
-    from .material_geometry import MaterializedGeometry
-    from .sdf import SDFPrimitive
 
 # =============================================================================
 # Native C++ Extension Support
@@ -80,7 +80,7 @@ if TYPE_CHECKING:
 # Try to import the native C++ kernels. If unavailable, fall back to pure Python.
 
 try:
-    from . import _kernels
+    from strata_fdtd import _kernels
 
     _HAS_NATIVE = True
     _NATIVE_VERSION = _kernels.__version__
@@ -128,8 +128,8 @@ def get_native_info() -> dict:
 # Import GPU availability check from fdtd_gpu module
 
 try:
-    from .fdtd_gpu import get_gpu_info
-    from .fdtd_gpu import has_gpu_support as _has_gpu_support
+    from .solver_gpu import get_gpu_info
+    from .solver_gpu import has_gpu_support as _has_gpu_support
 
     _HAS_GPU = _has_gpu_support()
 except ImportError:

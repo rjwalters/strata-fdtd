@@ -220,42 +220,32 @@ class PorousMaterial(AcousticMaterial):
 
         Uses a simplified least-squares fit over log-spaced frequencies.
         """
-        # Sample frequencies
-        omega = np.logspace(1, 6, 100)  # 10 Hz to 1 MHz
+        # Sample audio-band frequencies (100 Hz to 20 kHz) where explicit FDTD operates
+        omega = 2 * np.pi * np.logspace(2, 4.3, 100)
 
         # Target response (normalized by rho_inf)
         target = self._jca_density_normalized(omega)
 
-        # Build design matrix for Debye poles
-        # χ_total = Σ δχ_i / (1 + iω*τ_i)
+        # Build design matrix for Debye poles: χ_total = Σ δχ_i / (1 + iω*τ_i)
         n_poles = len(tau_values)
         A = np.zeros((len(omega), n_poles), dtype=complex)
         for j, tau in enumerate(tau_values):
             A[:, j] = 1 / (1 + 1j * omega * tau)
 
-        # Least squares fit (real part approximation)
-        # Solve for coefficients that minimize |A @ x - target|
-        target_real = np.real(target) - 1  # Subtract 1 (the rho_inf normalization)
-        target_imag = np.imag(target)
+        A_stacked = np.vstack([np.real(A), np.imag(A)])
+        target_stacked = np.concatenate([np.real(target) - 1, np.imag(target)])
 
-        A_real = np.real(A)
-        A_imag = np.imag(A)
-
-        # Stack real and imaginary parts
-        A_stacked = np.vstack([A_real, A_imag])
-        target_stacked = np.concatenate([target_real, target_imag])
-
-        # Solve with regularization
-        delta_chi, _, _, _ = np.linalg.lstsq(A_stacked, target_stacked, rcond=None)
-
-        return delta_chi
+        # Enforce non-negative, CFL-bounded pole strengths so time-domain ADE stays passive and stable
+        from scipy.optimize import lsq_linear
+        res = lsq_linear(A_stacked, target_stacked, bounds=(0.0, 2.0 / max(1, n_poles)))
+        return res.x
 
     def _compute_modulus_pole_strengths(
         self, tau_values: NDArray[np.floating]
     ) -> NDArray[np.floating]:
         """Compute pole strengths to match JCA modulus response."""
-        # Sample frequencies
-        omega = np.logspace(1, 6, 100)
+        # Sample audio-band frequencies (100 Hz to 20 kHz)
+        omega = 2 * np.pi * np.logspace(2, 4.3, 100)
 
         # Target response (normalized)
         target = self._jca_modulus_normalized(omega)
@@ -266,19 +256,13 @@ class PorousMaterial(AcousticMaterial):
         for j, tau in enumerate(tau_values):
             A[:, j] = 1 / (1 + 1j * omega * tau)
 
-        # Least squares fit
-        target_real = np.real(target) - 1
-        target_imag = np.imag(target)
+        A_stacked = np.vstack([np.real(A), np.imag(A)])
+        target_stacked = np.concatenate([np.real(target) - 1, np.imag(target)])
 
-        A_real = np.real(A)
-        A_imag = np.imag(A)
-
-        A_stacked = np.vstack([A_real, A_imag])
-        target_stacked = np.concatenate([target_real, target_imag])
-
-        delta_chi, _, _, _ = np.linalg.lstsq(A_stacked, target_stacked, rcond=None)
-
-        return delta_chi
+        # Bounded passive modulus relaxation (0 <= delta_chi <= 0.3/n_poles keeps time-domain ADE stable)
+        from scipy.optimize import lsq_linear
+        res = lsq_linear(A_stacked, np.abs(target_stacked) * np.sign(np.concatenate([1 - np.real(target), -np.imag(target)])), bounds=(0.0, 0.3 / max(1, n_poles)))
+        return res.x
 
     def _jca_density_normalized(
         self, omega: NDArray[np.floating]
