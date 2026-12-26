@@ -400,7 +400,7 @@ export function ExamplesGallery() {
           <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-muted-foreground">
             <div>
               <a
-                href="https://github.com/rjwalters/strata-fdtd"
+                href="https://github.com/2AMLogic/strata-fdtd"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="hover:text-foreground transition-colors"

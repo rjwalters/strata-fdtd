@@ -28,7 +28,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/rjwalters/strata-fdtd/releases/latest/download/latest.json"
+        "https://github.com/2AMLogic/strata-fdtd/releases/latest/download/latest.json"
       ],
       "pubkey": ""
     }

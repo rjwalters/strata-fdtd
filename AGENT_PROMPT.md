@@ -140,5 +140,5 @@ If you're asked to work on something specific:
 
 **Need more details?** Read `AGENT_ONBOARDING.md` in this repository.
 
-**Repository**: https://github.com/rjwalters/strata-fdtd
+**Repository**: https://github.com/2AMLogic/strata-fdtd
 **Status**: Migration complete, ready for validation and release preparation
