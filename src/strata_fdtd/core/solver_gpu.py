@@ -795,7 +795,7 @@ class GPUFDTDSolver:
         if self.has_materials:
             total_ade_fields = 0
             for mat in self._materials.values():
-                for pole in mat.poles:
+                for pole in mat.fdtd_poles:
                     if pole.is_debye:
                         total_ade_fields += 1  # J only
                     elif pole.is_lorentz:
@@ -828,7 +828,7 @@ class GPUFDTDSolver:
         for material_id, material in self._materials.items():
             self._ade_fields[material_id] = {}
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 # Debye poles need one auxiliary field J
                 if pole.is_debye:
                     J = _torch.zeros(
@@ -863,7 +863,7 @@ class GPUFDTDSolver:
             # Get mask for this material
             mask = self._material_id == material_id
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "density":
                     continue
 
@@ -899,7 +899,7 @@ class GPUFDTDSolver:
             # Get mask for this material
             mask = self._material_id == material_id
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "modulus":
                     continue
 
@@ -943,7 +943,7 @@ class GPUFDTDSolver:
         for material_id, material in self._materials.items():
             rho_inf = material.rho_inf
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "density":
                     continue
 
@@ -972,7 +972,7 @@ class GPUFDTDSolver:
             K_inf = material.K_inf
             mask = self._material_id == material_id
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "modulus":
                     continue
 
@@ -1417,7 +1417,7 @@ class BatchedGPUFDTDSolver:
             # Each pole adds one auxiliary field (two for Lorentz)
             n_ade_fields = 0
             for material in self._materials.values():
-                for pole in material.poles:
+                for pole in material.fdtd_poles:
                     n_ade_fields += 2 if pole.is_lorentz else 1
 
             # ADE fields are batched: n_bands × nx × ny × nz per field
@@ -1494,7 +1494,7 @@ class BatchedGPUFDTDSolver:
         for mat_id, material in self._materials.items():
             self._ade_fields[mat_id] = {}
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 # Compute FDTD coefficients for this pole
                 coeffs = pole.fdtd_coefficients(self.dt)
 
