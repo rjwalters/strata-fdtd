@@ -69,6 +69,8 @@ from .grid import NonuniformGrid, UniformGrid
 
 if TYPE_CHECKING:
     from strata_fdtd.analysis.weighting import WeightingType
+    from strata_fdtd.drivers.driver import CoupledDriver, DriverParameters
+    from strata_fdtd.drivers.farfield import FarFieldSurface
     from strata_fdtd.geometry.material_assignment import MaterializedGeometry
     from strata_fdtd.geometry.sdf import SDFPrimitive
 
@@ -1612,6 +1614,8 @@ class FDTDSolver:
         self._probes: dict[str, Probe] = {}
         self._microphones: dict[str, Microphone] = {}
         self._boundaries: list = []
+        self._drivers: dict = {}
+        self._far_fields: list = []
 
         # Simulation state
         self._step_count = 0
@@ -1706,6 +1710,9 @@ class FDTDSolver:
         """
         from strata_fdtd.geometry.material_assignment import MaterializedGeometry
         from strata_fdtd.geometry.sdf import SDFPrimitive
+
+        if self._drivers or self._far_fields:
+            raise RuntimeError("Set the geometry before adding drivers or far-field surfaces")
 
         if isinstance(geometry, MaterializedGeometry):
             # Voxelize with materials
@@ -1886,6 +1893,67 @@ class FDTDSolver:
 
         self._probes[name] = Probe(name=name, position=position)
 
+    def add_driver(
+        self,
+        name: str,
+        params: DriverParameters,
+        center: tuple[float, float, float],
+        axis: Literal["x", "y", "z"],
+        voltage: Callable[[float], float],
+        facing: Literal[1, -1] = 1,
+    ) -> CoupledDriver:
+        """Mount a moving-coil driver that is coupled both ways to the air.
+
+        Call after ``set_geometry``, and give the enclosure without a cut-out:
+        the piston takes the place of the wall over its full thickness.
+
+        Args:
+            name: Unique name
+            params: Driver parameters, see ``DriverParameters.from_thiele_small``
+            center: Piston centre in meters, inside the wall
+            axis: Axis the cone moves along
+            voltage: Terminal voltage as a function of time in seconds
+            facing: Which way along ``axis`` the front of the cone points
+
+        Returns:
+            The driver, which records its current, velocity and displacement
+        """
+        from strata_fdtd.drivers.driver import CoupledDriver
+
+        if self._use_gpu:
+            raise NotImplementedError("Drivers are not supported on the GPU backend yet; use backend='native'")
+        if name in self._drivers:
+            raise ValueError(f"Driver '{name}' already exists")
+        driver = CoupledDriver(self, name, params, center, axis, facing, voltage)
+        for other in self._drivers.values():
+            if np.any(other.cells & driver.cells):
+                raise ValueError(f"Drivers '{other.name}' and '{name}' overlap")
+        self.geometry = self.geometry & ~driver.cells
+        if self._use_native and _kernels is not None:
+            self._boundary_cells = _kernels.precompute_boundary_cells(self.geometry)
+        self._drivers[name] = driver
+        return driver
+
+    def add_far_field_surface(
+        self, margin: int, frequencies: NDArray[np.floating], every: int | None = None
+    ) -> FarFieldSurface:
+        """Record on a box ``margin`` cells inside the grid, to get the pressure anywhere outside it.
+
+        Call after ``set_geometry`` and ``add_driver``. See ``FarFieldSurface``.
+        """
+        from strata_fdtd.drivers.farfield import FarFieldSurface
+
+        if self._use_gpu:
+            raise NotImplementedError("Far-field surfaces are not supported on the GPU backend yet")
+        surface = FarFieldSurface(self, margin, frequencies, every)
+        self._far_fields.append(surface)
+        return surface
+
+    def _apply_drivers(self) -> None:
+        """Move the driver pistons (after rigid walls, before the pressure update)."""
+        for driver in self._drivers.values():
+            driver.apply(self)
+
     def add_microphone(
         self,
         position: tuple[float, float, float] | Microphone,
@@ -2027,6 +2095,10 @@ class FDTDSolver:
         if self.has_materials and not self._ade_initialized:
             self._initialize_ade_fields()
 
+        for boundary in self._boundaries:
+            if hasattr(boundary, "before_step"):
+                boundary.before_step(self)
+
         # Backend dispatch
         if self._use_gpu:
             self._sync_to_gpu()
@@ -2052,6 +2124,8 @@ class FDTDSolver:
         # Record probes and microphones
         self._record_probes()
         self._record_microphones()
+        for surface in self._far_fields:
+            surface.record(self, self._step_count, self._time + self.dt)
 
         # Save snapshot if enabled
         if self._snapshot_interval and self._step_count % self._snapshot_interval == 0:
@@ -2101,6 +2175,7 @@ class FDTDSolver:
             _kernels.apply_rigid_boundaries(
                 self.vx, self.vy, self.vz, self._boundary_cells
             )
+        self._apply_drivers()
 
         if self.has_materials:
             self._update_ade_modulus_poles()
@@ -2137,6 +2212,7 @@ class FDTDSolver:
             _kernels.apply_rigid_boundaries(
                 self.vx, self.vy, self.vz, self._boundary_cells
             )
+        self._apply_drivers()
 
         if self.has_materials:
             self._update_ade_modulus_poles()
@@ -2176,6 +2252,7 @@ class FDTDSolver:
 
         # Apply rigid boundary conditions (zero normal velocity at solids)
         self._apply_rigid_boundaries()
+        self._apply_drivers()
 
         # === ADE Phase 3: Update modulus auxiliary fields ===
         if self.has_materials:
@@ -2267,6 +2344,7 @@ class FDTDSolver:
 
         # Apply rigid boundary conditions (zero normal velocity at solids)
         self._apply_rigid_boundaries()
+        self._apply_drivers()
 
         # === ADE Phase 3: Update modulus auxiliary fields ===
         if self.has_materials:
@@ -2937,6 +3015,8 @@ class FDTDSolver:
             mic.clear()
         for boundary in self._boundaries:
             boundary.reset()
+        for item in (*self._drivers.values(), *self._far_fields):
+            item.reset()
         # Reset ADE auxiliary fields
         if self._ade_initialized:
             self._reset_ade_fields()

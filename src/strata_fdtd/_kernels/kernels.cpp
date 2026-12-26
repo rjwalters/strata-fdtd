@@ -276,82 +276,39 @@ PYBIND11_MODULE(_kernels, m) {
     // PML boundaries
     // ==========================================================================
 
-    py::class_<fdtd::PMLData>(m, "PMLData",
-        "Pre-computed PML decay factors")
-        .def(py::init<>())
-        .def("has_x", &fdtd::PMLData::has_x)
-        .def("has_y", &fdtd::PMLData::has_y)
-        .def("has_z", &fdtd::PMLData::has_z);
-
-    m.def("initialize_pml",
-        [](const py::object& sigma_x_obj,
-           const py::object& sigma_y_obj,
-           const py::object& sigma_z_obj,
-           int nx, int ny, int nz, float dt) {
-
-            const float* sigma_x = nullptr;
-            const float* sigma_y = nullptr;
-            const float* sigma_z = nullptr;
-
-            py::array_t<float> sigma_x_arr, sigma_y_arr, sigma_z_arr;
-
-            if (!sigma_x_obj.is_none()) {
-                sigma_x_arr = sigma_x_obj.cast<py::array_t<float>>();
-                sigma_x = sigma_x_arr.data();
+    m.def("cpml_update",
+        [](py::array_t<float, py::array::c_style>& target,
+           const py::array_t<float, py::array::c_style>& source,
+           const py::object& geometry_obj,
+           py::array_t<float, py::array::c_style>& psi,
+           const py::array_t<float, py::array::c_style | py::array::forcecast>& b,
+           const py::array_t<float, py::array::c_style | py::array::forcecast>& a,
+           const py::array_t<float, py::array::c_style | py::array::forcecast>& coeff,
+           int axis, bool forward) {
+            auto shape = get_shape(target);
+            const int n[3] = {shape.nx, shape.ny, shape.nz};
+            if (axis < 0 || axis > 2) throw std::runtime_error("axis must be 0, 1 or 2");
+            const int depth = static_cast<int>(b.size() / 2);
+            const long cells = static_cast<long>(n[0]) * n[1] * n[2];
+            if (depth < 1 || depth >= n[axis] || a.size() != b.size() || coeff.size() != b.size()
+                || source.size() != cells || psi.size() != cells / n[axis] * 2 * depth) {
+                throw std::runtime_error("cpml_update: array sizes do not match");
             }
-            if (!sigma_y_obj.is_none()) {
-                sigma_y_arr = sigma_y_obj.cast<py::array_t<float>>();
-                sigma_y = sigma_y_arr.data();
+            py::array_t<bool, py::array::c_style> geometry;
+            const bool* geometry_ptr = nullptr;
+            if (!geometry_obj.is_none()) {
+                geometry = geometry_obj.cast<py::array_t<bool, py::array::c_style>>();
+                if (geometry.size() != cells) throw std::runtime_error("cpml_update: geometry size");
+                geometry_ptr = geometry.data();
             }
-            if (!sigma_z_obj.is_none()) {
-                sigma_z_arr = sigma_z_obj.cast<py::array_t<float>>();
-                sigma_z = sigma_z_arr.data();
-            }
-
-            fdtd::GridShape shape{nx, ny, nz};
-            return fdtd::initialize_pml(sigma_x, sigma_y, sigma_z, shape, dt);
+            fdtd::cpml_update(
+                get_float_ptr(target, "target"), source.data(), geometry_ptr,
+                psi.mutable_data(), b.data(), a.data(), coeff.data(), shape, axis, depth, forward);
         },
-        R"doc(
-        Initialize PML with pre-computed decay factors.
-
-        Args:
-            sigma_x: Conductivity profile for x-axis (1D array or None)
-            sigma_y: Conductivity profile for y-axis (1D array or None)
-            sigma_z: Conductivity profile for z-axis (1D array or None)
-            nx, ny, nz: Grid dimensions
-            dt: Timestep in seconds
-
-        Returns:
-            PMLData object with pre-computed decay factors
-        )doc",
-        py::arg("sigma_x"), py::arg("sigma_y"), py::arg("sigma_z"),
-        py::arg("nx"), py::arg("ny"), py::arg("nz"), py::arg("dt")
-    );
-
-    m.def("apply_pml_velocity",
-        [](py::array_t<float, py::array::c_style>& vx,
-           py::array_t<float, py::array::c_style>& vy,
-           py::array_t<float, py::array::c_style>& vz,
-           const fdtd::PMLData& pml) {
-            auto shape = get_shape(vx);
-            float* vx_ptr = get_float_ptr(vx, "vx");
-            float* vy_ptr = get_float_ptr(vy, "vy");
-            float* vz_ptr = get_float_ptr(vz, "vz");
-            fdtd::apply_pml_velocity(vx_ptr, vy_ptr, vz_ptr, pml, shape);
-        },
-        "Apply PML damping to velocity fields",
-        py::arg("vx"), py::arg("vy"), py::arg("vz"), py::arg("pml")
-    );
-
-    m.def("apply_pml_pressure",
-        [](py::array_t<float, py::array::c_style>& p,
-           const fdtd::PMLData& pml) {
-            auto shape = get_shape(p);
-            float* p_ptr = get_float_ptr(p, "p");
-            fdtd::apply_pml_pressure(p_ptr, pml, shape);
-        },
-        "Apply PML damping to pressure field",
-        py::arg("p"), py::arg("pml")
+        "Update the CPML memory variable of one axis (both sides) and add it to a field",
+        py::arg("target").noconvert(), py::arg("source"), py::arg("geometry"),
+        py::arg("psi").noconvert(), py::arg("b"), py::arg("a"), py::arg("coeff"),
+        py::arg("axis"), py::arg("forward")
     );
 
     // ==========================================================================

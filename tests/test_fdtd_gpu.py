@@ -564,12 +564,13 @@ class TestGeometry:
         mask[:, :, -2:] = False
         solver.set_geometry(mask)
 
-        # Excite cavity mode
-        solver.add_source(position=(15, 15, 15), frequency=1000, bandwidth=300)
-        solver.add_probe("center", position=(15, 15, 15))
+        # The air space is 52 mm across, so its first mode is c / 2L = 3.3 kHz. Below
+        # that nothing resonates. Drive and listen near a corner, where no mode has a node.
+        solver.add_source(position=(4, 4, 4), frequency=3300, bandwidth=1000)
+        solver.add_probe("corner", position=(25, 4, 4))
 
         solver.run(duration=0.015)
-        data = solver.get_probe_data()["center"]
+        data = solver.get_probe_data()["corner"]
 
         # In a closed cavity, energy should be sustained longer than free-space
         # Check that oscillations persist in latter half of simulation

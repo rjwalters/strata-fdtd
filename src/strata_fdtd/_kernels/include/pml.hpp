@@ -1,80 +1,39 @@
 #pragma once
 /**
  * @file pml.hpp
- * @brief Perfectly Matched Layer (PML) absorbing boundary conditions
- *
- * Pre-computes exponential decay factors for efficient application.
+ * @brief Convolutional perfectly matched layer (CPML): one memory-variable update
  */
 
 #include "fdtd_types.hpp"
-#include <vector>
-#include <cmath>
 
 namespace fdtd {
 
 /**
- * @brief Pre-computed PML decay factors
+ * @brief Update the memory variable on both slabs of one axis and add it to a field.
  *
- * Stores exp(-sigma * dt) for each axis, avoiding repeated exp() calls.
- */
-struct PMLData {
-    std::vector<float> decay_x;  // exp(-sigma_x * dt) for each x
-    std::vector<float> decay_y;  // exp(-sigma_y * dt) for each y
-    std::vector<float> decay_z;  // exp(-sigma_z * dt) for each z
-
-    bool has_x() const { return !decay_x.empty(); }
-    bool has_y() const { return !decay_y.empty(); }
-    bool has_z() const { return !decay_z.empty(); }
-};
-
-/**
- * @brief Initialize PML decay factors from sigma profiles
+ *   psi    = b * psi + a * diff
+ *   target += coeff * psi
  *
- * @param sigma_x Conductivity profile for x-axis (or nullptr)
- * @param sigma_y Conductivity profile for y-axis (or nullptr)
- * @param sigma_z Conductivity profile for z-axis (or nullptr)
- * @param shape Grid dimensions
- * @param dt Timestep in seconds
- * @return PMLData with pre-computed decay factors
+ * forward:  diff = source[m+1] - source[m]  (pressure to face velocity)
+ * backward: diff = source[m] - source[m-1]  (face velocity to pressure, 0 beyond the edge)
+ *
+ * @param geometry Air mask, or nullptr. Solid cells of target are left alone.
+ * @param psi Memory variable, two slabs of depth*stride cells: low side first
+ * @param b, a, coeff Values per layer, 2*depth: low side first, in grid order
+ * @param axis 0, 1 or 2
  */
-PMLData initialize_pml(
-    const float* sigma_x,
-    const float* sigma_y,
-    const float* sigma_z,
+void cpml_update(
+    float* __restrict__ target,
+    const float* __restrict__ source,
+    const bool* __restrict__ geometry,
+    float* __restrict__ psi,
+    const float* b,
+    const float* a,
+    const float* coeff,
     const GridShape& shape,
-    float dt
-);
-
-/**
- * @brief Apply PML damping to velocity fields
- *
- * Multiplies each velocity component by the corresponding decay factor.
- *
- * @param vx X-velocity field
- * @param vy Y-velocity field
- * @param vz Z-velocity field
- * @param pml Pre-computed PML decay factors
- * @param shape Grid dimensions
- */
-void apply_pml_velocity(
-    float* __restrict__ vx,
-    float* __restrict__ vy,
-    float* __restrict__ vz,
-    const PMLData& pml,
-    const GridShape& shape
-);
-
-/**
- * @brief Apply PML damping to pressure field
- *
- * @param p Pressure field
- * @param pml Pre-computed PML decay factors
- * @param shape Grid dimensions
- */
-void apply_pml_pressure(
-    float* __restrict__ p,
-    const PMLData& pml,
-    const GridShape& shape
+    int axis,
+    int depth,
+    bool forward
 );
 
 }  // namespace fdtd

@@ -176,8 +176,9 @@ def test_example_smoke_execution(
     runpy.run_path(str(script_path), run_name="__main__")
 
     # Solver examples write an HDF5 results file; verify it is readable.
+    # loudspeaker_response.py prints a table instead; test_drivers.py checks its numbers.
     h5_files = list(tmp_path.glob("*.h5"))
-    if script_path.parent.name != "sdf_csg":
+    if script_path.parent.name != "sdf_csg" and script_path.name != "loudspeaker_response.py":
         assert h5_files, f"Expected HDF5 output from {script_path.name}"
         with HDF5ResultReader(h5_files[0]) as reader:
             meta = reader.get_metadata()

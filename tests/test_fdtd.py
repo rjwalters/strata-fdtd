@@ -336,12 +336,7 @@ class TestCavityModes:
 
 class TestPMLAbsorption:
     def test_pml_reduces_reflection(self):
-        """Test that PML reduces reflection compared to rigid boundary.
-
-        The simple exponential decay PML won't achieve <1% reflection
-        (that requires full CPML), but it should significantly attenuate
-        compared to a rigid wall.
-        """
+        """Test that PML reduces reflection compared to rigid boundary."""
         # Test with PML
         solver_pml = FDTDSolver(shape=(100, 20, 20), resolution=2e-3)
         solver_pml.add_boundary(PML(depth=15, axis='x'))
