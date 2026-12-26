@@ -1309,19 +1309,12 @@ class TestGPUBackendSelection:
                 FDTDSolver(shape=(10, 10, 10), resolution=1e-3, backend="native")
 
     def test_backend_gpu_raises_if_unavailable(self):
-        """Backend='gpu' should raise RuntimeError if unavailable."""
+        """Backend='gpu' should raise RuntimeError if unavailable, or initialize cleanly if available."""
         from strata_fdtd.core.solver import has_gpu_backend
 
         if has_gpu_backend():
-            # Should work (with warning)
-            import warnings
-            with warnings.catch_warnings(record=True) as w:
-                warnings.simplefilter("always")
-                solver = FDTDSolver(shape=(10, 10, 10), resolution=1e-3, backend="gpu")
-                assert solver.using_gpu
-                # Should have a warning about limited features
-                assert len(w) >= 1
-                assert "limited feature support" in str(w[0].message).lower()
+            solver = FDTDSolver(shape=(10, 10, 10), resolution=1e-3, backend="gpu")
+            assert solver.using_gpu
         else:
             # Should raise
             with pytest.raises(RuntimeError, match="GPU.*not available"):

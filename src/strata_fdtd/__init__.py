@@ -14,6 +14,13 @@ Main exports:
 - Materials: Acoustic material library
 """
 
+# Prevent macOS duplicate libomp abort when both native OpenMP _kernels and PyTorch are installed
+import os as _os
+import sys as _sys
+
+if _sys.platform == "darwin":
+    _os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 # Re-export common analysis functions
 from strata_fdtd.analysis import (
     apply_weighting,
@@ -65,7 +72,9 @@ from strata_fdtd.geometry import (
     SmoothUnion,
     Sphere,
     Translate,
+    TriangleMesh,
     Union,
+    voxelize_solids,
 )
 
 # Submodules for more specific imports
@@ -115,6 +124,8 @@ __all__ = [
     "Rotate",
     "Scale",
     "SDFPrimitive",
+    "TriangleMesh",
+    "voxelize_solids",
     "LoudspeakerEnclosure",
     "HelmholtzResonator",
     # Analysis

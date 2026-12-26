@@ -84,9 +84,10 @@ from typing import Literal
 import numpy as np
 from numpy.typing import NDArray
 
-# Check for PyTorch and MPS availability
+# Check for PyTorch and MPS/CUDA availability
 _HAS_TORCH = False
 _HAS_MPS = False
+_HAS_CUDA = False
 _torch = None
 
 try:
@@ -94,17 +95,18 @@ try:
     _torch = torch
     _HAS_TORCH = True
     _HAS_MPS = torch.backends.mps.is_available() and torch.backends.mps.is_built()
+    _HAS_CUDA = torch.cuda.is_available()
 except ImportError:
     pass
 
 
 def has_gpu_support() -> bool:
-    """Check if GPU (MPS) support is available.
+    """Check if GPU (Apple Silicon MPS or NVIDIA CUDA) support is available.
 
     Returns:
-        True if PyTorch is installed and MPS backend is available.
+        True if PyTorch is installed and MPS or CUDA backend is available.
     """
-    return _HAS_MPS
+    return _HAS_MPS or _HAS_CUDA
 
 
 def get_gpu_info() -> dict:
@@ -119,9 +121,10 @@ def get_gpu_info() -> dict:
             "backend": None,
             "pytorch_version": None,
         }
+    backend = "cuda" if _HAS_CUDA else ("mps" if _HAS_MPS else None)
     return {
-        "available": _HAS_MPS,
-        "backend": "mps" if _HAS_MPS else None,
+        "available": backend is not None,
+        "backend": backend,
         "pytorch_version": _torch.__version__,
     }
 
@@ -178,10 +181,10 @@ def _create_pml_damping_tensors(
 
     if d > 0:
         max_pml = min(nx, ny, nz) // 2
-        if d >= max_pml:
+        if d > max_pml:
             raise ValueError(
                 f"pml_layers ({d}) too large for grid shape {shape}. "
-                f"Maximum allowed: {max_pml - 1}"
+                f"Maximum allowed: {max_pml}"
             )
 
     # Validate PML tuning parameters
@@ -382,7 +385,7 @@ class GPUFDTDSolver:
         resolution: float,
         c: float = SPEED_OF_SOUND,
         rho: float = AIR_DENSITY,
-        device: Literal["mps", "cpu", "auto"] = "auto",
+        device: Literal["mps", "cuda", "cpu", "auto"] = "auto",
         pml_layers: int = 0,
         pml_r_target: float = 1e-6,
         pml_order: int = 3,
@@ -394,6 +397,8 @@ class GPUFDTDSolver:
             )
 
         # Validate PML parameters
+        if pml_layers < 0:
+            raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
         if pml_r_target <= 0 or pml_r_target >= 1:
             raise ValueError(
                 f"pml_r_target must be in range (0, 1), got {pml_r_target}"
@@ -405,7 +410,11 @@ class GPUFDTDSolver:
 
         # Select device
         if device == "auto":
-            self._device = "mps" if _HAS_MPS else "cpu"
+            self._device = "cuda" if _HAS_CUDA else ("mps" if _HAS_MPS else "cpu")
+        elif device == "cuda":
+            if not _HAS_CUDA:
+                raise RuntimeError("CUDA backend not available. Check PyTorch installation.")
+            self._device = "cuda"
         elif device == "mps":
             if not _HAS_MPS:
                 raise RuntimeError(
@@ -415,6 +424,8 @@ class GPUFDTDSolver:
         else:
             self._device = "cpu"
 
+        if pml_layers < 0:
+            raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
         self.shape = shape
         self.resolution = resolution
         self.c = c
@@ -683,13 +694,16 @@ class GPUFDTDSolver:
         if self.has_materials:
             self._update_ade_modulus_poles()
 
-        # Pressure update: p += coeff_p * div(v)
+        # Pressure update: p += coeff_p * div(v) (including i=0, j=0, k=0 boundary cells)
+        self._p[0, :, :] += self._coeff_p * self._vx[0, :, :]
         self._p[1:, :, :] += self._coeff_p * (
             self._vx[1:, :, :] - self._vx[:-1, :, :]
         )
+        self._p[:, 0, :] += self._coeff_p * self._vy[:, 0, :]
         self._p[:, 1:, :] += self._coeff_p * (
             self._vy[:, 1:, :] - self._vy[:, :-1, :]
         )
+        self._p[:, :, 0] += self._coeff_p * self._vz[:, :, 0]
         self._p[:, :, 1:] += self._coeff_p * (
             self._vz[:, :, 1:] - self._vz[:, :, :-1]
         )
@@ -893,17 +907,14 @@ class GPUFDTDSolver:
                     continue
 
                 # Compute velocity divergence (needed for both Debye and Lorentz)
-                # Include 1/dx scaling for proper units (matches CPU fdtd.py:2446)
                 inv_dx = 1.0 / self.resolution
-                div_v = (
-                    (self._vx[1:, :, :] - self._vx[:-1, :, :]) * inv_dx
-                    + (self._vy[:, 1:, :] - self._vy[:, :-1, :]) * inv_dx
-                    + (self._vz[:, :, 1:] - self._vz[:, :, :-1]) * inv_dx
-                )
-
-                # Pad to full shape
                 div_v_full = _torch.zeros_like(self._p)
-                div_v_full[:-1, :-1, :-1] = div_v
+                div_v_full[0, :, :] = self._vx[0, :, :] * inv_dx
+                div_v_full[1:, :, :] = (self._vx[1:, :, :] - self._vx[:-1, :, :]) * inv_dx
+                div_v_full[:, 0, :] += self._vy[:, 0, :] * inv_dx
+                div_v_full[:, 1:, :] += (self._vy[:, 1:, :] - self._vy[:, :-1, :]) * inv_dx
+                div_v_full[:, :, 0] += self._vz[:, :, 0] * inv_dx
+                div_v_full[:, :, 1:] += (self._vz[:, :, 1:] - self._vz[:, :, :-1]) * inv_dx
 
                 if pole.is_debye:
                     # Get auxiliary field
@@ -1054,6 +1065,8 @@ class BatchedGPUFDTDSolver:
             raise ValueError("Must specify at least one frequency band")
 
         # Validate PML parameters
+        if pml_layers < 0:
+            raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
         if pml_r_target <= 0 or pml_r_target >= 1:
             raise ValueError(
                 f"pml_r_target must be in range (0, 1), got {pml_r_target}"
@@ -1073,6 +1086,8 @@ class BatchedGPUFDTDSolver:
         else:
             self._device = "cpu"
 
+        if pml_layers < 0:
+            raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
         self.shape = shape
         self.resolution = resolution
         self.bands = bands
@@ -1542,7 +1557,7 @@ class BatchedGPUFDTDSolver:
                     alpha, beta = pole_data["coeffs"]
 
                     # Broadcast mask to all bands: (1, nx, ny, nz) -> (n_bands, nx, ny, nz)
-                    mask_batched = mask.unsqueeze(0)
+                    mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     # Update J at material cells
                     J_new = alpha * J + beta * self._p
@@ -1553,7 +1568,7 @@ class BatchedGPUFDTDSolver:
                     a, b, d = pole_data["coeffs"]
                     J_prev = pole_data["J_prev"]
 
-                    mask_batched = mask.unsqueeze(0)
+                    mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     J_new = a * J + b * J_prev + d * self._p
                     J_prev[mask_batched] = J[mask_batched]
@@ -1588,7 +1603,7 @@ class BatchedGPUFDTDSolver:
                 # vx shape: (n_bands, nx, ny, nz)
                 grad_J_x = (J[:, 1:, :, :] - J[:, :-1, :, :]) / self.resolution
                 mask_vx = mask[:-1, :, :]  # Shape: (nx-1, ny, nz)
-                mask_vx_batched = mask_vx.unsqueeze(0)  # (1, nx-1, ny, nz)
+                mask_vx_batched = mask_vx.unsqueeze(0).expand_as(grad_J_x)
 
                 self._vx[:, :-1, :, :][mask_vx_batched] += (
                     coeff * grad_J_x[mask_vx_batched]
@@ -1597,7 +1612,7 @@ class BatchedGPUFDTDSolver:
                 # vy correction
                 grad_J_y = (J[:, :, 1:, :] - J[:, :, :-1, :]) / self.resolution
                 mask_vy = mask[:, :-1, :]
-                mask_vy_batched = mask_vy.unsqueeze(0)
+                mask_vy_batched = mask_vy.unsqueeze(0).expand_as(grad_J_y)
 
                 self._vy[:, :, :-1, :][mask_vy_batched] += (
                     coeff * grad_J_y[mask_vy_batched]
@@ -1606,7 +1621,7 @@ class BatchedGPUFDTDSolver:
                 # vz correction
                 grad_J_z = (J[:, :, :, 1:] - J[:, :, :, :-1]) / self.resolution
                 mask_vz = mask[:, :, :-1]
-                mask_vz_batched = mask_vz.unsqueeze(0)
+                mask_vz_batched = mask_vz.unsqueeze(0).expand_as(grad_J_z)
 
                 self._vz[:, :, :, :-1][mask_vz_batched] += (
                     coeff * grad_J_z[mask_vz_batched]
@@ -1643,7 +1658,7 @@ class BatchedGPUFDTDSolver:
                     # Debye update: J^{n+1} = alpha * J^n + beta * div(v)^{n+1}
                     alpha, beta = pole_data["coeffs"]
 
-                    mask_batched = mask.unsqueeze(0)
+                    mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     J_new = alpha * J + beta * div
                     J[mask_batched] = J_new[mask_batched]
@@ -1653,7 +1668,7 @@ class BatchedGPUFDTDSolver:
                     a, b, d = pole_data["coeffs"]
                     J_prev = pole_data["J_prev"]
 
-                    mask_batched = mask.unsqueeze(0)
+                    mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     J_new = a * J + b * J_prev + d * div
                     J_prev[mask_batched] = J[mask_batched]
@@ -1670,7 +1685,7 @@ class BatchedGPUFDTDSolver:
         for mat_id, poles_data in self._ade_fields.items():
             material = self._materials[mat_id]
             mask = material_id_tensor == mat_id
-            mask_batched = mask.unsqueeze(0)
+            mask_batched = mask.unsqueeze(0).expand_as(self._p)
 
             for pole_data in poles_data.values():
                 if pole_data["target"] != "modulus":
