@@ -1,76 +1,63 @@
 """
 Resonant Cavity Modes
-======================
+=====================
 
-This example demonstrates acoustic resonance:
-- Rectangular cavity with rigid walls
-- Excitation at fundamental frequency
-- Observation of standing wave patterns
-- Mode shape visualization
-
-Estimated runtime: ~2 minutes on modern laptop
-Output size: ~80 MB
+This example demonstrates standing waves in a rigid-walled rectangular cavity
+using strata_fdtd v0.2:
+- Rectangular 10 cm x 10 cm x 15 cm air cavity with RigidBoundary walls
+- Narrowband GaussianPulse tuned to the (0, 0, 1) fundamental longitudinal mode
+- Axial probes capturing pressure antinodes near the walls and the central node
 """
 
-from strata_fdtd import UniformGrid, Scene, SinusoidalSource, FDTDSolver
 import numpy as np
 
-# Create uniform grid for rectangular cavity
-# Shape: 100 x 100 x 150 cells
-# Resolution: 1 mm per cell
-# Cavity dimensions: 10 cm x 10 cm x 15 cm
+from strata_fdtd import Box, FDTDSolver, GaussianPulse, RigidBoundary, UniformGrid
+
+# Uniform grid: 100 x 100 x 150 cells @ 1 mm -> 10 cm x 10 cm x 15 cm cavity
 grid = UniformGrid(
     shape=(100, 100, 150),
-    resolution=1e-3  # 1 mm
+    resolution=1e-3,  # 1 mm
 )
 
-# Create scene
-scene = Scene(grid)
+cavity = Box(
+    center=(0.05, 0.05, 0.075),
+    size=(0.10, 0.10, 0.15),
+)
 
-# Calculate fundamental frequency for cavity
-# For rectangular cavity: f = c/(2*L) where L is longest dimension
-# L = 0.15 m, c = 343 m/s (air)
-fundamental_freq = 343 / (2 * 0.15)  # ~1143 Hz
+solver = FDTDSolver(grid=grid)
+solver.set_geometry(cavity)
+solver.add_boundary(RigidBoundary())
 
-# Add sinusoidal source at fundamental frequency
-# Position: Near one corner to excite mode
-source = SinusoidalSource(
+# Fundamental longitudinal mode (0, 0, 1): f = c / (2 * Lz) for Lz = 0.15 m
+fundamental_freq = solver.c / (2.0 * 0.15)  # ~1143.3 Hz
+
+# Excite near z = 15 mm wall at the fundamental resonance frequency
+source = GaussianPulse(
+    position=(0.05, 0.05, 0.015),
     frequency=fundamental_freq,
-    position=(0.01, 0.05, 0.05),  # Near left wall
-    amplitude=100  # 100 Pa
+    bandwidth=0.4 * fundamental_freq,
+    amplitude=100.0,
 )
-scene.add_source(source)
+solver.add_source(source)
 
-# Add probe array to capture standing wave pattern
-# Probes along the cavity length (z-axis)
-probe_positions = [
-    (0.05, 0.05, 0.025),   # 1/6 length
-    (0.05, 0.05, 0.050),   # 2/6 length
-    (0.05, 0.05, 0.075),   # 3/6 length (center)
-    (0.05, 0.05, 0.100),   # 4/6 length
-    (0.05, 0.05, 0.125),   # 5/6 length
-]
+# Probes distributed along the cavity z-axis (center z = 0.075 m is a pressure node for mode 0,0,1)
+solver.add_probe("z_25mm", position=(0.05, 0.05, 0.025))
+solver.add_probe("z_50mm", position=(0.05, 0.05, 0.050))
+solver.add_probe("z_75mm_node", position=(0.05, 0.05, 0.075))
+solver.add_probe("z_100mm", position=(0.05, 0.05, 0.100))
+solver.add_probe("z_125mm", position=(0.05, 0.05, 0.125))
 
-for pos in probe_positions:
-    scene.add_probe(position=pos)
+duration = 2.5e-3  # 2.5 ms (~2.9 fundamental periods)
+num_steps = int(np.ceil(duration / solver.dt))
 
-# Create solver with rigid boundary conditions
-# No PML - use rigid walls to create resonance
-solver = FDTDSolver(
-    grid=grid,
-    scene=scene,
-    duration=0.01,  # 10 milliseconds (several periods)
-    boundary_condition='rigid'  # Rigid walls for resonance
-)
-
-# Print simulation info
 print(f"Grid: {solver.grid.shape}")
-print(f"Cavity dimensions: {grid.physical_extent()}")
-print(f"Fundamental frequency: {fundamental_freq:.1f} Hz")
-print(f"Period: {1/fundamental_freq*1000:.2f} ms")
-print(f"Timestep: {solver.dt:.2e} s")
-print(f"Number of steps: {solver.num_steps}")
-print(f"Expected runtime: ~{solver.estimate_runtime():.0f} seconds")
+print(f"Cavity dimensions: {grid.physical_extent()} m")
+print(f"Fundamental (0,0,1) frequency: {fundamental_freq:.1f} Hz")
+print(f"Period: {1.0 / fundamental_freq * 1e3:.2f} ms")
+print(f"Timestep: {solver.dt:.2e} s ({num_steps} steps)")
 
-# Note: This script is designed to be executed by fdtd-compute CLI
-# Example: fdtd-compute resonant-cavity.py
+solver.run(duration=duration, output_file="results.h5")
+
+end_rms = float(np.sqrt(np.mean(solver.get_probe_data("z_125mm")["z_125mm"] ** 2)))
+node_rms = float(np.sqrt(np.mean(solver.get_probe_data("z_75mm_node")["z_75mm_node"] ** 2)))
+print(f"RMS pressure near end wall (z=125 mm): {end_rms:.3f} Pa vs. center node (z=75 mm): {node_rms:.3f} Pa")
