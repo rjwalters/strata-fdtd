@@ -1,0 +1,781 @@
+"""Comprehensive physics & API verification tests for loudspeaker design and Spinorama.
+
+Covers:
+1. 3D Kirchhoff-Helmholtz near-to-far-field (`NearFieldBox`) monopole isotropy,
+   exact reference in-grid FDTD probe agreement, leapfrog half-step velocity
+   phase cancellation, and dipole figure-8 directivity & Directivity Index.
+2. `LoudspeakerEnclosure` free-field domain builder (`origin`, `baffle_rounding`,
+   `build_free_field_domain`) + CTA-2034 Spinorama baffle-step diffraction,
+   front-to-back shadowing, and high-frequency beaming (`Sound Power DI`).
+3. Thiele-Small sealed & vented alignments (`B4`, `QB3`, `SBB4`), port sizing,
+   end correction, organ-pipe resonance, chuffing risk, `DriverTelemetryRecorder`,
+   and `PortFluxMonitor`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+import pytest
+
+from strata_fdtd import PML, FDTDSolver, GaussianPulse, LoudspeakerEnclosure
+from strata_fdtd.analysis import (
+    DriverTelemetryRecorder,
+    NearFieldBox,
+    PortFluxMonitor,
+    ThieleSmallParameters,
+    beamwidth_deg,
+    classify_chuffing_risk,
+    compute_spinorama,
+    compute_waveform_spectrum,
+    cta2034_sound_power_weights,
+    design_sealed_box,
+    design_vented_box,
+)
+from strata_fdtd.geometry.loudspeaker import EnclosureSimulationDomain
+
+# =============================================================================
+# Test 1: Monopole & Dipole Kirchhoff-Helmholtz Analytical Verification
+# =============================================================================
+
+
+class TestKirchhoffHelmholtzAndSpinorama:
+    """Analytical & reference-grid verification of NearFieldBox and CTA-2034 Spinorama."""
+
+    def test_monopole_isotropy_analytical_and_reference_probe_agreement(self):
+        """Compact 36x36x36 FDTD monopole matches 2 m isotropy (<0.5 dB) & in-grid probe (<0.6 dB)."""
+        dx = 0.01
+        pml_depth = 8
+        duration = 0.0050
+
+        # 1. Compact 36x36x36 FDTD domain with NearFieldBox
+        solver = FDTDSolver(shape=(36, 36, 36), resolution=dx)
+        solver.add_boundary(PML(depth=pml_depth, axis="all"))
+        src_idx = (18, 18, 18)
+        pulse = GaussianPulse(
+            position=src_idx,
+            frequency=950.0,
+            bandwidth=1800.0,
+            amplitude=1.0,
+        )
+        solver.add_source(pulse)
+
+        box = NearFieldBox.from_solver(solver, pml_depth=pml_depth)
+        assert box.bounds == ((10, 25), (10, 25), (10, 25))
+        solver.run(duration=duration, callback=box.make_callback(solver))
+
+        # Exact cell-center coordinates of point source (18, 18, 18)
+        src_center = (
+            float(solver.grid.x_coords[src_idx[0]]),
+            float(solver.grid.y_coords[src_idx[1]]),
+            float(solver.grid.z_coords[src_idx[2]]),
+        )
+
+        test_freqs = np.array([600.0, 850.0, 1100.0, 1350.0])
+        ref_spec = compute_waveform_spectrum(
+            pulse, box.n_samples, solver.dt, freqs=test_freqs
+        )
+
+        spin = compute_spinorama(
+            box,
+            acoustic_center=src_center,
+            freqs=test_freqs,
+            distance_m=2.0,
+            forward_axis=(0.0, -1.0, 0.0),
+            reference_spectrum=ref_spec,
+        )
+
+        # Isotropy across all 70 Spinorama points (36 H + 36 V) at R = 2.0 m
+        all_orbit_spl = np.vstack([spin.horizontal_spl_db, spin.vertical_spl_db])
+        angular_spread_db = np.max(all_orbit_spl, axis=0) - np.min(all_orbit_spl, axis=0)
+        assert np.all(angular_spread_db < 0.5), (
+            f"Monopole angular variation exceeded 0.5 dB: {angular_spread_db}"
+        )
+
+        # Isotropic monopole has 0 dB Directivity Index and 360 deg -6 dB beamwidth
+        assert np.all(np.abs(spin.sound_power_di_db) < 0.15)
+        assert np.all(np.abs(spin.early_reflections_di_db) < 0.15)
+        assert np.allclose(spin.horizontal_beamwidth_deg, 360.0)
+        assert np.allclose(spin.vertical_beamwidth_deg, 360.0)
+
+        # Verify exact analytical 3D monopole Green's function agreement at R = 2.0 m
+        obs_2m = np.array([[src_center[0] + 2.0, src_center[1], src_center[2]]])
+        _, p_2m = box.project(obs_2m, freqs=test_freqs)
+        omega = 2.0 * np.pi * test_freqs
+        k = omega / solver.c
+        p_analytic_2m = (
+            (1j * omega * (dx**3) / (solver.c**2 * solver.dt))
+            * ref_spec
+            * np.exp(-1j * k * 2.0)
+            / (4.0 * np.pi * 2.0)
+        )
+        analytic_err_db = np.abs(20.0 * np.log10(np.abs(p_2m[0]) / np.abs(p_analytic_2m)))
+        assert np.all(analytic_err_db < 0.15), (
+            f"Analytical 3D monopole mismatch >= 0.15 dB: {analytic_err_db}"
+        )
+
+        # Verify Helmholtz extinction cancellation (> 35 dB) for an exterior source
+        # outside the closed Huygens box (demonstrates leapfrog half-step phase alignment)
+        ext_solver = FDTDSolver(shape=(36, 36, 36), resolution=dx)
+        ext_solver.add_boundary(PML(depth=pml_depth, axis="all"))
+        ext_solver.add_source(
+            GaussianPulse(
+                position=(9, 18, 18),
+                frequency=950.0,
+                bandwidth=1800.0,
+                amplitude=1.0,
+            )
+        )
+        ext_box = NearFieldBox(
+            ext_solver.grid,
+            ((12, 23), (12, 23), (12, 23)),
+            rho=ext_solver.rho,
+            c=ext_solver.c,
+            dt=ext_solver.dt,
+        )
+        ext_solver.run(steps=box.n_samples, callback=ext_box.make_callback(ext_solver))
+        _, p_ext_null = ext_box.project(obs_2m, freqs=test_freqs)
+        extinction_db = 20.0 * np.log10(
+            np.abs(p_2m[0]) / np.maximum(np.abs(p_ext_null[0]), 1e-30)
+        )
+        assert np.all(extinction_db > 35.0), (
+            f"Helmholtz exterior-source extinction < 35 dB: {extinction_db}"
+        )
+
+        # 2. Direct comparison against an in-grid Probe inside a larger reference FDTD grid
+        ref_solver = FDTDSolver(shape=(116, 116, 116), resolution=dx)
+        ref_solver.add_boundary(PML(depth=14, axis="all"))
+        ref_src_idx = (58, 58, 58)
+        probe_offset_cells = 18  # 0.18 m separation along +x, anechoic direct arrival
+        ref_probe_idx = (ref_src_idx[0] + probe_offset_cells, 58, 58)
+
+        ref_solver.add_source(
+            GaussianPulse(
+                position=ref_src_idx,
+                frequency=950.0,
+                bandwidth=1800.0,
+                amplitude=1.0,
+            )
+        )
+        ref_solver.add_probe("direct", position=ref_probe_idx)
+        ref_solver.run(duration=0.0031)
+
+        probe_trace = ref_solver.get_probe_data("direct")["direct"]
+        probe_spec = compute_waveform_spectrum(
+            probe_trace, len(probe_trace), ref_solver.dt, freqs=test_freqs
+        )
+
+        # Project compact 36^3 NearFieldBox to exact same +0.18 m relative coordinate
+        obs_probe_equiv = np.array(
+            [[src_center[0] + probe_offset_cells * dx, src_center[1], src_center[2]]]
+        )
+        _, kh_spec = box.project(obs_probe_equiv, freqs=test_freqs)
+
+        err_db = np.abs(20.0 * np.log10(np.abs(kh_spec[0]) / np.abs(probe_spec)))
+        assert np.all(err_db < 0.6), (
+            f"NearFieldBox vs direct in-grid FDTD probe error >= 0.6 dB: {err_db}"
+        )
+
+    def test_dipole_figure_eight_null_and_directivity_index(self):
+        """Out-of-phase dipole pair yields cos(theta) figure-8 (>20 dB 90-deg null & ~4.8 dB DI)."""
+        dx = 0.01
+        pml_depth = 8
+        solver = FDTDSolver(shape=(36, 36, 36), resolution=dx)
+        solver.add_boundary(PML(depth=pml_depth, axis="all"))
+
+        # Symmetric dipole along y-axis: +1 at j=17, -1 at j=19 (d = 2 cm << lambda)
+        solver.add_source(
+            GaussianPulse(
+                position=(18, 17, 18),
+                frequency=850.0,
+                bandwidth=1300.0,
+                amplitude=1.0,
+            )
+        )
+        solver.add_source(
+            GaussianPulse(
+                position=(18, 19, 18),
+                frequency=850.0,
+                bandwidth=1300.0,
+                amplitude=-1.0,
+            )
+        )
+
+        box = NearFieldBox.from_solver(solver, pml_depth=pml_depth)
+        solver.run(duration=0.0055, callback=box.make_callback(solver))
+
+        # Midpoint between j=17 (0.175) and j=19 (0.195) is y = 0.185 (cell 18 center)
+        center = (
+            float(solver.grid.x_coords[18]),
+            float(solver.grid.y_coords[18]),
+            float(solver.grid.z_coords[18]),
+        )
+        freqs = np.array([600.0, 850.0, 1100.0])
+
+        spin = compute_spinorama(
+            box,
+            acoustic_center=center,
+            freqs=freqs,
+            distance_m=2.0,
+            forward_axis=(0.0, -1.0, 0.0),
+        )
+
+        # Locate 90 deg and 270 deg indices
+        idx_90 = int(np.where(np.isclose(spin.angles_deg, 90.0))[0][0])
+        idx_270 = int(np.where(np.isclose(spin.angles_deg, 270.0))[0][0])
+        idx_60 = int(np.where(np.isclose(spin.angles_deg, 60.0))[0][0])
+
+        null_depth_h90 = spin.on_axis_db - spin.horizontal_spl_db[idx_90]
+        null_depth_h270 = spin.on_axis_db - spin.horizontal_spl_db[idx_270]
+        null_depth_v90 = spin.on_axis_db - spin.vertical_spl_db[idx_90]
+        assert np.all(null_depth_h90 > 20.0)
+        assert np.all(null_depth_h270 > 20.0)
+        assert np.all(null_depth_v90 > 20.0)
+
+        # At 60 deg off-axis, cos(60 deg) = 0.5 -> -6.02 dB
+        drop_60 = spin.horizontal_spl_db[idx_60] - spin.on_axis_db
+        assert np.allclose(drop_60, -6.0206, atol=0.35)
+
+        # Theoretical dipole on-axis DI = 10*log10(3) = 4.771 dB
+        assert np.allclose(spin.on_axis_di_db, 10.0 * np.log10(3.0), atol=0.25)
+        # -6 dB full beamwidth of cos(theta) is 120 deg
+        assert np.allclose(spin.horizontal_beamwidth_deg, 120.0, atol=3.0)
+        assert np.allclose(spin.vertical_beamwidth_deg, 120.0, atol=3.0)
+
+    def test_sound_power_weights_and_beamwidth_helper(self):
+        """Verify CTA-2034 Appendix A spherical weight normalization and beamwidth edge cases."""
+        angles = np.arange(0.0, 360.0, 10.0)
+        w = cta2034_sound_power_weights(angles)
+        # Total weight across Horizontal + Vertical orbits equals 1.0
+        assert np.isclose(2.0 * np.sum(w), 1.0, atol=1e-12)
+
+        # Asymmetric beamwidth test: +45 deg on positive side, -30 deg on negative side
+        signed = ((angles + 180.0) % 360.0) - 180.0
+        spl = np.where(
+            signed >= 0,
+            -6.0 * (signed / 45.0),
+            -6.0 * (np.abs(signed) / 30.0),
+        )
+        bw = beamwidth_deg(angles, spl[:, np.newaxis], threshold_db=-6.0)
+        assert np.isclose(bw[0], 75.0, atol=1e-6)
+
+
+# =============================================================================
+# Test 2: Baffled Speaker Cabinet Directivity & Baffle-Step Diffraction
+# =============================================================================
+
+
+class TestBaffledSpeakerCabinetSpinorama:
+    """Verify LoudspeakerEnclosure free-field domain, baffle rounding, and beaming physics."""
+
+    def test_enclosure_origin_rounding_and_free_field_domain_builder(self):
+        """Verify backward compatibility of origin=(0,0,0), baffle_rounding, and domain helper."""
+        sharp = LoudspeakerEnclosure(external_size=(0.18, 0.20, 0.26), wall_thickness=0.018)
+        rounded = LoudspeakerEnclosure(
+            external_size=(0.18, 0.20, 0.26),
+            wall_thickness=0.018,
+            baffle_rounding=0.015,
+        )
+        assert sharp.origin == (0.0, 0.0, 0.0)
+        assert sharp.baffle_rounding == 0.0
+        assert rounded.baffle_rounding == 0.015
+
+        # Exterior edge corner (0.002, 0.002, 0.13) is inside sharp cabinet but outside rounded edge
+        edge_pt = np.array([[0.002, 0.002, 0.13]])
+        assert sharp.build().contains(edge_pt)[0]
+        assert not rounded.build().contains(edge_pt)[0]
+
+        # Translated origin shifts geometry & membrane sources identically
+        shifted = rounded.with_origin((0.05, 0.06, 0.07))
+        shifted.add_driver(
+            (0.09, 0.15),
+            diameter=0.10,
+            baffle_face="front",
+            name="woofer",
+            waveform=GaussianPulse(position=(0, 0, 0), frequency=1000.0),
+        )
+        sources = shifted.get_membrane_sources()
+        assert len(sources) == 1
+        assert np.allclose(sources[0].center, (0.14, 0.06, 0.22))
+
+        domain = rounded.build_free_field_domain(
+            resolution=0.01, air_margin=0.05, pml_depth=8
+        )
+        assert isinstance(domain, EnclosureSimulationDomain)
+        assert domain.forward_axis == (0.0, -1.0, 0.0)
+        # True = air, False = solid cabinet walls
+        assert np.any(domain.air_mask)
+        assert np.any(~domain.air_mask)
+        # Near-field box faces sit entirely in free air
+        (i0, i1), (j0, j1), (k0, k1) = domain.near_field_box_bounds
+        assert np.all(domain.air_mask[i0, j0 : j1 + 1, k0 : k1 + 1])
+        assert np.all(domain.air_mask[i1, j0 : j1 + 1, k0 : k1 + 1])
+
+    def test_baffled_cabinet_front_to_back_shadowing_and_monotonic_di(self):
+        """3D FDTD cabinet simulation exhibits baffle-step front>rear and rising high-freq DI."""
+        dx = 0.01
+        pml_depth = 8
+        enc = LoudspeakerEnclosure(
+            external_size=(0.20, 0.20, 0.24),
+            wall_thickness=0.018,
+            baffle_rounding=0.022,
+        )
+        pulse = GaussianPulse(
+            position=(0, 0, 0),
+            frequency=1800.0,
+            bandwidth=3200.0,
+            amplitude=1.0,
+        )
+        enc.add_driver(
+            position=(0.10, 0.12),
+            diameter=0.14,
+            baffle_face="front",
+            name="midwoofer",
+            waveform=pulse,
+        )
+
+        domain = enc.build_free_field_domain(
+            resolution=dx,
+            air_margin=0.05,
+            pml_depth=pml_depth,
+        )
+
+        solver = FDTDSolver(grid=domain.grid)
+        solver.set_geometry(domain.air_mask)
+        solver.add_boundary(PML(depth=pml_depth, axis="all"))
+        for source in domain.enclosure_translated.get_membrane_sources():
+            solver.add_source(source)
+
+        box = NearFieldBox.from_solver(solver, bounds=domain.near_field_box_bounds)
+        solver.run(duration=0.0045, callback=box.make_callback(solver))
+
+        # Octave-spaced frequency bands from low-frequency diffraction to high-ka beaming
+        freqs = np.array([350.0, 750.0, 1500.0, 3200.0])
+        ref_spec = compute_waveform_spectrum(pulse, box.n_samples, solver.dt, freqs=freqs)
+        spin = compute_spinorama(
+            box,
+            acoustic_center=domain.acoustic_center,
+            freqs=freqs,
+            distance_m=2.0,
+            forward_axis=domain.forward_axis,
+            reference_spectrum=ref_spec,
+        )
+
+        # Mid/high-frequency front-hemisphere radiation exceeds rear-hemisphere shadow by > 4 dB
+        assert np.all(spin.front_to_back_db[1:] > 4.0), (
+            f"Expected front_to_back_db > 4 dB at mid/high frequencies, got {spin.front_to_back_db}"
+        )
+
+        # Sound Power Directivity Index rises monotonically across octaves with ka
+        di_diffs = np.diff(spin.sound_power_di_db)
+        assert np.all(di_diffs > 0.0), (
+            f"Expected monotonically rising Sound Power DI with frequency, got {spin.sound_power_di_db}"
+        )
+
+        # Horizontal beamwidth narrows substantially from low to high frequency
+        assert spin.horizontal_beamwidth_deg[-1] < spin.horizontal_beamwidth_deg[0] - 150.0
+
+
+# =============================================================================
+# Test 3: Thiele-Small Alignments, Port Aerodynamics & Coupled Telemetry
+# =============================================================================
+
+
+@dataclass
+class _MockMovingCoilDriver:
+    """Duck-typed electrodynamic piston driver for .from_driver() & telemetry tests."""
+
+    re: float = 6.2
+    le: float = 0.0
+    bl: float = 7.5
+    mms: float = 0.018
+    cms: float = 0.00078
+    rms: float = 0.95
+    sd: float = 0.0135
+    xmax_m: float = 0.006
+    current: float = 0.0
+    displacement: float = 0.0
+    velocity: float = 0.0
+    last_voltage: float = 0.0
+
+
+class TestThieleSmallAndTelemetry:
+    """Verify Thiele-Small sealed/vented synthesis, chuffing risk, and FDTD telemetry recorders."""
+
+    def test_thiele_small_from_driver_and_sealed_alignment(self):
+        """Verify .from_driver() round-trip and Butterworth sealed box physics."""
+        drv = _MockMovingCoilDriver()
+        ts = ThieleSmallParameters.from_driver(drv)
+
+        expected_fs = 1.0 / (2.0 * np.pi * np.sqrt(drv.mms * drv.cms))
+        expected_vas = 1.2 * (343.0**2) * (drv.sd**2) * drv.cms
+        assert np.isclose(ts.fs, expected_fs, rtol=1e-12)
+        assert np.isclose(ts.vas, expected_vas, rtol=1e-12)
+        assert np.isclose(ts.bl, drv.bl, rtol=1e-12)
+
+        qtc_target = float(1.0 / np.sqrt(2.0))
+        sealed = design_sealed_box(ts, target_qtc=qtc_target)
+
+        assert np.isclose(sealed.qtc, qtc_target, rtol=1e-9)
+        assert np.isclose(
+            sealed.fc_hz, ts.fs * np.sqrt(1.0 + ts.vas / sealed.vb_m3), rtol=1e-12
+        )
+        # For maximally-flat Butterworth Q_tc = 1/sqrt(2), f3 == fc identically
+        assert np.isclose(sealed.f3_hz, sealed.fc_hz, rtol=1e-6)
+
+        # SPL at f3 is -3.0103 dB below passband
+        spl_vals = sealed.spl_db(np.array([sealed.f3_hz, 2000.0]), voltage=2.83)
+        assert np.isclose(spl_vals[1] - spl_vals[0], 3.0103, atol=0.03)
+
+        # Single impedance peak at fc
+        f_scan = np.linspace(20.0, 200.0, 1801)
+        z_mag = np.abs(sealed.impedance_ohms(f_scan))
+        f_peak = f_scan[int(np.argmax(z_mag))]
+        assert abs(f_peak - sealed.fc_hz) < 0.15
+
+        # X_max-limited SPL increases by +12.04 dB per octave
+        max_spl = sealed.max_spl_xmax_db(np.array([30.0, 60.0]))
+        assert np.isclose(max_spl[1] - max_spl[0], 12.0412, atol=0.02)
+
+    def test_vented_alignments_impedance_saddle_excursion_notch_and_port_physics(self):
+        """Verify B4/QB3/SBB4 alignments, dual Z peaks, fB excursion notch, and port end correction."""
+        qts_b4 = float(1.0 / np.sqrt(4.0 + 2.0 * np.sqrt(2.0)))
+        ts_b4 = ThieleSmallParameters(
+            fs=45.0,
+            qts=qts_b4,
+            qms=6.0,
+            vas=0.022,
+            sd=0.0135,
+            re=6.0,
+            le=0.0,
+            xmax_m=0.006,
+        )
+
+        b4 = design_vented_box(
+            ts_b4,
+            alignment="B4",
+            target_spl_db=105.0,
+            end_correction="one_flanged",
+            ql=np.inf,
+            qp=np.inf,
+        )
+        # Exact lossless B4: Vb = Vas / sqrt(2), fB = fs
+        assert np.isclose(b4.vb_m3, ts_b4.vas / np.sqrt(2.0), rtol=1e-6)
+        assert np.isclose(b4.fb_hz, ts_b4.fs, rtol=1e-6)
+        assert np.isclose(b4.f3_hz, ts_b4.fs, rtol=1e-2)
+
+        # End correction verification: one_flanged = (0.732 + 0.613) * r_p; two_flanged = 2 * 0.732 * r_p
+        r_p = 0.5 * b4.port_diameter_m
+        assert np.isclose(b4.end_correction_m, (0.732 + 0.613) * r_p, rtol=1e-12)
+        assert np.isclose(
+            b4.port_length_m, b4.effective_port_length_m - b4.end_correction_m, rtol=1e-12
+        )
+        assert np.isclose(
+            b4.port_organ_freq_hz, ts_b4.c / (2.0 * b4.effective_port_length_m), rtol=1e-12
+        )
+
+        b4_two_flanged = design_vented_box(
+            ts_b4,
+            alignment="B4",
+            port_diameter_m=b4.port_diameter_m,
+            end_correction="two_flanged",
+        )
+        assert np.isclose(b4_two_flanged.end_correction_m, 2.0 * 0.732 * r_p, rtol=1e-12)
+
+        # QB3 (low Qts = 0.25 -> fB > fs, Vb < Vas) & SBB4 (fB == fs, Vb = 4 * Qts^2 * Vas)
+        ts_low_q = ThieleSmallParameters(
+            fs=45.0, qts=0.25, vas=0.022, sd=0.0135, re=6.0
+        )
+        qb3 = design_vented_box(ts_low_q, alignment="QB3")
+        assert qb3.fb_hz > ts_low_q.fs
+        assert qb3.vb_m3 < ts_low_q.vas
+
+        sbb4 = design_vented_box(ts_low_q, alignment="SBB4")
+        assert np.isclose(sbb4.fb_hz, ts_low_q.fs, rtol=1e-9)
+        assert np.isclose(sbb4.vb_m3, 4.0 * (0.25**2) * ts_low_q.vas, rtol=1e-9)
+
+        # Dual impedance peaks straddling fB minimum & cone excursion notch at fB
+        realistic = design_vented_box(
+            ts_b4, alignment="B4", port_diameter_m=0.05, ql=15.0, qp=80.0
+        )
+        f_grid = np.linspace(15.0, 140.0, 1251)
+        z_mag = np.abs(realistic.impedance_ohms(f_grid))
+        exc = realistic.excursion_m(f_grid, voltage=2.83)
+
+        idx_fb = int(np.argmin(np.abs(f_grid - realistic.fb_hz)))
+        low_peak_idx = int(np.argmax(z_mag[:idx_fb]))
+        high_peak_idx = idx_fb + int(np.argmax(z_mag[idx_fb:]))
+        saddle_idx = low_peak_idx + int(np.argmin(z_mag[low_peak_idx : high_peak_idx + 1]))
+
+        assert f_grid[low_peak_idx] < realistic.fb_hz < f_grid[high_peak_idx]
+        assert z_mag[low_peak_idx] > z_mag[saddle_idx] + 5.0
+        assert z_mag[high_peak_idx] > z_mag[saddle_idx] + 5.0
+        assert abs(f_grid[saddle_idx] - realistic.fb_hz) < 1.0
+
+        # Deep cone excursion notch right at fB
+        exc_at_fb = exc[idx_fb]
+        exc_below = float(np.max(exc[:idx_fb]))
+        exc_above = float(np.max(exc[idx_fb : idx_fb + 250]))
+        assert exc_at_fb < 0.25 * min(exc_below, exc_above)
+
+        # Chuffing risk classification thresholds
+        assert classify_chuffing_risk(0.02) == "clean"
+        assert classify_chuffing_risk(0.07) == "compression"
+        assert classify_chuffing_risk(0.14) == "chuffing"
+
+    def test_driver_telemetry_recorder_vented_impedance_and_excursion(self):
+        """DriverTelemetryRecorder extracts Z_e(f), dual peaks, fB saddle, and X(f)/V(f)."""
+        drv = _MockMovingCoilDriver(re=6.0, le=0.0, bl=7.8, mms=0.016, cms=0.00075, rms=0.8)
+        ts = ThieleSmallParameters.from_driver(drv)
+        vented = design_vented_box(ts, alignment="B4", ql=20.0, qp=80.0)
+
+        # Integrate discrete-time 4th-order coupled moving-coil + vented box ODE via RK2 midpoint
+        dt = 2.5e-5
+        n_steps = 16000  # 0.40 s -> 2.5 Hz resolution
+        c_ab = vented.vb_m3 / (ts.rho * (ts.c**2))
+        omega_b = 2.0 * np.pi * vented.fb_hz
+        m_ap = 1.0 / ((omega_b**2) * c_ab)
+        g_ab = (omega_b * c_ab) / vented.ql
+        r_ap = (omega_b * m_ap) / vented.qp
+
+        recorder = DriverTelemetryRecorder(drv, dt=dt)
+        state = np.zeros(4, dtype=np.float64)  # [x_cone, v_cone, p_box, u_port]
+
+        t0 = 0.008
+        sigma = 0.0012
+
+        def _rhs(st: np.ndarray, v_in: float) -> np.ndarray:
+            xc, vc, pb, up = st
+            ic = (v_in - drv.bl * vc) / drv.re
+            ac = (drv.bl * ic - drv.rms * vc - xc / drv.cms + drv.sd * pb) / drv.mms
+            dup = (pb - r_ap * up) / m_ap
+            dpb = (-(drv.sd * vc + up) - g_ab * pb) / c_ab
+            return np.array([vc, ac, dpb, dup], dtype=np.float64)
+
+        for n in range(n_steps):
+            t = n * dt
+            v_in = 10.0 * float(np.exp(-0.5 * ((t - t0) / sigma) ** 2))
+            i_coil = (v_in - drv.bl * state[1]) / drv.re
+
+            drv.last_voltage = v_in
+            drv.current = float(i_coil)
+            drv.displacement = float(state[0])
+            drv.velocity = float(state[1])
+            recorder.record_step(t, dt=dt)
+
+            v_mid = 10.0 * float(np.exp(-0.5 * ((t + 0.5 * dt - t0) / sigma) ** 2))
+            k1 = _rhs(state, v_in)
+            k2 = _rhs(state + 0.5 * dt * k1, v_mid)
+            state = state + dt * k2
+
+        eval_freqs = np.linspace(15.0, 150.0, 541)
+        telem = recorder.electrical_impedance(freqs=eval_freqs, f_min=15.0, f_max=150.0)
+        z_exact = vented.impedance_ohms(eval_freqs)
+
+        # Extracted complex impedance matches analytical 4th-order circuit within < 0.25 Ohms
+        max_z_err = float(np.max(np.abs(np.abs(telem.impedance) - np.abs(z_exact))))
+        assert max_z_err < 0.25, f"Impedance extraction error {max_z_err:.3f} Ohms >= 0.25"
+
+        # Identifies both vented impedance peaks and the fB tuning saddle
+        assert telem.resonance_peaks_hz.size >= 2
+        assert telem.fb_saddle_hz is not None
+        assert telem.resonance_peaks_hz[0] < telem.fb_saddle_hz < telem.resonance_peaks_hz[1]
+        assert abs(telem.fb_saddle_hz - vented.fb_hz) < 1.5
+
+        # Excursion transfer spectrum matches analytical cone excursion per Volt
+        _, exc_per_volt = recorder.excursion_spectrum(freqs=eval_freqs, per_volt=True)
+        # Analytical excursion_m(voltage=1.0 / sqrt(2)) gives peak displacement for 1 V_peak (= 1/sqrt(2) V_rms)
+        exc_analytical_per_v = vented.excursion_m(eval_freqs, voltage=1.0 / np.sqrt(2.0))
+        rel_exc_err = np.max(np.abs(exc_per_volt - exc_analytical_per_v)) / np.max(
+            exc_analytical_per_v
+        )
+        assert rel_exc_err < 0.03
+
+    def test_port_flux_monitor_in_fdtd_solver(self):
+        """PortFluxMonitor integrates volume velocity across a cabinet port in 3D FDTD."""
+        dx = 0.01
+        enc = LoudspeakerEnclosure(external_size=(0.16, 0.18, 0.20), wall_thickness=0.018)
+        pulse = GaussianPulse(
+            position=(0, 0, 0),
+            frequency=350.0,
+            bandwidth=600.0,
+            amplitude=50.0,
+        )
+        # Open woofer cutout coupling driver pulse into internal cavity + front bass-reflex port
+        enc.add_driver(
+            position=(0.08, 0.13),
+            diameter=0.08,
+            mounting_depth=0.025,
+            baffle_face="front",
+            name="woofer",
+            waveform=pulse,
+        )
+        port_diam = 0.045
+        enc.add_port(
+            position=(0.08, 0.055),
+            diameter=port_diam,
+            length=0.07,
+            baffle_face="front",
+        )
+
+        domain = enc.build_free_field_domain(resolution=dx, air_margin=0.04, pml_depth=6)
+        solver = FDTDSolver(grid=domain.grid)
+        solver.set_geometry(domain.air_mask)
+        solver.add_boundary(PML(depth=6, axis="all"))
+        for source in domain.enclosure_translated.get_membrane_sources():
+            solver.add_source(source)
+
+        ox, oy, oz = domain.enclosure_translated.origin
+        monitor = PortFluxMonitor(
+            center=(ox + 0.08, oy + 0.02, oz + 0.055),
+            normal_axis="y",
+            radius=0.5 * port_diam,
+            outward_sign=-1.0,  # Front-firing port radiates in -y
+        )
+
+        solver.run(duration=0.004, callback=monitor.make_callback(solver))
+
+        assert monitor.n_samples > 50
+        assert monitor.port_area_m2 > 0.0
+        assert monitor.peak_velocity_m_s > 0.0
+        assert np.max(np.abs(monitor.volume_velocity)) > 0.0
+
+        eval_freqs = np.linspace(150.0, 600.0, 20)
+        # Unit-volt reference pulse corresponding to the 50 Pa driver membrane excitation
+        unit_volt_ref = GaussianPulse(
+            position=(0, 0, 0),
+            frequency=350.0,
+            bandwidth=600.0,
+            amplitude=1.0,
+        )
+        peak_vel_per_v = float(np.max(monitor.port_velocity_per_volt(eval_freqs, unit_volt_ref)))
+        assert peak_vel_per_v > 0.0
+
+        # Choose RMS voltages targeting Mach ~ 0.01 (clean), ~ 0.075 (compression), ~ 0.15 (chuffing)
+        v_for_mach_1 = solver.c / (np.sqrt(2.0) * peak_vel_per_v)
+        low_drive = monitor.assess_chuffing(
+            eval_freqs, unit_volt_ref, drive_voltage_rms=0.01 * v_for_mach_1
+        )
+        mid_drive = monitor.assess_chuffing(
+            eval_freqs, unit_volt_ref, drive_voltage_rms=0.075 * v_for_mach_1
+        )
+        high_drive = monitor.assess_chuffing(
+            eval_freqs, unit_volt_ref, drive_voltage_rms=0.15 * v_for_mach_1
+        )
+        assert low_drive.chuffing_risk == "clean"
+        assert mid_drive.chuffing_risk == "compression"
+        assert high_drive.chuffing_risk == "chuffing"
+        assert low_drive.mach_number < 0.05 <= mid_drive.mach_number < 0.10 <= high_drive.mach_number
+
+        # Rectangular slot port validation
+        rect_monitor = PortFluxMonitor(
+            center=(ox + 0.08, oy + 0.02, oz + 0.055),
+            normal_axis="y",
+            size=(0.04, 0.02),
+            outward_sign=-1.0,
+        )
+        rect_monitor.record(solver)
+        assert rect_monitor.n_samples == 1
+
+        with pytest.raises(ValueError, match="Specify exactly one"):
+            PortFluxMonitor(center=(0.1, 0.1, 0.1), normal_axis="y")
+
+    def test_rfft_projection_and_solver_callback_integration(self):
+        """Verify NearFieldBox rfft mode (freqs=None) and DriverTelemetryRecorder solver callback."""
+        solver = FDTDSolver(shape=(24, 24, 24), resolution=0.01)
+        solver.add_boundary(PML(depth=5, axis="all"))
+        pulse = GaussianPulse(position=(12, 12, 12), frequency=1000.0, bandwidth=1600.0)
+        solver.add_source(pulse)
+
+        box = NearFieldBox.from_solver(solver)
+        drv = _MockMovingCoilDriver()
+        # Attach callable .voltage(t) attribute to test duck-typed callable voltage branch
+        drv_with_fn = _MockMovingCoilDriver()
+        drv_with_fn.last_voltage = None  # type: ignore[assignment]
+        drv_with_fn.voltage = lambda t: float(np.sin(2.0 * np.pi * 80.0 * t))  # type: ignore[attr-defined]
+        drv_with_fn.current = 0.15
+        recorder = DriverTelemetryRecorder(drv_with_fn)
+
+        def _cb(step: int) -> None:
+            box.record(solver)
+            recorder.record(solver)
+
+        solver.run(steps=64, callback=_cb)
+        assert box.n_samples == 64
+        assert recorder.n_samples == 64
+
+        freqs_rfft, p_rfft = box.project(np.array([0.125, -1.5, 0.125]), n_fft=128)
+        assert freqs_rfft.shape == (65,)
+        assert p_rfft.shape == (1, 65)
+
+        box.reset()
+        recorder.reset()
+        assert box.n_samples == 0
+        assert recorder.n_samples == 0
+        assert drv.re > 0
+
+    def test_piston_trace_and_coupled_driver_duck_typing(self):
+        """Verify MovingCoilPiston.trace and CoupledDriver/DriverParameters duck-typing."""
+        from types import SimpleNamespace
+
+        # 1. MovingCoilPiston-style wrapper (.driver + .trace of PistonSample)
+        piston_drv = SimpleNamespace(
+            re=5.8, bl=8.0, mms=0.029, rms=1.2, cms=0.00065, sd=0.021, le=0.0004
+        )
+        dt = 5e-5
+        t_arr = (np.arange(400) + 0.5) * dt
+        trace = [
+            SimpleNamespace(
+                time=float(t),
+                voltage=float(np.cos(2.0 * np.pi * 60.0 * t)),
+                current=float(0.15 * np.cos(2.0 * np.pi * 60.0 * t)),
+                velocity=float(0.02 * np.sin(2.0 * np.pi * 60.0 * t)),
+                displacement=float(-0.00005 * np.cos(2.0 * np.pi * 60.0 * t)),
+            )
+            for t in t_arr
+        ]
+        piston = SimpleNamespace(driver=piston_drv, trace=trace)
+        ts_piston = ThieleSmallParameters.from_driver(piston)
+        assert np.isclose(ts_piston.re, 5.8)
+        assert np.isclose(ts_piston.mms, 0.029)
+
+        rec_piston = DriverTelemetryRecorder(piston)
+        assert rec_piston.n_samples == 400
+        imp = rec_piston.electrical_impedance(freqs=np.array([60.0]))
+        assert np.isclose(imp.magnitude_ohms[0], 1.0 / 0.15, rtol=1e-2)
+
+        # 2. Uppercase DriverParameters / CoupledDriver (.params with Mmd + .record() dict)
+        sd = 0.0135
+        rho = 1.2
+        baffle_air = 2.0 * (8.0 / 3.0) * rho * float(np.sqrt(sd / np.pi)) ** 3
+        mms_total = 0.015
+        upper_params = SimpleNamespace(
+            Sd=sd,
+            Mmd=mms_total - baffle_air,
+            Cms=0.0008,
+            Rms=0.75,
+            BL=7.2,
+            Re=6.2,
+            Le=0.0003,
+        )
+        coupled = SimpleNamespace(
+            params=upper_params,
+            record=lambda: {
+                "time": t_arr,
+                "voltage": np.cos(2.0 * np.pi * 60.0 * t_arr),
+                "current": 0.125 * np.cos(2.0 * np.pi * 60.0 * t_arr),
+                "velocity": 0.01 * np.sin(2.0 * np.pi * 60.0 * t_arr),
+                "displacement": -0.00003 * np.cos(2.0 * np.pi * 60.0 * t_arr),
+            },
+        )
+        ts_coupled = ThieleSmallParameters.from_driver(coupled, rho=rho)
+        assert np.isclose(ts_coupled.mms, mms_total, rtol=1e-12)
+        assert np.isclose(ts_coupled.re, 6.2)
+
+        rec_coupled = DriverTelemetryRecorder(coupled)
+        assert rec_coupled.n_samples == 400
+        imp_coupled = rec_coupled.electrical_impedance(freqs=np.array([60.0]))
+        assert np.isclose(imp_coupled.magnitude_ohms[0], 8.0, rtol=1e-2)
+
+
