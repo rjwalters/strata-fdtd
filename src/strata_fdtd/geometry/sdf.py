@@ -16,10 +16,10 @@ Classes:
     Horn: Acoustic horn with various flare profiles
 
 Example:
-    >>> from strata_fdtd import sdf, UniformGrid
+    >>> from strata_fdtd import Box, UniformGrid
     >>>
     >>> # Create a box
-    >>> box = sdf.Box(center=(0.05, 0.05, 0.05), size=(0.02, 0.02, 0.02))
+    >>> box = Box(center=(0.05, 0.05, 0.05), size=(0.02, 0.02, 0.02))
     >>>
     >>> # Voxelize to grid
     >>> grid = UniformGrid(shape=(100, 100, 100), resolution=1e-3)
@@ -43,7 +43,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from strata_fdtd.grid import NonuniformGrid, UniformGrid
+    from strata_fdtd.core.grid import NonuniformGrid, UniformGrid
 
 
 class SDFPrimitive(ABC):

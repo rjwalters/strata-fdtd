@@ -141,8 +141,8 @@ Each example will:
 ### Basic Operations
 
 ```python
-from strata_fdtd.sdf import Box, Sphere, Cylinder, Cone
-from strata_fdtd.sdf import Union, Intersection, Difference
+from strata_fdtd import Box, Sphere, Cylinder, Cone
+from strata_fdtd import Union, Intersection, Difference
 
 # Create primitives
 box = Box(center=(0, 0, 0), size=(0.1, 0.1, 0.1))
@@ -157,7 +157,7 @@ cut = Difference(box, sphere)  # NOT: box with sphere removed
 ### Smooth Operations
 
 ```python
-from strata_fdtd.sdf import SmoothUnion, SmoothIntersection, SmoothDifference
+from strata_fdtd import SmoothUnion, SmoothIntersection, SmoothDifference
 
 # Blend shapes smoothly
 blended = SmoothUnion(box, sphere, radius=0.01)  # 10mm blend radius
@@ -175,7 +175,7 @@ scaled = box.scale(2.0)  # 2x larger
 ### Voxelization
 
 ```python
-from strata_fdtd.grid import UniformGrid
+from strata_fdtd import UniformGrid
 
 # Create voxelization grid
 grid = UniformGrid(shape=(100, 100, 100), resolution=0.001)  # 1mm cells
@@ -285,9 +285,9 @@ port = Union(tube, flare)
 - Inigo Quilez, "SDF Functions" - https://iquilezles.org/articles/distfunctions/
 
 ### Related Code
-- `src/strata_fdtd/sdf.py` - SDF primitives implementation
-- `tests/strata_fdtd/test_sdf_csg.py` - CSG operation tests
-- `docs/CLAUDE.md` - Full project documentation
+- `src/strata_fdtd/geometry/sdf.py` - SDF primitives implementation
+- `tests/test_sdf_csg.py` - CSG operation tests
+- `README.md` - Full project documentation
 
 ## Contributing
 

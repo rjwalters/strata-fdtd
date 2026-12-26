@@ -24,7 +24,7 @@ PML Performance Impact:
     negligible compared to the benefit of eliminating boundary reflections.
 
 Example with PML:
-    >>> from strata_fdtd.fdtd_gpu import GPUFDTDSolver, has_gpu_support
+    >>> from strata_fdtd import GPUFDTDSolver, has_gpu_support
     >>> if has_gpu_support():
     ...     # PML absorbing boundaries eliminate reflections
     ...     solver = GPUFDTDSolver(
@@ -55,14 +55,12 @@ Geometry Example:
     >>> solver.set_geometry(mask)
 
 Material Example:
-    >>> from strata_fdtd.materials import DebyeMaterial
+    >>> from strata_fdtd.materials import FIBERGLASS_48
     >>> solver = GPUFDTDSolver(shape=(100, 100, 100), resolution=1e-3)
-    >>> # Create frequency-dependent material
-    >>> material = DebyeMaterial(eps_inf=2.0, deps=1.0, tau=1e-9)
-    >>> # Define region where material applies
+    >>> # Define region where frequency-dependent material applies
     >>> region_mask = np.zeros((100, 100, 100), dtype=bool)
     >>> region_mask[30:70, 30:70, 30:70] = True
-    >>> solver.add_material(material, region_mask)
+    >>> solver.add_material(FIBERGLASS_48, region_mask)
 
 Memory Usage:
     - Base fields: 4 fields × nx × ny × nz × 4 bytes
@@ -369,11 +367,10 @@ class GPUFDTDSolver:
         >>> solver.set_geometry(mask)
 
         >>> # With dispersive material
-        >>> from strata_fdtd.materials import DebyeMaterial
-        >>> material = DebyeMaterial(eps_inf=2.0, deps=1.0, tau=1e-9)
+        >>> from strata_fdtd.materials import FIBERGLASS_48
         >>> region = np.zeros((100,100,100), dtype=bool)
         >>> region[70:90, :, :] = True
-        >>> solver.add_material(material, region)
+        >>> solver.add_material(FIBERGLASS_48, region)
 
         >>> # Check memory usage
         >>> print(f"Memory: {solver.memory_usage_mb():.1f} MB")
@@ -1437,23 +1434,22 @@ class BatchedGPUFDTDSolver:
         based on the material's frequency-dependent properties.
 
         Args:
-            material: AcousticMaterial instance (e.g., DebyeMaterial)
+            material: AcousticMaterial instance (e.g., FIBERGLASS_48)
             region_mask: Boolean array (nx, ny, nz) defining material region
 
         Returns:
             Material ID that was assigned
 
         Example:
-            >>> from strata_fdtd.materials import DebyeMaterial
+            >>> from strata_fdtd.materials import FIBERGLASS_48
             >>> solver = BatchedGPUFDTDSolver(
             ...     shape=(100, 100, 100),
             ...     resolution=1e-3,
             ...     bands=[(500, 200), (2000, 800)],
             ... )
-            >>> material = DebyeMaterial(eps_inf=2.0, deps=1.0, tau=1e-9)
             >>> mask = np.zeros((100, 100, 100), dtype=bool)
             >>> mask[30:70, 30:70, 30:70] = True
-            >>> mat_id = solver.add_material(material, mask)
+            >>> mat_id = solver.add_material(FIBERGLASS_48, mask)
         """
         # Initialize material_id array on first call
         if self._material_id is None:

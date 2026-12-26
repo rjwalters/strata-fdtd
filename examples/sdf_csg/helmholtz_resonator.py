@@ -33,11 +33,8 @@ Applications:
 
 import numpy as np
 
-# Import grid for voxelization
-from strata_fdtd.grid import UniformGrid
-
-# Import SDF primitives and CSG operations
-from strata_fdtd.sdf import Box, Cylinder, Difference, SmoothUnion, Sphere, Union
+# Import grid, SDF primitives, and CSG operations
+from strata_fdtd import Box, Cylinder, Difference, SmoothUnion, Sphere, UniformGrid, Union
 
 
 def create_helmholtz_resonator(
@@ -62,10 +59,15 @@ def create_helmholtz_resonator(
         tuple: (geometry, grid, f0) where geometry is the CSG tree,
                grid is voxelization grid, and f0 is theoretical resonance frequency
     """
+    # Grid should encompass the entire resonator with some padding
+    # UniformGrid spans [0, grid_size]^3, so center the resonator inside the grid
+    grid_size = 2 * (cavity_radius + neck_length) + 0.020  # 20mm padding
+    center_xy = grid_size / 2
+    cavity_center = (center_xy, center_xy, grid_size / 2 - neck_length / 2)
+
     # --- 1. Create cavity (hollow volume) ---
     if cavity_type == "sphere":
         # Spherical cavity
-        cavity_center = (0, 0, 0)
         outer_sphere = Sphere(center=cavity_center, radius=cavity_radius)
 
         # Hollow out the sphere (wall thickness)
@@ -78,7 +80,6 @@ def create_helmholtz_resonator(
     elif cavity_type == "box":
         # Cubic cavity
         cavity_size = 2 * cavity_radius
-        cavity_center = (0, 0, 0)
         outer_box = Box(center=cavity_center, size=(cavity_size, cavity_size, cavity_size))
 
         # Hollow out the box
@@ -94,13 +95,13 @@ def create_helmholtz_resonator(
 
     # --- 2. Create neck opening through cavity wall ---
     # Position neck at top of cavity, extending upward
-    neck_start_z = cavity_radius  # Start at cavity surface
+    neck_start_z = cavity_center[2] + cavity_radius  # Start at cavity surface
     neck_end_z = neck_start_z + neck_length  # Extend outward
 
     # Neck tube (this will be subtracted to create the opening)
     neck_tube = Cylinder(
-        p1=(0, 0, neck_start_z - wall_thickness - 0.001),  # Start inside cavity
-        p2=(0, 0, neck_end_z),
+        p1=(center_xy, center_xy, neck_start_z - wall_thickness - 0.001),  # Start inside cavity
+        p2=(center_xy, center_xy, neck_end_z),
         radius=neck_radius,
     )
 
@@ -108,8 +109,8 @@ def create_helmholtz_resonator(
     collar_thickness = wall_thickness
     collar_height = 0.010  # 10mm collar
     outer_collar = Cylinder(
-        p1=(0, 0, neck_start_z),
-        p2=(0, 0, neck_start_z + collar_height),
+        p1=(center_xy, center_xy, neck_start_z),
+        p2=(center_xy, center_xy, neck_start_z + collar_height),
         radius=neck_radius + collar_thickness,
     )
 
@@ -138,8 +139,6 @@ def create_helmholtz_resonator(
     f0 = (c / (2 * np.pi)) * np.sqrt(neck_area / (cavity_volume * L_eff))
 
     # --- 5. Create voxelization grid ---
-    # Grid should encompass the entire resonator with some padding
-    grid_size = 2 * (cavity_radius + neck_length) + 0.020  # 20mm padding
     resolution = 0.001  # 1mm resolution
     n_cells = int(np.ceil(grid_size / resolution))
 
@@ -191,6 +190,7 @@ def visualize_cross_section(geometry, grid):
         geometry: The CSG geometry to visualize
         grid: The voxelization grid
     """
+    import matplotlib
     import matplotlib.pyplot as plt
 
     print("\nVoxelizing geometry (this may take a moment)...")
@@ -204,17 +204,17 @@ def visualize_cross_section(geometry, grid):
     extent_mm = grid.shape[1] * grid.resolution * 1000
     plt.figure(figsize=(8, 8))
     plt.imshow(cross_section.T, origin="lower", cmap="RdYlBu_r",
-               extent=[-extent_mm/2, extent_mm/2, -extent_mm/2, extent_mm/2],
+               extent=[0, extent_mm, 0, extent_mm],
                aspect="equal")
     plt.xlabel("Y (mm)")
     plt.ylabel("Z (mm)")
     plt.title("Helmholtz Resonator - YZ Cross-Section")
     plt.colorbar(label="Air (blue) / Solid (red)")
     plt.grid(True, alpha=0.3)
-    plt.axhline(y=0, color='k', linestyle='--', alpha=0.3)
-    plt.axvline(x=0, color='k', linestyle='--', alpha=0.3)
     plt.tight_layout()
-    plt.show()
+    if "agg" not in matplotlib.get_backend().lower():
+        plt.show()
+    plt.close()
 
 
 def frequency_response_example(geometry, grid, f0):

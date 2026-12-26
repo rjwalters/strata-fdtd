@@ -371,7 +371,7 @@ pip install -e ".[native]"
 
 2. **Verify native backend:**
 ```python
-from strata_fdtd.fdtd import has_native_kernels
+from strata_fdtd import has_native_kernels
 print(has_native_kernels())  # Should be True
 ```
 
@@ -535,8 +535,7 @@ Pressure waves reflect strongly from domain edges, contaminating results.
 ```python
 from strata_fdtd import PML
 
-solver = FDTDSolver.from_scene(scene, duration=1000)
-solver.set_boundary(PML(thickness=20))  # Increase from 10 to 20
+solver.add_boundary(PML(depth=20))  # Increase from 10 to 20
 ```
 
 2. **Increase domain size** (more space before boundaries)
@@ -593,7 +592,7 @@ print(materials.custom.alpha_debye)  # Should be 0 for lossless
 3. **Try minimal example** (simplify to isolate problem)
 4. **Verify installation**:
 ```python
-from strata_fdtd.fdtd import has_native_kernels, get_native_info
+from strata_fdtd.core.solver import has_native_kernels, get_native_info
 print(f"Native: {has_native_kernels()}")
 print(get_native_info() if has_native_kernels() else {})
 ```

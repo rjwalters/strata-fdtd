@@ -69,7 +69,7 @@ except ImportError:
     _HAS_NATIVE = False
 
 if TYPE_CHECKING:
-    from .fdtd import FDTDSolver
+    from strata_fdtd.core.solver import FDTDSolver
 
 
 @dataclass

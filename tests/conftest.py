@@ -5,6 +5,28 @@ any test imports, including OpenMP conflict resolution.
 """
 
 import os
+import sys
+from pathlib import Path
+
+# Ensure tests run against this checkout's src/strata_fdtd even when executed
+# using a shared scikit-build-core editable .venv from another git worktree.
+_LOCAL_PKG_DIR = Path(__file__).resolve().parents[1] / "src" / "strata_fdtd"
+if _LOCAL_PKG_DIR.is_dir():
+    for _finder in sys.meta_path:
+        _known = getattr(_finder, "known_source_files", None)
+        if isinstance(_known, dict) and "strata_fdtd" in _known:
+            _old_pkg_dir = str(Path(_known["strata_fdtd"]).resolve().parent)
+            _new_pkg_dir = str(_LOCAL_PKG_DIR)
+            if _old_pkg_dir != _new_pkg_dir:
+                _finder.known_source_files = {
+                    k: (
+                        _new_pkg_dir + v[len(_old_pkg_dir) :]
+                        if v.startswith(_old_pkg_dir)
+                        and Path(_new_pkg_dir + v[len(_old_pkg_dir) :]).exists()
+                        else v
+                    )
+                    for k, v in _known.items()
+                }
 
 # =============================================================================
 # OpenMP Library Conflict Resolution (Issue #10)

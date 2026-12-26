@@ -420,7 +420,7 @@ class Stack:
         Returns:
             List of paths to created DXF files
         """
-        from strata_fdtd.export import export_dxf
+        from strata_fdtd.manufacturing.export import export_dxf
 
         return export_dxf(self, output_dir, kerf_compensation)
 
@@ -431,7 +431,7 @@ class Stack:
         Args:
             path: Path to output JSON file
         """
-        from strata_fdtd.export import export_json
+        from strata_fdtd.manufacturing.export import export_json
 
         export_json(self, path)
 
@@ -442,7 +442,7 @@ class Stack:
         Args:
             path: Path to output STL file
         """
-        from strata_fdtd.export import export_stl
+        from strata_fdtd.manufacturing.export import export_stl
 
         export_stl(self, path)
 

@@ -9,8 +9,8 @@ Classes:
     MaterialVolume: Convenience class for box-shaped material regions
 
 Example:
-    >>> from strata_fdtd import MaterializedGeometry, MaterialVolume
-    >>> from strata_fdtd.sdf import Box, Difference
+    >>> from strata_fdtd import Box, Difference
+    >>> from strata_fdtd.geometry import MaterializedGeometry, MaterialVolume
     >>> from strata_fdtd.materials import AIR_20C, FIBERGLASS_48
     >>>
     >>> # Create enclosure geometry
@@ -39,8 +39,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
+    from strata_fdtd.core.grid import NonuniformGrid, UniformGrid
     from strata_fdtd.geometry.sdf import Box, SDFPrimitive
-    from strata_fdtd.grid import NonuniformGrid, UniformGrid
     from strata_fdtd.materials.base import AcousticMaterial
 
 

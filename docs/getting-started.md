@@ -60,7 +60,7 @@ pip install -e ".[native]"
 python -c "from strata_fdtd import FDTDSolver; print('✓ FDTD installed successfully')"
 
 # Check if native kernels are available (optional but recommended)
-python -c "from strata_fdtd.fdtd import has_native_kernels, get_native_info; print(f'Native kernels: {has_native_kernels()}'); print(get_native_info() if has_native_kernels() else 'Install with: pip install -e \".[native]\"')"
+python -c "from strata_fdtd.core.solver import has_native_kernels, get_native_info; print(f'Native kernels: {has_native_kernels()}'); print(get_native_info() if has_native_kernels() else 'Install with: pip install -e \".[native]\"')"
 ```
 
 If native kernels are available, you should see information about OpenMP threads and compiler version.

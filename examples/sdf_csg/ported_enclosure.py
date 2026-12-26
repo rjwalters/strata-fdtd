@@ -24,11 +24,8 @@ Physics:
 
 import numpy as np
 
-# Import grid for voxelization
-from strata_fdtd.grid import UniformGrid
-
-# Import SDF primitives and CSG operations
-from strata_fdtd.sdf import Box, Cone, Cylinder, Difference, Union
+# Import grid, SDF primitives, and CSG operations
+from strata_fdtd import Box, Cone, Cylinder, Difference, UniformGrid, Union
 
 
 def create_ported_enclosure():
@@ -149,6 +146,7 @@ def visualize_cross_section(geometry, grid, plane="xy", slice_position=0.5):
         plane: Which plane to slice ("xy", "xz", or "yz")
         slice_position: Position along the perpendicular axis (0 to 1)
     """
+    import matplotlib
     import matplotlib.pyplot as plt
 
     # Voxelize the geometry
@@ -187,7 +185,9 @@ def visualize_cross_section(geometry, grid, plane="xy", slice_position=0.5):
     plt.colorbar(label="Air (blue) / Solid (red)")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.show()
+    if "agg" not in matplotlib.get_backend().lower():
+        plt.show()
+    plt.close()
 
 
 def analyze_port_tuning(port_diameter, port_length, enclosure_volume):

@@ -1815,23 +1815,45 @@ class FDTDSolver:
                     for p in pos
                 )
                 if is_physical:
-                    # Convert meters to grid indices
-                    grid_pos = (
-                        int(round(pos[0] / self.dx)),
-                        int(round(pos[1] / self.dx)),
-                        int(round(pos[2] / self.dx)),
-                    )
-                    # Validate bounds
-                    for i, (idx, dim) in enumerate(zip(grid_pos, self.shape)):
-                        if not 0 <= idx < dim:
-                            axis = ['x', 'y', 'z'][i]
-                            raise ValueError(
-                                f"Source {axis} position {pos[i]:.4f}m "
-                                f"(index {idx}) is outside grid (0-{dim-1})"
-                            )
-                    source.position = grid_pos
+                    source.position = self._physical_to_grid_position(pos, kind="Source")
 
         self._sources.append(source)
+
+    def _physical_to_grid_position(
+        self,
+        pos: tuple[float, float, float],
+        kind: str = "Probe",
+    ) -> tuple[int, int, int]:
+        """Convert physical coordinates (meters) to nearest grid cell indices."""
+        if self._grid.is_uniform:
+            grid_pos = (
+                int(round(pos[0] / self.dx)),
+                int(round(pos[1] / self.dx)),
+                int(round(pos[2] / self.dx)),
+            )
+            for i, (idx, dim) in enumerate(zip(grid_pos, self.shape, strict=True)):
+                if not 0 <= idx < dim:
+                    axis = ["x", "y", "z"][i]
+                    raise ValueError(
+                        f"{kind} {axis} position {pos[i]:.4f}m "
+                        f"(index {idx}) is outside grid (0-{dim-1})"
+                    )
+            return grid_pos
+
+        extent = self._grid.physical_extent()
+        coords_axes = (self._grid.x_coords, self._grid.y_coords, self._grid.z_coords)
+        indices: list[int] = []
+        for i, (coord, max_ext, axis_coords) in enumerate(
+            zip(pos, extent, coords_axes, strict=True)
+        ):
+            if not 0 <= coord <= max_ext:
+                axis = ["x", "y", "z"][i]
+                raise ValueError(
+                    f"{kind} {axis} position {coord:.4f}m "
+                    f"is outside grid (0-{max_ext:.4f}m)"
+                )
+            indices.append(int(np.argmin(np.abs(axis_coords - coord))))
+        return (indices[0], indices[1], indices[2])
 
     def add_probe(
         self,
@@ -1860,20 +1882,7 @@ class FDTDSolver:
                 for p in position
             )
             if is_physical:
-                grid_pos = (
-                    int(round(position[0] / self.dx)),
-                    int(round(position[1] / self.dx)),
-                    int(round(position[2] / self.dx)),
-                )
-                # Validate bounds
-                for i, (idx, dim) in enumerate(zip(grid_pos, self.shape)):
-                    if not 0 <= idx < dim:
-                        axis = ['x', 'y', 'z'][i]
-                        raise ValueError(
-                            f"Probe {axis} position {position[i]:.4f}m "
-                            f"(index {idx}) is outside grid (0-{dim-1})"
-                        )
-                position = grid_pos
+                position = self._physical_to_grid_position(position, kind="Probe")
 
         self._probes[name] = Probe(name=name, position=position)
 

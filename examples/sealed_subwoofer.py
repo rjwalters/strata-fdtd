@@ -144,8 +144,8 @@ def run_simulation(enc, driver_info, resolution=0.01, duration=0.005, output_fil
     positioned_geometry = Translate(geometry, (air_margin, air_margin, air_margin))
 
     # Manually voxelize and invert: SDF returns True=solid, solver expects True=air
-    sdf_mask = positioned_geometry.voxelize(solver._grid)
-    solver.geometry = ~sdf_mask
+    sdf_mask = positioned_geometry.voxelize(solver.grid)
+    solver.set_geometry(~sdf_mask)
 
     # Add PML absorbing boundaries
     solver.add_boundary(PML(depth=pml_depth, axis='all'))
@@ -340,14 +340,13 @@ Examples:
         print("3. Compute FFT to see frequency response")
         print()
         print("Analysis in Python:")
-        print("  import h5py")
         print("  import numpy as np")
         print("  from scipy import fft")
+        print("  from strata_fdtd.io import HDF5ResultReader")
         print()
-        print("  f = h5py.File('" + args.output + "', 'r')")
-        print("  pressure = f['probes/30cm_on_axis/pressure'][:]")
-        print("  time = f['probes/30cm_on_axis/time'][:]")
-        print("  dt = time[1] - time[0]")
+        print("  with HDF5ResultReader('" + args.output + "') as reader:")
+        print("      pressure = reader.load_probe('30cm_on_axis')")
+        print("      dt = reader.get_metadata()['simulation']['timestep']")
         print()
         print("  # Frequency response via FFT")
         print("  spectrum = np.abs(fft.rfft(pressure))")

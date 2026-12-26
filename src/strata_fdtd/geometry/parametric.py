@@ -14,7 +14,7 @@ Classes:
     GeometryOptimizer: Wrapper for scipy.optimize
 
 Example:
-    >>> from strata_fdtd.parametric import ParametricHorn, GeometryOptimizer
+    >>> from strata_fdtd.geometry import ParametricHorn, GeometryOptimizer
     >>> from strata_fdtd import UniformGrid
     >>>
     >>> # Define parametric horn
@@ -40,8 +40,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
+    from strata_fdtd.core.grid import UniformGrid
     from strata_fdtd.geometry.sdf import Horn, SDFPrimitive
-    from strata_fdtd.grid import UniformGrid
 
 
 @dataclass
@@ -491,7 +491,7 @@ class GeometryOptimizer:
         constraints: Optional constraint set
 
     Example:
-        >>> from strata_fdtd.parametric import ParametricHorn, GeometryOptimizer
+        >>> from strata_fdtd.geometry import ParametricHorn, GeometryOptimizer
         >>> from strata_fdtd import UniformGrid
         >>>
         >>> horn = ParametricHorn(throat_radius=0.02, mouth_radius=0.06, length=0.15)

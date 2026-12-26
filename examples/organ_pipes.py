@@ -23,10 +23,8 @@ Learning objectives:
 import numpy as np
 
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
-    Box,
-    Difference,
+    GaussianPulse,
 )
 
 # Create the solver with an elongated domain for the pipes
@@ -57,7 +55,7 @@ print()
 print("Resonator design (quarter-wave tubes):")
 print(f"  Speed of sound: {c:.0f} m/s")
 print()
-for i, (freq, length) in enumerate(zip(target_frequencies, tube_lengths)):
+for i, (freq, length) in enumerate(zip(target_frequencies, tube_lengths, strict=True)):
     print(f"  Tube {i+1}: f={freq} Hz, L={length*1e3:.1f} mm")
 print()
 
@@ -124,7 +122,7 @@ print("Geometry created:")
 print(f"  Tube inner width: {tube_width*1e3:.0f} mm")
 print(f"  Wall thickness: {tube_wall*1e3:.0f} mm")
 print(f"  Tube spacing: {tube_spacing*1e3:.0f} mm")
-for i, (pos_x, length) in enumerate(zip(tube_positions_x, tube_lengths)):
+for i, (pos_x, length) in enumerate(zip(tube_positions_x, tube_lengths, strict=True)):
     print(f"  Tube {i+1} at x={pos_x*1e3:.0f}mm, height={length*1e3:.1f}mm")
 print()
 
@@ -186,7 +184,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 
