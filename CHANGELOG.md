@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the native kernels and PyTorch can load together
 - Material poles that would amplify sound raise `ValueError` (density needs `delta_chi >= 0`, modulus `<= 0`)
 - A material faster than air reduces the timestep; set its region before adding boundaries, drivers or far-field surfaces
+- Python 3.11 or later is required (was 3.10), so the lockfile can take current Pillow, filelock and torch
+- The lockfiles are refreshed within their existing ranges, `happy-dom` is 21, and `dompurify` is overridden to 3.5.2 because
+  `monaco-editor` pins an older one. The desktop release workflow moves to Node 22 and pnpm 10.29.3, as CI already uses
 
 ### Removed
 - `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`

@@ -9,7 +9,7 @@ standardized HDF5 format optimized for:
 """
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -75,7 +75,7 @@ class HDF5ResultWriter:
             script_hash = hashlib.sha256(script_content.encode()).hexdigest()
             meta.attrs["script_hash"] = script_hash
             meta.attrs["script_content"] = script_content
-        meta.attrs["created_at"] = datetime.now(timezone.utc).isoformat()
+        meta.attrs["created_at"] = datetime.now(UTC).isoformat()
         meta.attrs["solver_version"] = "0.1.0"  # TODO: Get from package version
 
         # Grid information
