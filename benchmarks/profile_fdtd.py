@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from strata_fdtd.fdtd import FDTDSolver, GaussianPulse
+from strata_fdtd import FDTDSolver, GaussianPulse
 from strata_fdtd.boundaries import PML
 
 

@@ -31,7 +31,7 @@ import numpy as np
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from strata_fdtd.fdtd import FDTDSolver, GaussianPulse, has_native_kernels, get_native_info
+from strata_fdtd import FDTDSolver, GaussianPulse, has_native_kernels, get_native_info
 from strata_fdtd.materials import (
     Pole,
     PoleType,
