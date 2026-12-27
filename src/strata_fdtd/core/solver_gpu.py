@@ -301,26 +301,6 @@ class GPUGaussianPulse:
         return self.amplitude * envelope * carrier
 
 
-def _velocity_divergence(vx, vy, vz, dx):
-    """Cell divergence on the last three axes, with rigid exterior faces."""
-    div = vx.clone()
-    div[..., 1:, :, :] -= vx[..., :-1, :, :]
-    div[..., :, 0, :] += vy[..., :, 0, :]
-    div[..., :, 1:, :] += vy[..., :, 1:, :] - vy[..., :, :-1, :]
-    div[..., :, :, 0] += vz[..., :, :, 0]
-    div[..., :, :, 1:] += vz[..., :, :, 1:] - vz[..., :, :, :-1]
-    return div / dx
-
-
-def _correct_velocity(velocities, field, mask, coefficient):
-    """Apply dt/(rho*dx) once per face shared by two cells of this material."""
-    for axis, velocity in zip((-3, -2, -1), velocities, strict=True):
-        n = field.size(axis) - 1
-        inside = mask.narrow(axis, 0, n) & mask.narrow(axis, 1, n)
-        difference = field.narrow(axis, 1, n) - field.narrow(axis, 0, n)
-        velocity.narrow(axis, 0, n).sub_(coefficient * difference * inside)
-
-
 class GPUFDTDSolver:
     """GPU-accelerated FDTD solver for single-band simulation.
 
@@ -1146,11 +1126,9 @@ class BatchedGPUFDTDSolver:
         self._p[:, 1:, :, :] += self._coeff_p * (
             self._vx[:, 1:, :, :] - self._vx[:, :-1, :, :]
         )
-        self._p[:, :, 0, :] += self._coeff_p * self._vy[:, :, 0, :]
         self._p[:, :, 1:, :] += self._coeff_p * (
             self._vy[:, :, 1:, :] - self._vy[:, :, :-1, :]
         )
-        self._p[:, :, :, 0] += self._coeff_p * self._vz[:, :, :, 0]
         self._p[:, :, :, 1:] += self._coeff_p * (
             self._vz[:, :, :, 1:] - self._vz[:, :, :, :-1]
         )

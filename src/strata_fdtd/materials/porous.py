@@ -18,7 +18,6 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import cached_property
 
 import numpy as np
 from numpy.typing import NDArray
@@ -186,28 +185,6 @@ class PorousMaterial(AcousticMaterial):
 
         self._poles_cache = self._fit_jca_poles()
         return self._poles_cache
-
-    @cached_property
-    def fdtd_poles(self) -> list[Pole]:
-        """Convert the fitted density to inverse density for the velocity step.
-
-        The normalized density is 1 + gᵀ(sI+D)⁻¹g, where D contains relaxation
-        rates. Its reciprocal is 1 - gᵀ(sI+D+ggᵀ)⁻¹g. Diagonalizing this small
-        real symmetric matrix gives the exact Debye expansion of the reciprocal.
-        The pressure step uses bulk modulus directly.
-        """
-        density = self.density_poles
-        if not density:
-            return self.modulus_poles
-        rates = np.array([1.0 / pole.tau for pole in density])
-        g = np.sqrt(rates * np.array([pole.delta_chi for pole in density]))
-        decay, basis = np.linalg.eigh(np.diag(rates) + np.outer(g, g))
-        residues = -(basis.T @ g) ** 2 / decay
-        inverse = [
-            Pole(pole_type=PoleType.DEBYE, delta_chi=value, tau=1 / rate, target="density")
-            for rate, value in zip(decay, residues, strict=True)
-        ]
-        return inverse + self.modulus_poles
 
     def _fit_jca_poles(self) -> list[Pole]:
         """Fit passive Debye poles to the JCA model from 20 Hz to 20 kHz."""

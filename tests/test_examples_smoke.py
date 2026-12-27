@@ -47,6 +47,9 @@ def _discover_example_scripts() -> list[Path]:
     return sorted(EXAMPLES_DIR.rglob("*.py"))
 
 
+# These print a table instead of writing an HDF5 results file.
+PRINTS_ONLY = {"two_way_monitor_spinorama.py", "loudspeaker_response.py"}
+
 EXAMPLE_SCRIPTS = _discover_example_scripts()
 EXAMPLE_IDS = [str(p.relative_to(EXAMPLES_DIR)) for p in EXAMPLE_SCRIPTS]
 
@@ -176,9 +179,8 @@ def test_example_smoke_execution(
     runpy.run_path(str(script_path), run_name="__main__")
 
     # Solver examples write an HDF5 results file; verify it is readable.
-    # loudspeaker_response.py prints a table instead; test_drivers.py checks its numbers.
     h5_files = list(tmp_path.glob("*.h5"))
-    if script_path.parent.name != "sdf_csg" and script_path.name != "loudspeaker_response.py":
+    if script_path.parent.name != "sdf_csg" and script_path.name not in PRINTS_ONLY:
         assert h5_files, f"Expected HDF5 output from {script_path.name}"
         with HDF5ResultReader(h5_files[0]) as reader:
             meta = reader.get_metadata()
