@@ -132,7 +132,7 @@ Strata FDTD delivers exceptional performance through optimized native kernels:
 - [Getting Started](docs/getting-started.md) - Installation and first simulation
 - [API Reference](docs/api-reference.md) - Complete API documentation
 - [CLI Reference](docs/cli-reference.md) - Command-line tool usage
-- [Viewer Guide](docs/viewer-guide.md) - Visualization desktop app
+- [Viewer Guide](docs/viewer-guide.md) - Web viewer for HDF5 results
 - [Troubleshooting](docs/troubleshooting.md) - Common issues and solutions
 
 ## Examples
@@ -144,11 +144,19 @@ Check out the `examples/` directory for complete examples:
 - **loudspeaker_response.py** - Sealed and ported box: level at 1 m, impedance, cone movement
 - **sdf_csg/ported_enclosure.py** - Loudspeaker enclosure with port
 
-Run examples via CLI:
+Run examples via CLI. Pass `--snapshot-interval` so the HDF5 file contains pressure snapshots that the viewer can play back:
 
 ```bash
-fdtd-compute examples/basic_pulse.py --output results.h5
+fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
 ```
+
+The snapshots of `basic_pulse.py` show the pulse expanding from the source at x = 25 mm towards the probe at x = 75 mm:
+
+![basic_pulse pressure field at steps 50, 100 and 150 on the mid-plane through source and probe: red and blue rings expanding and reflecting off the rigid domain walls](docs/images/basic-pulse-pressure-field.png)
+
+Load the same file into the [web viewer](docs/viewer-guide.md) to scrub through the frames in 3D or on a slice, and to plot the probe data:
+
+![The web viewer with basic_pulse.h5 loaded: pressure field point cloud, playback controls and the probe time series](docs/images/viewer-3d-pressure-field.png)
 
 ## Command-Line Interface
 

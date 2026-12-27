@@ -16,7 +16,7 @@ fdtd-compute --version
 
 **Expected output:**
 ```
-fdtd-compute version 0.1.0
+fdtd-compute, version 0.1.0
 ```
 
 ## Basic Usage
@@ -36,35 +36,35 @@ fdtd-compute my_simulation.py
 ## Output
 
 The tool generates:
-1. **HDF5 result file**: `results_{hash}.h5` containing pressure fields and probe data
-2. **Console output**: Real-time progress, statistics, and summary
-3. **Exit code**: `0` on success, non-zero on error
+1. **HDF5 result file**: `results_{hash}.h5` by default, containing the probe time series and, when `--snapshot-interval` is given, pressure field snapshots
+2. **Console output**: a parameter summary, a progress bar and a completion summary
+3. **Exit code**: `0` on success, non-zero on error (see [Exit Codes](#exit-codes))
 
-**Example run:**
+**Example run** (captured from a real terminal, `basic_pulse.py` on a 100 × 100 × 100 grid):
+
 ```bash
-$ fdtd-compute simulation_abc123de.py
+$ fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5 --threads 4
 
-FDTD Simulation: simulation_abc123de.py
-────────────────────────────────────────────────────────
-Grid:       100 × 100 × 100 (1.0M cells)
-Resolution: 1.0 mm
-Timestep:   1.65e-9 s
-Duration:   1000 steps (1.65 μs)
-Backend:    native (16 threads)
-Output:     results_abc123de.h5
-────────────────────────────────────────────────────────
+FDTD Simulation: basic_pulse.py
+────────────────────────────────────────────────────────────
+Loading simulation...
+  Grid          100 × 100 × 100 (1.0M cells)
+  Resolution    1.00 mm
+  Timestep      1.60e-06 s
+  Duration      625 steps (9.99e-04 s)
+  Backend       native (4 threads)
+  Output        basic_pulse.h5
 
-[████████████░░░░░░░░] 60% | Step 600/1000
-Elapsed: 1m 23s | ETA: 0m 55s
-Speed: 7.2 Mcells/s | Memory: 1.8 GB / 2.1 GB
+  Computing ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100% 0:00:04 • 0:00:00
 
-────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────
 ✓ Simulation complete!
-  Output: results_abc123de.h5 (145 MB)
-  Runtime: 2m 18s
-
-Upload to viewer: https://fdtd-viewer.example.com/
+  Output: basic_pulse.h5 (75.8 MB)
+  Runtime: 5s
+  Average throughput: 123.3 Mcells/s
 ```
+
+The run above wrote 26 snapshots; open `basic_pulse.h5` in the [viewer](viewer-guide.md) to play them back.
 
 ## Command-Line Options
 
@@ -133,6 +133,23 @@ fdtd-compute my_sim.py --backend python
 | python  | Slow    | None                   | Debugging, small sims |
 | auto    | Fastest | None (falls back)      | Default               |
 
+### --snapshot-interval N
+
+Save the pressure field every N timesteps so the viewer has frames to play back. Without it, the HDF5 file only contains probe data.
+
+**Default**: off
+
+**Example:**
+```bash
+# One snapshot every 25 steps: 26 frames for the 625-step basic_pulse run
+fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
+```
+
+**Notes:**
+- Each snapshot of a 100³ grid is 4 MB uncompressed; gzip compression brings the 26 frames above down to a 75.8 MB file
+- Saving every step can double the runtime, so keep the interval as large as your playback needs allow
+- The viewer animates the stored snapshots, so the frame count is `steps / N` (rounded up)
+
 ### --verbose, -v
 
 Enable verbose logging (DEBUG level).
@@ -173,15 +190,15 @@ fdtd-compute my_sim.py --dry-run
 
 **Output:**
 ```
-FDTD Simulation: my_sim.py
-────────────────────────────────────────────────────────
-Grid:       100 × 100 × 100 (1.0M cells)
-Resolution: 1.0 mm
-Timestep:   1.65e-9 s
-Duration:   1000 steps (1.65 μs)
-Backend:    native (16 threads)
-Output:     results.h5
-────────────────────────────────────────────────────────
+FDTD Simulation: basic_pulse.py
+────────────────────────────────────────────────────────────
+Loading simulation...
+  Grid          100 × 100 × 100 (1.0M cells)
+  Resolution    1.00 mm
+  Timestep      1.60e-06 s
+  Duration      625 steps (9.99e-04 s)
+  Backend       native (4 threads)
+  Output        results_de4ff406.h5
 
 Dry run - simulation not executed
 ```
@@ -215,29 +232,20 @@ The CLI provides real-time feedback during simulation execution.
 
 ### Progress Bar
 
+While the solver runs, Rich draws a single live line under the parameter summary:
+
 ```
-[████████████░░░░░░░░] 60% | Step 600/1000
+⠴ Computing ━━━━━━━━━━━━━━╺━━━━━━━━━━━━━━━━━━━━━━━━━  36% 0:00:02 • 0:00:04
 ```
 
 **Components:**
-- **Bar**: Visual progress indicator (20 characters)
-- **Percentage**: Completion percentage
-- **Steps**: Current step / Total steps
+- **Spinner and description**: `Computing`
+- **Bar**: visual progress indicator
+- **Percentage**: completion percentage
+- **Elapsed**: wall-clock time since the run started (`0:00:02`)
+- **ETA**: estimated time to completion (`• 0:00:04`)
 
-### Statistics Line
-
-```
-Elapsed: 1m 23s | ETA: 0m 55s
-Speed: 7.2 Mcells/s | Memory: 1.8 GB / 2.1 GB
-```
-
-**Metrics:**
-- **Elapsed**: Time since simulation started
-- **ETA**: Estimated time to completion (based on current speed)
-- **Speed**: Cell updates per second (millions)
-- **Memory**: Current RAM usage / Peak RAM usage
-
-**Update rate**: 10 times per second (100ms interval)
+The bar is redrawn about ten times per second and disappears when the run finishes; the completion summary then follows after a separator.
 
 ## Script Requirements
 
@@ -259,15 +267,17 @@ solver.add_source(GaussianPulse(position=(0.025, 0.05, 0.05), frequency=40e3))
 **Optional:**
 - Add probes, materials, custom configuration
 - Import additional modules (restricted - see Security)
+- `duration` (seconds) or `num_steps` (timesteps): how long the CLI runs the solver; without either, the CLI runs 1000 steps
+- An `if __name__ == "__main__":` block that calls `solver.run(...)` for running the script directly with `python`; `fdtd-compute` skips it and drives the solver itself
 
 ### Script Execution Flow
 
 1. **Parse script**: Load file and compile Python code
 2. **Execute script**: Run in controlled namespace
 3. **Extract solver**: Retrieve `solver` variable from namespace
-4. **Configure solver**: Apply CLI options (threads, backend)
-5. **Run simulation**: Call `solver.run(output_file=...)`
-6. **Report results**: Print summary and output file path
+4. **Configure solver**: Apply CLI options (`--threads` sets the OpenMP thread count of the native kernels)
+5. **Run simulation**: Call `solver.run(duration=..., output_file=..., snapshot_interval=...)` with the progress callback
+6. **Report results**: Print output path, runtime and average throughput
 
 ## Security
 
@@ -278,6 +288,8 @@ Scripts are executed in a **restricted namespace** for safety.
 - `strata_fdtd` (all submodules)
 - `numpy`
 - `scipy`
+- `math`
+- `pathlib`
 
 ### Blocked Imports
 
@@ -309,57 +321,62 @@ python my_custom_script.py  # No restrictions
 
 ## Output File Format
 
-Results are saved in **HDF5** format (`.h5` extension).
-
-### File Structure
+Results are saved in **HDF5** format (`.h5` extension). This is the structure written by `fdtd-compute` for `basic_pulse.py` with `--snapshot-interval 25`:
 
 ```
-results.h5
-├── /metadata
-│   ├── grid_shape: [100, 100, 100]
-│   ├── resolution: 0.001
-│   ├── timestep: 1.65e-9
-│   └── ...
-├── /snapshots
-│   ├── /0: 3D array of pressure (100×100×100)
-│   ├── /100: 3D array of pressure
-│   ├── /200: 3D array of pressure
-│   └── ...
+basic_pulse.h5
+├── /metadata                 (attributes: script_hash, script_content, created_at,
+│                              solver_version, backend, num_threads, total_runtime_seconds)
+├── /grid                     (attributes: shape, resolution, extent, is_uniform)
+├── /simulation               (attributes: timestep, cfl_number, c, rho, num_steps, total_time)
+├── /fields
+│   └── pressure              float32 [snapshots, nx, ny, nz], gzip-compressed
+├── /sources
+│   └── source_0              (attributes: type, position, frequency, bandwidth)
 └── /probes
-    ├── /probe_name
-    │   ├── pressure: 1D array of pressure values
-    │   ├── time: 1D array of time values
-    │   └── position: [x, y, z]
-    └── ...
+    └── downstream            float32 [steps], attributes position (cell indices) and units
 ```
+
+`num_steps` counts every timestep of the run (625 above), whereas the first dimension of `/fields/pressure` counts the stored snapshots (26 above). Without `--snapshot-interval` the `/fields` group stays empty and the file holds only probe data (a few kB).
 
 ### Reading Results in Python
 
 ```python
 import h5py
-import numpy as np
 
-with h5py.File("results.h5", "r") as f:
-    # Read metadata
-    grid_shape = f["metadata"]["grid_shape"][:]
-    resolution = f["metadata"]["resolution"][()]
+with h5py.File("basic_pulse.h5", "r") as f:
+    shape = tuple(f["grid"].attrs["shape"])          # (100, 100, 100)
+    resolution = f["grid"].attrs["resolution"]       # 0.001
+    timestep = f["simulation"].attrs["timestep"]     # 1.599...e-06
 
-    # Read snapshot at step 500
-    pressure_field = f["snapshots/500"][:]
+    # Snapshot 4 (step 100) as a 3D pressure array
+    pressure_field = f["fields/pressure"][4]
 
-    # Read probe data
-    probe_pressure = f["probes/downstream/pressure"][:]
-    probe_time = f["probes/downstream/time"][:]
+    # Probe time series and its position in cell indices
+    probe_pressure = f["probes/downstream"][:]
+    probe_position = f["probes/downstream"].attrs["position"]   # [75, 50, 50]
+```
+
+Or use the package's reader:
+
+```python
+from strata_fdtd.io import HDF5ResultReader
+
+with HDF5ResultReader("basic_pulse.h5") as reader:
+    print(reader.get_num_snapshots())        # 26
+    print(reader.get_probe_names())          # ['downstream']
+    snapshot = reader.load_timestep(4)
+    probe = reader.load_probe("downstream")
 ```
 
 See [Viewer Mode Guide](viewer-guide.md) for visualization tools.
 
 ## Examples
 
-### Basic Simulation
+### Basic Simulation with Viewable Snapshots
 
 ```bash
-fdtd-compute examples/basic_pulse.py
+fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
 ```
 
 ### Custom Output Path
@@ -406,36 +423,67 @@ fdtd-compute large_sim.py --dry-run
 
 ## Error Handling
 
+Each error below is the real console output; the exit code is shown in the last line.
+
 ### Script Not Found
 
-```bash
+```
 $ fdtd-compute missing.py
-Error: Script file not found: missing.py
+Usage: fdtd-compute [OPTIONS] SCRIPT
+Try 'fdtd-compute --help' for help.
+
+Error: Invalid value for 'SCRIPT': Path 'missing.py' does not exist.
+(exit code 2)
 ```
 
-**Solution**: Check file path and spelling.
+**Solution**: Check the file path and spelling.
 
 ### Syntax Error in Script
 
-```bash
+```
 $ fdtd-compute bad_syntax.py
-Error: Syntax error in script (line 12)
-  scene.add_source(
-                  ^
-SyntaxError: unexpected EOF while parsing
+FDTD Simulation: bad_syntax.py
+────────────────────────────────────────────────────────────
+Loading simulation...
+
+Syntax Error in script:
+  '(' was never closed (<string>, line 4)
+(exit code 1)
 ```
 
-**Solution**: Fix Python syntax errors.
+**Solution**: Fix the Python syntax error.
 
 ### Missing Solver Variable
 
-```bash
+```
 $ fdtd-compute no_solver.py
-Error: Script must define a 'solver' variable
-Found variables: grid, source
+FDTD Simulation: no_solver.py
+────────────────────────────────────────────────────────────
+Loading simulation...
+
+Error: Script must define a 'solver' variable. Example: solver = FDTDSolver(shape=(100,100,100),
+resolution=1e-3)
+(exit code 1)
 ```
 
 **Solution**: Create a `solver` variable using `solver = FDTDSolver(shape=(...), resolution=...)`.
+
+### Blocked Import
+
+```
+$ fdtd-compute imports_os.py
+FDTD Simulation: imports_os.py
+────────────────────────────────────────────────────────────
+Loading simulation...
+
+Security Error: Import of 'os' is not allowed in simulation scripts. Allowed modules: math, np,
+numpy, pathlib, scipy, strata_fdtd
+
+Simulation scripts can only import: strata_fdtd, numpy, scipy, math, pathlib
+(exit code 1)
+```
+
+**Solution**: Keep to the allowed modules (see [Security](#security)) or run the script with `python` instead of the CLI.
 
 ### Out of Memory
 
@@ -463,7 +511,7 @@ Interrupted by user
 **Behavior:**
 - Simulation stops immediately
 - Partial results are NOT saved
-- Exit code: 1 (failure)
+- Exit code: 130
 
 **To resume**: Re-run the script (no checkpointing yet).
 
