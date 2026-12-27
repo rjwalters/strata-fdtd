@@ -24,13 +24,9 @@ from typing import Callable
 
 import numpy as np
 
-# Add src to path
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
-from strata_fdtd import FDTDSolver, GaussianPulse
+from strata_fdtd import FDTDSolver, GaussianPulse, has_native_kernels
 from strata_fdtd.boundaries import PML
+from strata_fdtd.core.solver import get_native_info
 
 
 @dataclass
@@ -275,8 +271,6 @@ def benchmark_backends(shape: tuple[int, int, int], n_steps: int = 100) -> dict:
     Returns:
         Dict with timing results and speedup metrics
     """
-    from strata_fdtd.fdtd import has_native_kernels, get_native_info
-
     results = {
         "shape": shape,
         "n_steps": n_steps,
@@ -380,8 +374,6 @@ def run_benchmark_suite():
     print("\n" + "="*70)
     print("FDTD BACKEND BENCHMARK SUITE")
     print("="*70)
-
-    from strata_fdtd.fdtd import has_native_kernels, get_native_info
 
     if has_native_kernels():
         info = get_native_info()

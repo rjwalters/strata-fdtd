@@ -29,19 +29,15 @@ import json
 import sys
 import time
 from dataclasses import dataclass, asdict
-from pathlib import Path
 
 import numpy as np
 
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
-from strata_fdtd.fdtd_gpu import (
-    GPUFDTDSolver,
+from strata_fdtd import (
     BatchedGPUFDTDSolver,
+    GPUFDTDSolver,
     has_gpu_support,
-    get_gpu_info,
 )
+from strata_fdtd.core.solver_gpu import get_gpu_info
 
 
 @dataclass
