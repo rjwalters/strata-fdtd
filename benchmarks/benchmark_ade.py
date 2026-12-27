@@ -24,14 +24,11 @@ import json
 import sys
 import time
 from dataclasses import dataclass, asdict
-from pathlib import Path
 
 import numpy as np
 
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
-from strata_fdtd import FDTDSolver, GaussianPulse, has_native_kernels, get_native_info
+from strata_fdtd import FDTDSolver, GaussianPulse, has_native_kernels
+from strata_fdtd.core.solver import get_native_info
 from strata_fdtd.materials import (
     Pole,
     PoleType,
@@ -60,6 +57,15 @@ class BenchmarkResult:
     max_diff: float | None
 
 
+def _passive_delta_chi(strength: float, target: str) -> float:
+    """Sign a pole strength the way ``check_passive`` requires.
+
+    A modulus pole must relax the stiffness (``delta_chi <= 0``) and a density
+    pole must add inertia (``delta_chi >= 0``); the solver refuses the rest.
+    """
+    return -strength if target == "modulus" else strength
+
+
 def create_test_material(n_debye: int = 2, n_lorentz: int = 0, name: str = "test") -> SimpleMaterial:
     """Create a test material with specified pole count.
 
@@ -76,23 +82,25 @@ def create_test_material(n_debye: int = 2, n_lorentz: int = 0, name: str = "test
     # Add Debye poles with varying relaxation times
     for i in range(n_debye):
         tau = 1e-6 * (10 ** i)  # 1μs, 10μs, 100μs, ...
+        target = "modulus" if i % 2 == 0 else "density"
         poles.append(Pole(
             pole_type=PoleType.DEBYE,
-            delta_chi=0.1 + 0.05 * i,
+            delta_chi=_passive_delta_chi(0.1 + 0.05 * i, target),
             tau=tau,
-            target="modulus" if i % 2 == 0 else "density",
+            target=target,
         ))
 
     # Add Lorentz poles with varying resonance frequencies
     for i in range(n_lorentz):
         f0 = 100 * (2 ** i)  # 100Hz, 200Hz, 400Hz, ...
         omega_0 = 2 * np.pi * f0
+        target = "modulus" if i % 2 == 0 else "density"
         poles.append(Pole(
             pole_type=PoleType.LORENTZ,
-            delta_chi=0.2 + 0.05 * i,
+            delta_chi=_passive_delta_chi(0.2 + 0.05 * i, target),
             omega_0=omega_0,
             gamma=omega_0 * 0.1,  # Q = 10
-            target="modulus" if i % 2 == 0 else "density",
+            target=target,
         ))
 
     return SimpleMaterial(name=name, _rho=1.2, _c=343.0, _poles=poles)

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `FDTDSolver.add_driver` and `DriverParameters`: rigid-piston moving-coil driver with two-way coupling to the air (CPU backends, uniform grids)
 - `FDTDSolver.add_far_field_surface`: pressure at any point outside a recording box
 - `examples/loudspeaker_response.py`
+- `synchronize()` on `GPUFDTDSolver` and `BatchedGPUFDTDSolver`: wait for queued GPU work, for example before timing a loop of `step()`
 
 ### Changed
 - On macOS, importing the package sets `KMP_DUPLICATE_LIB_OK=TRUE` if it is unset, so that
@@ -25,11 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`
 
 ### Fixed
+- `BatchedGPUFDTDSolver` never used CUDA: `device="auto"` could not select it and `device="cuda"` silently ran on the CPU.
+  Both solvers now report `using_gpu` on CUDA and wait for it in `run()`, and a `device` that is unavailable or unknown raises
+  instead of falling back to the CPU
 - Installed builds now use the compiled kernels; an import error had silently disabled them
 - `PML` was a plain damping sponge. It is now a convolutional PML. With 10 cells, echoes of a 2 kHz pulse on a 10 mm grid
   fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
   `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
 - Porous and viscoelastic materials lose energy and match their models; they could amplify sound
+- The `benchmarks/` scripts import and run again: they used module names removed by the reorganization,
+  put `src/` ahead of an installed build's compiled kernels, and `benchmark_ade.py` built pole materials
+  the solver now refuses. A test now imports every script in CI
 
 ## [0.1.0] - 2024-12-14
 

@@ -32,7 +32,6 @@ import {
 import type {
   VoxelRendererHandle,
   VoxelGeometry,
-  GeometryMode,
   DownsampleMethod,
   VisualizationMode,
   FlowParticleConfig,
@@ -61,13 +60,6 @@ function PageLoadingFallback() {
 }
 
 type Page = "home" | "organ-pipes" | "builder" | "viewer"
-
-const GEOMETRY_MODES: { value: GeometryMode; label: string }[] = [
-  { value: "wireframe", label: "Wireframe" },
-  { value: "solid", label: "Solid" },
-  { value: "transparent", label: "Transparent" },
-  { value: "hidden", label: "Hidden" },
-]
 
 const DEMO_GEOMETRIES: { value: DemoGeometryType; label: string }[] = [
   { value: "helmholtz", label: "Helmholtz" },
@@ -141,7 +133,7 @@ function App() {
   // Optimized selectors for minimal re-renders
   const pressure = useCurrentPressure()
   const { currentFrame, isPlaying, totalFrames, playbackSpeed, isLooping } = usePlaybackState()
-  const { voxelGeometry, threshold, displayFill, showAxes, showGrid, geometryMode } = useViewOptions()
+  const { voxelGeometry, threshold, displayFill, showAxes, showGrid, showWireframe, boundaryOpacity } = useViewOptions()
   const { shape, resolution } = useGridInfo()
   const { isLoading, error } = useLoadingState()
   const { probeData } = useProbeData()
@@ -166,7 +158,6 @@ function App() {
 
   // Local state for features not yet in the store
   const [demoType, setDemoType] = useState<DemoGeometryType>("helmholtz")
-  const [geometryOpacity, setGeometryOpacity] = useState(30)
   const [viewMode, setViewMode] = useState<"time" | "spectrum">("time")
   const [selectedProbe, setSelectedProbe] = useState<string | null>(null)
 
@@ -196,7 +187,8 @@ function App() {
   const toggleGrid = useSimulationStore((s) => s.toggleGrid)
   const setLooping = useSimulationStore((s) => s.setLooping)
   const setPlaybackSpeed = useSimulationStore((s) => s.setPlaybackSpeed)
-  const setGeometryMode = useSimulationStore((s) => s.setGeometryMode)
+  const setShowWireframe = useSimulationStore((s) => s.setShowWireframe)
+  const setBoundaryOpacity = useSimulationStore((s) => s.setBoundaryOpacity)
   const setEnableDownsampling = useSimulationStore((s) => s.setEnableDownsampling)
   const setTargetVoxels = useSimulationStore((s) => s.setTargetVoxels)
   const setDownsampleMethod = useSimulationStore((s) => s.setDownsampleMethod)
@@ -365,7 +357,8 @@ function App() {
         threshold,
         displayFill,
         voxelGeometry,
-        geometryMode,
+        showWireframe,
+        boundaryOpacity,
         showGrid,
         showAxes,
       },
@@ -377,7 +370,7 @@ function App() {
       } : undefined,
       timestamp: new Date().toISOString(),
     }
-  }, [threshold, displayFill, voxelGeometry, geometryMode, showGrid, showAxes, manifest, currentFrame, totalFrames, shape, resolution])
+  }, [threshold, displayFill, voxelGeometry, showWireframe, boundaryOpacity, showGrid, showAxes, manifest, currentFrame, totalFrames, shape, resolution])
 
   if (page === "organ-pipes") {
     return (
@@ -460,9 +453,9 @@ function App() {
           displayFill={displayFill}
           showGrid={showGrid}
           showAxes={showAxes}
-          geometryMode={geometryMode}
+          showWireframe={showWireframe}
+          boundaryOpacity={boundaryOpacity}
           demoType={demoType}
-          geometryOpacity={geometryOpacity}
           isLooping={isLooping}
           playbackSpeed={playbackSpeed}
           onLoadSample={handleLoadSample}
@@ -471,9 +464,9 @@ function App() {
           onDisplayFillChange={setDisplayFill}
           onShowGridChange={(v) => v !== showGrid && toggleGrid()}
           onShowAxesChange={(v) => v !== showAxes && toggleAxes()}
-          onGeometryModeChange={setGeometryMode}
+          onShowWireframeChange={setShowWireframe}
           onDemoTypeChange={setDemoType}
-          onGeometryOpacityChange={setGeometryOpacity}
+          onBoundaryOpacityChange={setBoundaryOpacity}
           onLoopingChange={setLooping}
           onPlaybackSpeedChange={setPlaybackSpeed}
           onNavigate={setPage}
@@ -517,9 +510,9 @@ function App() {
             displayFill={displayFill}
             showGrid={showGrid}
             showAxes={showAxes}
-            geometryMode={geometryMode}
+            showWireframe={showWireframe}
+            boundaryOpacity={boundaryOpacity}
             demoType={demoType}
-            geometryOpacity={geometryOpacity / 100}
             enableDownsampling={enableDownsampling}
             targetVoxels={targetVoxels}
             downsampleMethod={downsampleMethod}
@@ -575,9 +568,9 @@ interface SidebarProps {
   displayFill: number
   showGrid: boolean
   showAxes: boolean
-  geometryMode: GeometryMode
+  showWireframe: boolean
+  boundaryOpacity: number
   demoType: DemoGeometryType
-  geometryOpacity: number
   isLooping: boolean
   playbackSpeed: number
   enableDownsampling: boolean
@@ -590,9 +583,9 @@ interface SidebarProps {
   onDisplayFillChange: (f: number) => void
   onShowGridChange: (v: boolean) => void
   onShowAxesChange: (v: boolean) => void
-  onGeometryModeChange: (mode: GeometryMode) => void
+  onShowWireframeChange: (v: boolean) => void
   onDemoTypeChange: (type: DemoGeometryType) => void
-  onGeometryOpacityChange: (opacity: number) => void
+  onBoundaryOpacityChange: (opacity: number) => void
   onLoopingChange: (v: boolean) => void
   onPlaybackSpeedChange: (v: number) => void
   onNavigate: (page: Page) => void
@@ -635,9 +628,9 @@ function Sidebar({
   displayFill,
   showGrid,
   showAxes,
-  geometryMode,
+  showWireframe,
+  boundaryOpacity,
   demoType,
-  geometryOpacity,
   isLooping,
   playbackSpeed,
   enableDownsampling,
@@ -650,9 +643,9 @@ function Sidebar({
   onDisplayFillChange,
   onShowGridChange,
   onShowAxesChange,
-  onGeometryModeChange,
+  onShowWireframeChange,
   onDemoTypeChange,
-  onGeometryOpacityChange,
+  onBoundaryOpacityChange,
   onLoopingChange,
   onPlaybackSpeedChange,
   onNavigate,
@@ -692,7 +685,7 @@ function Sidebar({
   // (creating new arrays on each render triggers Radix Slider's onValueChange)
   const thresholdValue = useMemo(() => [Math.round(threshold * 100)], [threshold])
   const displayFillValue = useMemo(() => [Math.round(displayFill * 100)], [displayFill])
-  const geometryOpacityValue = useMemo(() => [geometryOpacity], [geometryOpacity])
+  const boundaryOpacityValue = useMemo(() => [boundaryOpacity], [boundaryOpacity])
 
   return (
     <div className="space-y-6">
@@ -803,33 +796,27 @@ function Sidebar({
 
       <Panel title="Boundary Display">
         <div className="space-y-3">
-          <div className="flex flex-wrap gap-1">
-            {GEOMETRY_MODES.map((mode) => (
-              <Badge
-                key={mode.value}
-                variant={geometryMode === mode.value ? "default" : "secondary"}
-                className="cursor-pointer"
-                onClick={() => onGeometryModeChange(mode.value)}
-              >
-                {mode.label}
-              </Badge>
-            ))}
-          </div>
-          {geometryMode === "transparent" && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>Opacity</span>
-                <span>{geometryOpacity}%</span>
-              </div>
-              <Slider
-                value={geometryOpacityValue}
-                onValueChange={(v) => onGeometryOpacityChange(v[0])}
-                min={10}
-                max={80}
-                step={5}
-              />
+          <Button
+            variant={showWireframe ? "default" : "outline"}
+            size="sm"
+            className="w-full"
+            onClick={() => onShowWireframeChange(!showWireframe)}
+          >
+            Wireframe
+          </Button>
+          <div className="space-y-1">
+            <div className="flex justify-between text-xs text-muted-foreground">
+              <span>Opacity</span>
+              <span>{boundaryOpacity}%</span>
             </div>
-          )}
+            <Slider
+              value={boundaryOpacityValue}
+              onValueChange={(v) => onBoundaryOpacityChange(v[0])}
+              min={0}
+              max={100}
+              step={5}
+            />
+          </div>
         </div>
       </Panel>
 
