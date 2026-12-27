@@ -1,0 +1,31 @@
+<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gradRoom" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#ff7043;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#fbe9e7;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#gradRoom)"/>
+  <!-- Room -->
+  <path d="M 80 90 L 320 90 L 320 230 L 80 230 Z" fill="none" stroke="#4e342e" stroke-width="4"/>
+  <path d="M 80 90 L 120 60 L 360 60 L 320 90" fill="#6d4c41" opacity="0.5"/>
+  <path d="M 320 90 L 360 60 L 360 200 L 320 230" fill="#3e2723" opacity="0.35"/>
+  <!-- Ceiling absorber -->
+  <rect x="120" y="62" width="236" height="12" fill="#8d6e63"/>
+  <g stroke="#3e2723" stroke-width="1" opacity="0.6">
+    <line x1="140" y1="62" x2="130" y2="74"/><line x1="170" y1="62" x2="160" y2="74"/>
+    <line x1="200" y1="62" x2="190" y2="74"/><line x1="230" y1="62" x2="220" y2="74"/>
+    <line x1="260" y1="62" x2="250" y2="74"/><line x1="290" y1="62" x2="280" y2="74"/>
+    <line x1="320" y1="62" x2="310" y2="74"/><line x1="350" y1="62" x2="340" y2="74"/>
+  </g>
+  <!-- Source and standing-wave pattern -->
+  <circle cx="120" cy="200" r="7" fill="#bf360c"/>
+  <path d="M 80 160 Q 110 120, 140 160 T 200 160 T 260 160 T 320 160" stroke="#ff7043" stroke-width="3" fill="none"/>
+  <path d="M 80 160 Q 110 200, 140 160 T 200 160 T 260 160 T 320 160" stroke="#ff7043" stroke-width="3" fill="none" opacity="0.6"/>
+  <circle cx="290" cy="205" r="6" fill="#2e7d32"/>
+  <text x="290" y="226" font-family="monospace" font-size="13" text-anchor="middle" fill="#fbe9e7">mic</text>
+  <text x="238" y="52" font-family="monospace" font-size="13" text-anchor="middle" fill="#d7ccc8">absorber</text>
+  <!-- Title -->
+  <rect x="0" y="250" width="400" height="50" fill="rgba(0,0,0,0.5)"/>
+  <text x="200" y="283" font-family="Arial, sans-serif" font-size="24" font-weight="bold" text-anchor="middle" fill="white">Room Modes</text>
+</svg>

@@ -151,6 +151,101 @@
         "Fine/transition/coarse probes",
         "CFL min-spacing analysis"
       ]
+    },
+    {
+      "id": "noise-barrier",
+      "title": "Noise Barrier Insertion Loss",
+      "description": "Point source behind a thin rigid screen: insertion loss from with/without-barrier runs at three heights, checked against the Kurze-Anderson Fresnel-number formula.",
+      "file": "noise-barrier.py",
+      "thumbnail": "noise-barrier.png",
+      "category": "Environmental Acoustics",
+      "difficulty": "Intermediate",
+      "tags": ["barrier", "diffraction", "insertion loss", "parametric"],
+      "estimatedRuntime": "~6 sec",
+      "estimatedSize": "<1 MB",
+      "gridSize": "150 × 80 × 80",
+      "features": [
+        "Two-run transfer function (with/without barrier)",
+        "Box + Difference rigid screen",
+        "Fresnel number vs Kurze-Anderson",
+        "Height sweep in one script"
+      ]
+    },
+    {
+      "id": "room-acoustics",
+      "title": "Room Modes and Reverberation",
+      "description": "Shoebox room modes read from an impulse response and compared with theory, then the reverberation time with porous absorbers on two surfaces from the decay of the total sound energy.",
+      "file": "room-acoustics.py",
+      "thumbnail": "room-acoustics.png",
+      "category": "Architectural Acoustics",
+      "difficulty": "Intermediate",
+      "tags": ["room modes", "reverberation", "sabine", "absorbers"],
+      "estimatedRuntime": "~16 sec",
+      "estimatedSize": "<1 MB",
+      "gridSize": "100 × 80 × 70",
+      "features": [
+        "Rigid shoebox modes vs analytical formula",
+        "MaterializedGeometry absorber lining",
+        "Total-energy decay with track_energy",
+        "T60 against Sabine's estimate"
+      ]
+    },
+    {
+      "id": "absorber-thickness-sweep",
+      "title": "Parametric Study: Absorber Thickness",
+      "description": "Four impedance-tube runs in a loop sweep a fiberglass layer from 12 to 96 mm; FDTD absorption matches the Johnson-Champoux-Allard layer model and shows where extra thickness stops helping.",
+      "file": "absorber-thickness-sweep.py",
+      "thumbnail": "absorber-thickness-sweep.png",
+      "category": "Parametric Studies",
+      "difficulty": "Intermediate",
+      "tags": ["parametric", "absorption", "impedance tube", "materials"],
+      "estimatedRuntime": "~2 sec",
+      "estimatedSize": "<1 MB",
+      "gridSize": "12 × 12 × 260 (per case)",
+      "features": [
+        "Repeated FDTDSolver runs in a loop",
+        "Impedance tube with anechoic source end",
+        "Incident/reflected time gating",
+        "FDTD vs Johnson-Champoux-Allard model"
+      ]
+    },
+    {
+      "id": "ultrasound-bscan",
+      "title": "Ultrasound B-Scan",
+      "description": "Seventeen pulse-echo runs, one per transducer position, are assembled into a B-mode image of a rigid sphere in water and checked against the monostatic echo geometry.",
+      "file": "ultrasound-bscan.py",
+      "thumbnail": "ultrasound-bscan.png",
+      "category": "Imaging",
+      "difficulty": "Advanced",
+      "tags": ["ultrasound", "b-scan", "pulse-echo", "imaging"],
+      "estimatedRuntime": "~12 sec",
+      "estimatedSize": "<1 MB",
+      "gridSize": "75 × 50 × 112 (per A-line)",
+      "features": [
+        "17 pulse-echo runs assembled into an image",
+        "Rigid Sphere inclusion in water",
+        "Back-wall echo as depth calibration",
+        "Hilbert-envelope B-mode map"
+      ]
+    },
+    {
+      "id": "sonic-crystal",
+      "title": "Sonic Crystal Band Gap",
+      "description": "Plane pulse through a 7 x 7 x 4 lattice of rigid spheres: the transmission spectrum against a reference run shows a Bragg band gap centred near c/(2a).",
+      "file": "sonic-crystal.py",
+      "thumbnail": "sonic-crystal.png",
+      "category": "Metamaterials",
+      "difficulty": "Advanced",
+      "tags": ["sonic crystal", "band gap", "bragg", "transmission"],
+      "estimatedRuntime": "~12 sec",
+      "estimatedSize": "<1 MB",
+      "gridSize": "140 × 140 × 150",
+      "features": [
+        "Sphere + Union lattice, tiled per layer",
+        "Reference-run transmission spectrum",
+        "Bragg gap vs c/(2a)",
+        "No periodic boundaries needed"
+      ]
     }
   ]
 }

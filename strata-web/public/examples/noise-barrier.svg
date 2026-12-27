@@ -1,0 +1,29 @@
+<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gradBarrier" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#546e7a;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#eceff1;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#gradBarrier)"/>
+  <!-- Ground -->
+  <line x1="40" y1="230" x2="360" y2="230" stroke="#37474f" stroke-width="4"/>
+  <!-- Barrier -->
+  <rect x="196" y="110" width="8" height="120" fill="#263238"/>
+  <!-- Source and receiver -->
+  <circle cx="90" cy="200" r="8" fill="#d84315"/>
+  <circle cx="310" cy="200" r="8" fill="#2e7d32"/>
+  <!-- Incident and diffracted rays -->
+  <path d="M 90 200 L 196 150" stroke="#fff" stroke-width="2" stroke-dasharray="6,4" fill="none"/>
+  <path d="M 200 112 Q 160 70, 110 100" stroke="#ffe082" stroke-width="2.5" fill="none"/>
+  <path d="M 200 112 Q 240 70, 290 100" stroke="#ffe082" stroke-width="2.5" fill="none"/>
+  <path d="M 200 112 Q 250 120, 310 196" stroke="#ffe082" stroke-width="2.5" fill="none"/>
+  <path d="M 204 112 Q 262 60, 320 92" stroke="#ffe082" stroke-width="2" stroke-dasharray="5,4" fill="none"/>
+  <!-- Shadow zone -->
+  <path d="M 204 230 L 310 230 L 310 196 L 204 112 Z" fill="#000" opacity="0.18"/>
+  <text x="90" y="246" font-family="monospace" font-size="13" text-anchor="middle" fill="#eceff1">source</text>
+  <text x="312" y="246" font-family="monospace" font-size="13" text-anchor="middle" fill="#eceff1">receiver</text>
+  <!-- Title -->
+  <rect x="0" y="250" width="400" height="50" fill="rgba(0,0,0,0.5)"/>
+  <text x="200" y="283" font-family="Arial, sans-serif" font-size="24" font-weight="bold" text-anchor="middle" fill="white">Noise Barrier</text>
+</svg>

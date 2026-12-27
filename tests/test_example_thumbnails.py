@@ -129,6 +129,21 @@ def test_slice_recorder_thins_long_runs_and_prefers_the_main_solver() -> None:
         gen.SliceRecorder("xz", None).primary()
 
 
+def test_slice_recorder_selects_a_run_by_stepping_order() -> None:
+    gen = _load_generator()
+    recorder = gen.SliceRecorder("xz", None)
+    solvers = [_solver(UniformGrid(shape=(6, 5, 4), resolution=1e-3)) for _ in range(3)]
+    for solver in solvers:
+        solver.step()
+        recorder.record(solver)
+
+    assert recorder.primary().solver is solvers[0], "equal runs default to the first"
+    assert recorder.primary(1).solver is solvers[1]
+    assert recorder.primary(-1).solver is solvers[2]
+    with pytest.raises(gen.ThumbnailError, match="stepped 3"):
+        recorder.primary(3)
+
+
 def test_slice_recorder_rejects_bad_plane() -> None:
     gen = _load_generator()
     with pytest.raises(ValueError):

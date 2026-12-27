@@ -70,6 +70,11 @@ class ThumbnailSpec:
         window: Optional crop ``(h_min, h_max, v_min, v_max)`` in metres.
         percentile: ``|p|`` percentile that maps to the ends of the colormap, for
             fields whose source region dwarfs the wavefronts (default 99).
+        run: Which solver to picture, by the order in which the script first
+            stepped it (``-1`` is the last).  Default: the one that advanced the
+            most steps, which cannot tell apart the runs of a comparison or sweep.
+        stretch: Fill the frame by scaling the two axes independently, for
+            domains too thin to read at equal aspect (e.g. an impedance tube).
     """
 
     plane: str = "xz"
@@ -77,6 +82,8 @@ class ThumbnailSpec:
     time: float | None = None
     window: tuple[float, float, float, float] | None = None
     percentile: float = 99.0
+    run: int | None = None
+    stretch: bool = False
 
 
 THUMBNAIL_SPECS: dict[str, ThumbnailSpec] = {
@@ -90,6 +97,17 @@ THUMBNAIL_SPECS: dict[str, ThumbnailSpec] = {
     "nonuniform-grid": ThumbnailSpec(
         plane="zx", time=60e-6, window=(0.159 - 0.0333, 0.159 + 0.0333, 0.0, 0.050)
     ),
+    # Tallest screen (last run): the wave diffracting over its top edge
+    "noise-barrier": ThumbnailSpec(run=-1, time=650e-6, percentile=97),
+    "room-acoustics": ThumbnailSpec(time=9.3e-3),
+    # Thickest layer (last run): the pulse meeting the sample at the far end of the tube
+    "absorber-thickness-sweep": ThumbnailSpec(
+        plane="zx", run=-1, time=1.5e-3, window=(0.20, 0.50, 0.0, 0.024), stretch=True
+    ),
+    # Centre A-line, depth to the right: the echo leaving the sphere
+    "ultrasound-bscan": ThumbnailSpec(plane="zx", run=8, time=22e-6, percentile=96),
+    # Run with the crystal (the first run is the empty reference)
+    "sonic-crystal": ThumbnailSpec(plane="zx", run=-1, time=450e-6),
 }
 
 
@@ -152,10 +170,15 @@ class SliceRecorder:
             slice_index=slice_index,
         )
 
-    def primary(self) -> Run:
-        """The run that advanced the most steps (the example's main simulation)."""
+    def primary(self, index: int | None = None) -> Run:
+        """Run number ``index``, or the one that advanced the most steps."""
         if not self.runs:
             raise ThumbnailError("the script never stepped a solver")
+        if index is not None:
+            runs = list(self.runs.values())
+            if not -len(runs) <= index < len(runs):
+                raise ThumbnailError(f"run {index} requested, the script stepped {len(runs)}")
+            return runs[index]
         return max(self.runs.values(), key=lambda r: (r.steps, r.solver.p.size))
 
 
@@ -249,6 +272,7 @@ def render_thumbnail(
     step: int,
     out_path: Path,
     percentile: float = 99.0,
+    stretch: bool = False,
 ) -> None:
     """Draw the slice in physical coordinates with a title band and save a 400x300 PNG."""
     import matplotlib
@@ -281,14 +305,17 @@ def render_thumbnail(
             )
         ax.set_xlim(*extent[:2])
         ax.set_ylim(*extent[2:])
-        ax.set_aspect("equal", adjustable="box", anchor="C")
+        if stretch:
+            ax.set_aspect("auto")
+        else:
+            ax.set_aspect("equal", adjustable="box", anchor="C")
 
         fig.add_artist(
             Rectangle(
                 (0, 1 - BAND), 1, BAND, transform=fig.transFigure, facecolor="black", alpha=0.65
             )
         )
-        fig.text(
+        heading = fig.text(
             PADDING,
             1 - BAND / 2,
             title,
@@ -298,7 +325,7 @@ def render_thumbnail(
             fontsize=11,
             fontweight="bold",
         )
-        fig.text(
+        stamp = fig.text(
             1 - PADDING,
             1 - BAND / 2,
             f"t = {format_time(time_s)} · step {step}",
@@ -307,6 +334,7 @@ def render_thumbnail(
             color="#f0f0f0",
             fontsize=9,
         )
+        _fit_title(fig, heading, stamp)
         fig.savefig(out_path, dpi=DPI, facecolor=BACKGROUND, metadata={"Software": None})
         fig.canvas.draw()
         rgb = _field_pixels(fig, ax)
@@ -314,6 +342,14 @@ def render_thumbnail(
         plt.close(fig)
     if rgb.size == 0 or float(rgb.std(axis=(0, 1)).max()) < MIN_PIXEL_STD:
         raise ThumbnailError("the rendered thumbnail is blank or uniform")
+
+
+def _fit_title(fig, heading, stamp) -> None:
+    """Shrink a long title until it clears the time stamp on the right."""
+    renderer = fig.canvas.get_renderer()
+    limit = stamp.get_window_extent(renderer).x0 - PADDING * WIDTH_PX
+    while heading.get_window_extent(renderer).x1 > limit and heading.get_fontsize() > 7:
+        heading.set_fontsize(heading.get_fontsize() - 0.5)
 
 
 def _field_pixels(fig, ax) -> np.ndarray:
@@ -344,7 +380,7 @@ def generate_thumbnail(
 
     recorder = SliceRecorder(spec.plane, spec.at)
     log = run_example_script(script, recorder)
-    run = recorder.primary()
+    run = recorder.primary(spec.run)
     if not run.frames:
         raise ThumbnailError("no frames were captured", log)
 
@@ -362,6 +398,7 @@ def generate_thumbnail(
             step=step,
             out_path=out_path,
             percentile=spec.percentile,
+            stretch=spec.stretch,
         )
         width, height = read_png_size(out_path)
         size = out_path.stat().st_size
