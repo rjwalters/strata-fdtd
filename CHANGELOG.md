@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python 3.11 or later is required (was 3.10), so the lockfile can take current Pillow, filelock and torch
 - The lockfiles are refreshed within their existing ranges, `happy-dom` is 21, and `dompurify` is overridden to 3.5.2 because
   `monaco-editor` pins an older one. The desktop release workflow moves to Node 22 and pnpm 10.29.3, as CI already uses
+- The workspace pins pnpm 10.29.3 in `package.json`. Other pnpm releases either switch to it or refuse to install,
+  because pnpm 9 ignores the `dompurify` override and would rewrite the lockfile without it
+- Building the desktop app requires Rust 1.97 or later (the crate declared 1.77.2, which its locked dependencies no longer supported)
 
 ### Removed
 - `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`

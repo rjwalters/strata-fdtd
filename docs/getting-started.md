@@ -10,7 +10,7 @@ Before you begin, ensure you have:
 - **pip** or **[uv](https://docs.astral.sh/uv/)** package manager
 - **8GB+ RAM** for running simulations
 - **Modern web browser** with WebGL 2.0 support (for visualization)
-- **Node.js 22.19 or later** and **pnpm** (for web visualizer)
+- **Node.js 22.19 or later** and **pnpm 10.29.3** (for web visualizer)
 
 Optional but recommended:
 - **C++ compiler** and **CMake** (for 10-20x performance boost with native backend)
@@ -72,8 +72,8 @@ To visualize simulation results, install the web-based viewer:
 ```bash
 cd viz
 
-# Install pnpm if not already installed
-npm install -g pnpm
+# Install pnpm if not already installed (the version pinned in package.json)
+npm install -g pnpm@10.29.3
 
 # Install dependencies
 pnpm install

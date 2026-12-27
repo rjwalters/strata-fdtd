@@ -121,7 +121,7 @@ python -c "import strata_fdtd; print(strata_fdtd.__version__)"
 ## Quick Facts
 
 - **Total code**: ~66K lines (Python + C++ + TypeScript)
-- **Python version**: 3.10+
+- **Python version**: 3.11+
 - **Build system**: scikit-build-core + CMake
 - **Performance**: 10-75x speedup with native kernels
 - **License**: MIT
