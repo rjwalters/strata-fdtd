@@ -2492,8 +2492,8 @@ class FDTDSolver:
         if layers:  # they work on the NumPy fields, which match the tensors here
             for boundary in layers:
                 boundary.velocity_step(self)
-            for tensor, field in ((vx, self.vx), (vy, self.vy), (vz, self.vz)):
-                tensor.copy_(self._gpu_tensors["torch"].from_numpy(field))
+            for tensor, array in ((vx, self.vx), (vy, self.vy), (vz, self.vz)):
+                tensor.copy_(self._gpu_tensors["torch"].from_numpy(array))
 
         # Phase 1: Velocity update from pressure gradient
         if self._grid.is_uniform:
