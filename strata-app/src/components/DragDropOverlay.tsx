@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { useTauriEvent } from '../hooks/useTauri';
 import { FileUp, AlertCircle } from 'lucide-react';
 
@@ -16,7 +17,6 @@ interface DragDropOverlayProps {
 }
 
 export function DragDropOverlay({ onMultipleFiles }: DragDropOverlayProps) {
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
   const [isDragging, setIsDragging] = useState(false);
   const [dragInfo, setDragInfo] = useState<DragEnterPayload | null>(null);
 
@@ -51,7 +51,7 @@ export function DragDropOverlay({ onMultipleFiles }: DragDropOverlayProps) {
   }, []);
 
   // Don't render if not in Tauri or not dragging
-  if (!isTauri || !isDragging) return null;
+  if (!isTauri() || !isDragging) return null;
 
   const hasH5Files = dragInfo && dragInfo.h5FileCount > 0;
   const hasOtherFiles = dragInfo && dragInfo.fileCount > dragInfo.h5FileCount;

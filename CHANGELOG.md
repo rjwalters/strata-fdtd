@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `strata_fdtd.em`: a Yee-grid solver for Maxwell's equations in 1D, 2D and 3D (`EMFDTDSolver`) with a convolutional PML for EM,
+  current sheet and dipole sources, and dielectric, conducting, Debye and Lorentz media built from the acoustic pole expansion;
+  `examples/em/plane_wave_1d.py` and `examples/em/dielectric_slab.py` check it against the analytic plane wave and Fresnel's formulas
 - `TriangleMesh` (STL files and `manifold3d` solids) and `voxelize_solids`
 - `FDTDSolver.run(steps=...)` as an alternative to `duration`
 - CUDA as well as Apple GPU support in `GPUFDTDSolver`
