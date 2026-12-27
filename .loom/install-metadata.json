@@ -1,7 +1,7 @@
 {
-  "loom_version": "0.20.187",
-  "loom_commit": "50982295c7a447549f500e271f00d298d3052ee1",
-  "requires_daemon": "0.20.178",
+  "loom_version": "0.20.192",
+  "loom_commit": "cbf5037919a849e02b2e1e29d7490098dc7677c3",
+  "requires_daemon": "0.20.189",
   "install_date": "2026-12-27",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
   "installed_files": [
@@ -32,7 +32,6 @@
     ".claude/commands/loom/champion-common.md",
     ".claude/commands/loom/champion-critical-file-hold.md",
     ".claude/commands/loom/champion-docs-only-fast-path.md",
-    ".claude/commands/loom/champion-epic-guard-invariants.md",
     ".claude/commands/loom/champion-epic-standdown.md",
     ".claude/commands/loom/champion-epic.md",
     ".claude/commands/loom/champion-held-pr-staleness.md",
@@ -938,7 +937,15 @@
     ".loom/scripts/version-check-gate.sh",
     ".loom/scripts/warn-operator-gated.sh",
     ".loom/scripts/warn-out-of-set-deps.sh",
-    ".loom/scripts/worktree.sh"
+    ".loom/scripts/worktree.sh",
+    ".agents/skills/loom-champion/references/champion-epic.md",
+    ".agents/skills/loom-champion/references/champion-issue-promo-part2.md",
+    ".agents/skills/loom-doctor/references/resync-pr-upstream-defects.md",
+    ".agents/skills/loom-guide/references/guide-documents-part4.md",
+    ".agents/skills/loom-guide/references/guide-documents-part5.md",
+    ".agents/skills/loom-judge/references/resync-pr-upstream-defects.md",
+    ".loom/hooks/guard-destructive.sh",
+    ".loom/hooks/tests/test-guard-agy-bridge.sh"
   ],
   "last_resync": "2026-12-27"
 }

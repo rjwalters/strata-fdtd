@@ -90,37 +90,86 @@ CANONICAL_GUARD="$CANONICAL_ROOT/.claude/skills/repo/hooks/guard-destructive.sh"
 # Vendored copy of the canonical guard, shipped by Loom for standalone repos.
 VENDORED_GUARD="$SCRIPT_DIR/guard-destructive-generic.sh"
 
-# guards.genericGuard: "vendored" (#17633) keeps a repository on the engine
-# Loom ships even when a compatible Repo Skills guard is installed. Loom's own
-# checkout sets it: that tree develops and dogfoods
-# guard-destructive-generic.sh, the only engine that records the guard.verdict
-# and guard.shadow spans the Rust-guard soak reads (#17242), so installing Repo
-# Skills there (a copy, or the committed linked-mode symlink) must not change
-# which Bash guard runs. Read from the guard root's .loom-project/project.json,
-# else .loom/config.json; the first file that has the key decides. Any other
-# value, no key, or a file that is not exactly one valid JSON document leaves
-# the selection below as it was. Consulted only when there is a choice: a repo
-# without Repo Skills reads nothing. The text match only saves the jq fork in
+# Sets GUARD_SETTING to guards.<key>, as JSON text, from the guard root's
+# .loom-project/project.json, else .loom/config.json; the first file that has
+# the key decides, and a file that is not exactly one valid JSON document is
+# skipped. Empty when no file sets it. The text match only saves the jq fork in
 # repos that never name the key; a key spelled with JSON escapes is therefore
-# not recognized, which leaves the canonical guard running (#17680).
+# not recognized (#17680).
 #
 # `jq -s` prints nothing unless the whole file parses. /dev/null is its stdin
 # because the hook event on ours belongs to the engine.
-_generic_guard_pinned_vendored() {
-    local cfg text value
+_guard_setting() {
+    local key="$1" cfg text
+    GUARD_SETTING=""
     for cfg in "$CANONICAL_ROOT/.loom-project/project.json" "$CANONICAL_ROOT/.loom/config.json"; do
         [[ -f "$cfg" && -r "$cfg" ]] || continue
         text=""
         { IFS= read -r -d '' text < "$cfg"; } 2>/dev/null || true
-        [[ "$text" == *'"genericGuard"'* ]] || continue
-        value="$(jq -rs 'select(length == 1) | .[0].guards | objects
-            | select(has("genericGuard")) | .genericGuard | tojson' \
-            "$cfg" </dev/null 2>/dev/null)" || continue
-        [[ -n "$value" ]] || continue
-        [[ "$value" == '"vendored"' ]]
-        return
+        [[ "$text" == *"\"$key\""* ]] || continue
+        GUARD_SETTING="$(jq -rs --arg key "$key" 'select(length == 1) | .[0].guards | objects
+            | select(has($key)) | .[$key] | tojson' \
+            "$cfg" </dev/null 2>/dev/null)" || GUARD_SETTING=""
+        [[ -z "$GUARD_SETTING" ]] || return 0
     done
-    return 1
+    return 0
+}
+
+# Hand the call to a bash guard. INPUT is set once the Rust guard has consumed
+# stdin; until then the guard reads the hook event from ours. Unset first: an
+# INPUT in the session's environment is not the hook event.
+unset INPUT
+_run_bash_guard() {
+    [[ -n "${INPUT+set}" ]] || exec bash "$1"
+    printf '%s' "$INPUT" | bash "$1" || exit $?
+    exit 0
+}
+
+# guards.engine (#17242): which guard decides. Unset or "rust" is the Rust
+# guard linked into loom-daemon, in every repo, Repo Skills installed or not.
+# "bash" selects the bash guard below, and so does any other value, since only
+# someone opting out sets one ("shadow" is Repo Skills' word for bash deciding
+# with Rust beside it, which the vendored guard does by itself). The
+# environment wins over the config, Repo Skills' name for the variable over
+# ours, as for every guard toggle the two share.
+#
+# Exit 10 is the only proof that the Rust guard decided: older builds, a usage
+# error, a panic, unreadable input and the binary's own deadline all exit 0 or
+# crash (loom-daemon/src/guard_shadow.rs, DECIDED_EXIT). Anything else runs the
+# bash guard, never an allow.
+# requires-daemon: guard optional   #17242 — a missing or older binary never exits 10, so the bash guard decides.
+ENGINE="${REPO_GUARD_ENGINE:-${LOOM_GUARD_ENGINE:-}}"
+if [[ -z "$ENGINE" ]]; then
+    _guard_setting engine
+    ENGINE="${GUARD_SETTING//\"/}"
+fi
+case "$ENGINE" in
+    "" | null | rust)
+        DAEMON="${LOOM_DAEMON_SELF_BIN:-loom-daemon}"
+        if command -v "$DAEMON" >/dev/null 2>&1; then
+            INPUT="$(cat 2>/dev/null)" || INPUT=""
+            RC=0
+            DECISION="$(printf '%s' "$INPUT" | "$DAEMON" guard bash 2>/dev/null)" || RC=$?
+            if [[ "$RC" -eq 10 ]]; then
+                [[ -z "$DECISION" ]] || printf '%s\n' "$DECISION"
+                exit 0
+            fi
+        fi
+        ;;
+esac
+# From here a bash guard decides, so a Repo Skills guard must not hand the call
+# to its own Rust engine because the same setting or variable names one.
+[[ "$ENGINE" == shadow ]] || export REPO_GUARD_ENGINE=bash
+
+# guards.genericGuard: "vendored" (#17633) prefers the bash guard Loom ships to
+# a compatible Repo Skills guard, when a bash guard decides. Loom's own checkout
+# sets it: that tree develops guard-destructive-generic.sh, the only bash guard
+# that records guard.verdict and guard.shadow spans. Any other value leaves the
+# selection below as it was. Consulted only when there is a choice: a repo
+# without Repo Skills reads nothing.
+_generic_guard_pinned_vendored() {
+    _guard_setting genericGuard
+    [[ "$GUARD_SETTING" == '"vendored"' ]]
 }
 _vendored_guard_usable() {
     [[ -f "$VENDORED_GUARD" && -r "$VENDORED_GUARD" && -s "$VENDORED_GUARD" ]]
@@ -130,21 +179,21 @@ _vendored_guard_usable() {
 if [[ -r "$CANONICAL_GUARD" && -f "$VENDORED_GUARD" ]] \
     && _generic_guard_pinned_vendored \
     && _canonical_guard_compatible "$VENDORED_GUARD"; then
-    exec bash "$VENDORED_GUARD"
+    _run_bash_guard "$VENDORED_GUARD"
 fi
 
 # The readability check in the predicate keeps standalone Loom repos on the
 # no-grep path (#3687).
 if _canonical_guard_compatible "$CANONICAL_GUARD"; then
-    exec bash "$CANONICAL_GUARD"
+    _run_bash_guard "$CANONICAL_GUARD"
 fi
 
 if _vendored_guard_usable; then
-    exec bash "$VENDORED_GUARD"
+    _run_bash_guard "$VENDORED_GUARD"
 fi
 
-# Neither guard can run (#17668). An allow here would look exactly like a guard
-# that ran and approved, so deny, as hook-wiring.sh does for a missing hook
+# Rust did not decide and neither bash guard can run (#17668). An allow here
+# would look exactly like a guard that ran and approved, so deny, as hook-wiring.sh does for a missing hook
 # (#7761), with the same environment-only way out. The text is fixed and free of
 # quotes and backslashes, so it needs neither jq nor escaping.
 if [[ -e "$CANONICAL_GUARD" ]]; then

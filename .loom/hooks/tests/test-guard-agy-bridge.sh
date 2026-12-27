@@ -22,6 +22,9 @@
 # Usage: ./defaults/hooks/tests/test-guard-agy-bridge.sh
 
 set -uo pipefail
+# These cases test the bash guards; the Rust guard (#17242) would answer first.
+export LOOM_GUARD_ENGINE=bash
+unset REPO_GUARD_ENGINE
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"

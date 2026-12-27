@@ -176,9 +176,13 @@ echo "=== 4. All 9 minimal role contracts, config resolution, auto-tier routing,
 for _role in builder judge curator doctor champion guide auditor architect hermit; do
     _exp="$(loom_expand_role_prompt "/loom:${_role} 123" "$REPO_ROOT" "minimal")"
     assert_contains "minimal ${_role} carries #11863 invocation header" "$_exp" "This session was invoked as \`/loom:${_role} 123\`"
-    if (( ${#_exp} > 400 && ${#_exp} < 3500 )); then
+    # Champion alone has a higher ceiling (#17869): its contract states the
+    # merge-risk and recency merge gates, the steps stay in the long file.
+    _max=3500
+    [[ "$_role" == champion ]] && _max=3800
+    if (( ${#_exp} > 400 && ${#_exp} < _max )); then
         PASS=$((PASS + 1))
-        printf '  PASS: minimal %s size within <3.5 KB budget (%d B)\n' "$_role" "${#_exp}"
+        printf '  PASS: minimal %s size within <%d B budget (%d B)\n' "$_role" "$_max" "${#_exp}"
     else
         FAIL=$((FAIL + 1))
         printf '  FAIL: minimal %s unexpected size %d B\n' "$_role" "${#_exp}" >&2

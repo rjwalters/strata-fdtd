@@ -40,6 +40,18 @@
 #   6. UNCHANGED: closes annotations, the held review row, and the Ready /
 #      open-PR classification keep working; the blurbs no longer overclaim.
 #
+# #17930 extends the same contract to DRAFTS. The Champion queue
+# (`loom-daemon pr-queue --role champion`, pr_planning.rs `ordered_queue()`)
+# drops drafts, yet an approved draft rendered unmarked under a blurb that
+# queues every unmarked PR. A second shared helper, `approved_draft_suffix()`,
+# prints ` *(draft: not queued)*` for ONE PR object whose `.isDraft` is true
+# and nothing otherwise; the render composes it AFTER the hold marker (held,
+# with its reason if any, then draft) and the gate re-derives it from a
+# `loom:pr` fetch that now carries `isDraft`. The Operator Attention emptiness
+# test stays the hold's alone, so a draft without a hold never earns a row
+# there. Non-draft rows must stay byte-identical; the draft cases run inside
+# Tests 1, 3, 5 and 6 and in Tests 7-9 below.
+#
 # Hermetic: `gh` and `loom-daemon` are stubbed; only the real `jq` runs.
 
 set -uo pipefail
@@ -70,10 +82,12 @@ extract_fn() { awk -v re="^$1\\\\(\\\\) \\\\{" '$0 ~ re {f=1} f{print} /^\}/{if(
 
 RPB_BODY="$(extract_fn render_plan_body)"
 HSFX_BODY="$(extract_fn approved_hold_suffix)"
+DSFX_BODY="$(extract_fn approved_draft_suffix)"
 VPP_BODY="$(extract_fn verify_plan_provenance)"
 HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_MD")" || exit 1
 
 for pair in "render_plan_body:$RPB_BODY" "approved_hold_suffix:$HSFX_BODY" \
+            "approved_draft_suffix:$DSFX_BODY" \
             "verify_plan_provenance:$VPP_BODY"; do
     if [[ -z "${pair#*:}" ]]; then
         fail "could not extract ${pair%%:*}() from guide.md"
@@ -81,7 +95,7 @@ for pair in "render_plan_body:$RPB_BODY" "approved_hold_suffix:$HSFX_BODY" \
         exit 1
     fi
 done
-pass "render_plan_body()/approved_hold_suffix()/verify_plan_provenance() extracted from $GUIDE_MD"
+pass "render_plan_body()/approved_hold_suffix()/approved_draft_suffix()/verify_plan_provenance() extracted from $GUIDE_MD"
 
 # ---------------------------------------------------------------------------
 echo ""
@@ -106,6 +120,29 @@ if grep -qE 'date |\$\(date|EPOCH|at=' <<<"$(grep -v '^ *#' <<<"$HSFX_BODY")"; t
     fail "the helper must not depend on the clock or on the record's age"
 else
     pass "the helper has no clock/age dependency"
+fi
+
+# #17930: the draft marker rides the same two call sites, and the gate's
+# fetch carries the flag it is derived from.
+if grep -qF 'approved_draft_suffix' <<<"$RPB_BODY" && grep -qF 'approved_draft_suffix' <<<"$VPP_BODY"; then
+    pass "render_plan_body() and verify_plan_provenance() both call approved_draft_suffix()"
+else
+    fail "expected both render and verify to call approved_draft_suffix()"
+fi
+if grep -qF -- '--json number,labels,body,isDraft,closingIssuesReferences' <<<"$VPP_BODY"; then
+    pass "verify's loom:pr fetch carries isDraft"
+else
+    fail "expected verify's loom:pr fetch to request isDraft"
+fi
+if grep -qF 'or .isDraft == true)' <<<"$RPB_BODY"; then
+    pass "the render's suffix loop visits drafts, not only held PRs"
+else
+    fail "expected the render's suffix loop to select drafts too"
+fi
+if grep -v '^ *#' <<<"$DSFX_BODY" | grep -qE '\.title|\.body|comments|date |\$\(date'; then
+    fail "the draft helper must read the forge's draft flag alone (no title/body/clock)"
+else
+    pass "the draft helper reads the forge's draft flag alone"
 fi
 
 # ---------------------------------------------------------------------------
@@ -192,6 +229,13 @@ chmod +x "$TMPROOT/bin/loom-daemon"
 #   9009 held, parser fails (exit 2)
 #   9010 review-requested + loom:blocked (held review row)
 #   9011 frozen + approved                              -> excluded entirely
+# #17930 drafts (the Champion queue drops them, so none is queued):
+#   9012 UNHELD draft approval, closes #7012            -> draft marker only
+#   9013 held (blocked) draft + release prerequisite    -> hold reason, then draft
+#   9014 held (operator) draft, no record               -> bare hold, then draft
+#   9015 frozen + approved draft                        -> excluded entirely
+#   9016 NON-draft, explicit isDraft:false + stale record -> row unchanged
+# Every earlier row carries no `isDraft` at all: a missing flag is not a draft.
 cat > "$FIX/pr-.json" <<'JSON'
 [
   {"number":9001,"title":"Ordinary approved PR","state":"open","labels":[{"name":"loom:pr"}],"closingIssuesReferences":[{"number":7001}],"body":"Closes #7001"},
@@ -204,7 +248,12 @@ cat > "$FIX/pr-.json" <<'JSON'
   {"number":9008,"title":"Held, two records","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:blocked"}],"closingIssuesReferences":[],"body":"PARK:MULTI"},
   {"number":9009,"title":"Held, parser failure","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:blocked"}],"closingIssuesReferences":[],"body":"PARK:FAIL"},
   {"number":9010,"title":"Held review row","state":"open","labels":[{"name":"loom:review-requested"},{"name":"loom:blocked"}],"closingIssuesReferences":[],"body":"PARK:RELEASE"},
-  {"number":9011,"title":"Frozen approved PR","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:frozen"}],"closingIssuesReferences":[],"body":""}
+  {"number":9011,"title":"Frozen approved PR","state":"open","labels":[{"name":"loom:pr"},{"name":"loom:frozen"}],"closingIssuesReferences":[],"body":""},
+  {"number":9012,"title":"Unheld draft approval","state":"open","isDraft":true,"labels":[{"name":"loom:pr"}],"closingIssuesReferences":[{"number":7012}],"body":"Closes #7012"},
+  {"number":9013,"title":"Held draft approval","state":"open","isDraft":true,"labels":[{"name":"loom:pr"},{"name":"loom:blocked"}],"closingIssuesReferences":[],"body":"PARK:RELEASE"},
+  {"number":9014,"title":"Held draft, no record","state":"open","isDraft":true,"labels":[{"name":"loom:pr"},{"name":"loom:operator"}],"closingIssuesReferences":[],"body":"no park record here"},
+  {"number":9015,"title":"Frozen draft approval","state":"open","isDraft":true,"labels":[{"name":"loom:pr"},{"name":"loom:frozen"}],"closingIssuesReferences":[],"body":""},
+  {"number":9016,"title":"Non-draft with an explicit flag","state":"open","isDraft":false,"labels":[{"name":"loom:pr"}],"closingIssuesReferences":[],"body":"PARK:RELEASE"}
 ]
 JSON
 jq -c '[.[] | select(any(.labels[]?.name; . == "loom:pr"))]' "$FIX/pr-.json" > "$FIX/pr-loom_pr.json"
@@ -278,6 +327,24 @@ expect_row "$APPROVED" 9008 '- **#9008**: Held, two records *(held: second reaso
 expect_row "$APPROVED" 9009 '- **#9009**: Held, parser failure *(held)*' \
     "parser failure (not exit 1) degrades to bare *(held)*"
 if [[ -z "$(row "$APPROVED" 9011)$(row "$OPATT" 9011)" ]]; then pass "loom:frozen approved PR stays excluded"; else fail "loom:frozen PR rendered"; fi
+# #17930: drafts.
+DRAFT=' *(draft: not queued)*'
+ROW9012='- **#9012**: Unheld draft approval — closes #7012'
+ROW9014='- **#9014**: Held draft, no record'
+expect_row "$APPROVED" 9012 "$ROW9012$DRAFT" \
+    "unheld draft approval: visible 'draft: not queued' marker, closes annotation kept"
+if [[ -z "$(row "$OPATT" 9012)" ]]; then pass "an unheld draft is not listed under Operator Attention"; else fail "unheld draft leaked into Operator Attention"; fi
+expect_row "$APPROVED" 9013 "- **#9013**: Held draft approval$REL$DRAFT" \
+    "held draft: Approved row shows the hold reason, then the draft"
+expect_row "$OPATT" 9013 "- **#9013**: Held draft approval$REL$DRAFT" \
+    "held draft: Operator Attention row shows the same two facts"
+expect_row "$APPROVED" 9014 "$ROW9014 *(held)*$DRAFT" \
+    "held draft with no record: bare *(held)*, then the draft marker (Approved)"
+expect_row "$OPATT" 9014 "$ROW9014 *(held)*$DRAFT" \
+    "held draft with no record: bare *(held)*, then the draft marker (Operator Attention)"
+expect_row "$APPROVED" 9016 '- **#9016**: Non-draft with an explicit flag' \
+    "explicit isDraft:false: no draft marker (stale record still ignored)"
+if [[ -z "$(row "$APPROVED" 9015)$(row "$OPATT" 9015)" ]]; then pass "loom:frozen draft approval stays excluded"; else fail "loom:frozen draft PR rendered"; fi
 
 # ---------------------------------------------------------------------------
 echo ""
@@ -324,6 +391,25 @@ vno "${RENDER1/"- **#9006**: Unheld PR with a stale record"/"- **#9006**: Unheld
     "a stale record's reason invented on an unheld PR"
 OPATT_BAD="$(awk '/^## Operator Attention/{f=1} f&&/^- \*\*#9002\*\*:/{sub(/ \*\(held: .*\)\*$/,"")} /^## Very Important/{f=0} {print}' <<<"$RENDER1")"
 vno "$OPATT_BAD" "the suffix dropped from the Operator Attention row only"
+# #17930: the draft marker is gated exactly like the hold marker.
+vno "${RENDER1/"$ROW9012$DRAFT"/"$ROW9012"}" "the draft marker dropped from an unheld draft row"
+vno "${RENDER1/"$ROW9012$DRAFT"/"$ROW9012$DRAFT$DRAFT"}" "the draft marker doubled on a draft row"
+vno "${RENDER1/"- **#9001**: Ordinary approved PR — closes #7001"/"- **#9001**: Ordinary approved PR — closes #7001$DRAFT"}" \
+    "a draft marker invented on a non-draft row"
+vno "${RENDER1/"- **#9016**: Non-draft with an explicit flag"/"- **#9016**: Non-draft with an explicit flag$DRAFT"}" \
+    "a draft marker invented on a row whose forge flag is explicitly false"
+vno "${RENDER1/"$ROW9014 *(held)*$DRAFT"/"$ROW9014$DRAFT"}" "the hold marker dropped from a held draft row"
+vno "${RENDER1/"$ROW9014 *(held)*$DRAFT"/"$ROW9014 *(held)*"}" "the draft marker dropped from a held draft row"
+vno "${RENDER1/"$ROW9014 *(held)*$DRAFT"/"$ROW9014$DRAFT *(held)*"}" "the hold and draft markers swapped on a held draft row"
+vno "## Operator Attention: Merge-Risk-Hold Pileup
+$ROW9012$DRAFT" "a draft-without-hold row under Operator Attention, even with its genuine draft marker"
+# The same row in the exact shape Operator Attention rows take (title +
+# markers, no closes list), so only the missing HOLD can be what refuses it.
+OPATT_DRAFT_ROW="- **#9012**: Unheld draft approval$DRAFT"
+vno "## Operator Attention: Merge-Risk-Hold Pileup
+$OPATT_DRAFT_ROW" "a title-only draft-without-hold row under Operator Attention (refused by the hold test, not the closes list)"
+vno "## Operator Attention: Merge-Risk-Hold Pileup
+- **#9012**: Unheld draft approval" "a draft-without-hold row under Operator Attention with no marker at all"
 
 # ---------------------------------------------------------------------------
 echo ""
@@ -344,6 +430,12 @@ if grep -qF 'unmarked PRs are queued for Champion auto-merge' <<<"$BLURB_A" && g
 else
     fail "Approved blurb still overclaims: $BLURB_A"
 fi
+# #17930: the blurb must name the draft marker and say it is not queued.
+if grep -qF '`*(draft: not queued)*`' <<<"$BLURB_A" && grep -qF 'drafts the Champion queue skips' <<<"$BLURB_A"; then
+    pass "Approved blurb names the draft marker and says the Champion queue skips it"
+else
+    fail "Approved blurb does not disclose that a marked draft is not queued: $BLURB_A"
+fi
 if grep -qF 'or the prerequisite shown' <<<"$BLURB_O" && ! grep -qF 'only a human merge decision' <<<"$BLURB_O"; then
     pass "Operator Attention blurb no longer claims only a merge decision is missing"
 else
@@ -363,6 +455,91 @@ if [[ "$PRE" == '- **#9002**: Held approval awaiting the release' ]]; then
     pass "negative control: the pre-fix row carried neither hold marker nor prerequisite"
 else
     fail "negative control unexpected: $PRE"
+fi
+# NEGATIVE CONTROL (#17930): the pre-fix suffix loop visited held PRs only, so
+# a draft's row came out of the plain jq filter with no marker at all.
+PRE_DRAFT="$(jq -r '.[] | select(.number == 9012) | "- **#\(.number)**: \(.title)" + " — closes #7012"' "$FIX/pr-loom_pr.json")"
+if [[ "$PRE_DRAFT" == "$ROW9012" ]]; then
+    pass "negative control: the pre-fix draft row carried no draft marker"
+else
+    fail "negative control unexpected: $PRE_DRAFT"
+fi
+
+# ---------------------------------------------------------------------------
+echo ""
+echo "Test 7 (#17930): approved_draft_suffix() — the forge flag alone decides"
+dsfx_case() { # input expected description
+    local got; got="$(run "printf '%s' '$1' | approved_draft_suffix")"
+    if [[ "$got" == "$2" ]]; then pass "$3"; else fail "$3 — got '$got', expected '$2'"; fi
+}
+dsfx_case '{"number":9012,"isDraft":true,"title":"Looks ready to merge","labels":[{"name":"loom:pr"}]}' ' *(draft: not queued)*' \
+    "isDraft:true -> the marker, whatever the title or labels say"
+dsfx_case '{"number":9016,"isDraft":false}' '' "isDraft:false -> nothing"
+dsfx_case '{"number":9001}' '' "a missing flag -> nothing (not a draft)"
+dsfx_case '{"number":9017,"isDraft":false,"title":"WIP draft, do not queue"}' '' "title prose never decides"
+dsfx_case '' '' "empty input (the PR is not in the fetch) -> nothing"
+
+# ---------------------------------------------------------------------------
+echo ""
+echo "Test 8 (#17930): the draft marker under a jq 1.6 emulator (empty input exits 0)"
+# jq 1.6 exits 0 — not 4 — when stdin carries no JSON value, so `jq -e` alone
+# cannot say "the PR was not found": the helper's presence check must be the
+# shell's. Without it an unfound PR would render as a draft.
+JQ16_DIR="$TMPROOT/jq16"
+mkdir -p "$JQ16_DIR"
+REAL_JQ="$(command -v jq)"
+cat > "$JQ16_DIR/jq" <<EOF
+#!/usr/bin/env bash
+input="\$(cat)"
+if [[ -z "\${input//[[:space:]]/}" ]]; then exit 0; fi
+exec "$REAL_JQ" "\$@" <<<"\$input"
+EOF
+chmod +x "$JQ16_DIR/jq"
+j16() { PATH="$JQ16_DIR:$PATH" LOOM_FIXTURE_DIR="$FIX" GH_READ="$TMPROOT/gh-stub" GUIDE_REPO=owner/mine \
+    bash -c 'source "$1"; shift; eval "$@"' _ "$TMPROOT/fns.sh" "$@"; }
+GOT16="$(j16 "printf '%s' '' | approved_draft_suffix")"
+if [[ -z "$GOT16" ]]; then
+    pass "jq 1.6: empty input still yields nothing (no phantom draft marker)"
+else
+    fail "jq 1.6: empty input produced a draft marker: '$GOT16'"
+fi
+GOT16="$(j16 "printf '%s' '{\"number\":9012,\"isDraft\":true}' | approved_draft_suffix")"
+if [[ "$GOT16" == "$DRAFT" ]]; then
+    pass "jq 1.6: a genuine draft still gets its marker"
+else
+    fail "jq 1.6: genuine draft lost its marker: '$GOT16'"
+fi
+if PATH="$JQ16_DIR:$PATH" BODY="$RENDER1" LOOM_FIXTURE_DIR="$FIX" GH_READ="$TMPROOT/gh-stub" GUIDE_REPO=owner/mine \
+   bash -c 'source "$1"; verify_plan_provenance "$BODY"' _ "$TMPROOT/fns.sh" 2>/dev/null; then
+    pass "jq 1.6: the gate accepts the full render, draft rows included"
+else
+    fail "jq 1.6: the gate rejected its own render"
+fi
+
+# ---------------------------------------------------------------------------
+echo ""
+echo "Test 9 (#17930): the split skill references carry the same code"
+extract_from() { awk -v re="^$2\\\\(\\\\) \\\\{" '$0 ~ re {f=1} f{print} /^\}/{if(f) exit}' "$1"; }
+if [[ -f "$REPO_ROOT/.agents/skills/loom-guide/SKILL.md" ]]; then
+    GUIDE_REFS="$REPO_ROOT/.agents/skills/loom-guide/references"
+elif [[ -f "$REPO_ROOT/defaults/.claude/commands/loom/guide-documents.md" ]]; then
+    GUIDE_REFS="$REPO_ROOT/defaults/.agents/skills/loom-guide/references"
+else
+    GUIDE_REFS=""
+fi
+if [[ -n "$GUIDE_REFS" && -f "$GUIDE_REFS/guide-documents.md" ]]; then
+    cat "$GUIDE_REFS"/guide-documents*.md > "$TMPROOT/guide-references.md"
+    for fn in approved_hold_suffix approved_draft_suffix render_plan_body verify_plan_provenance; do
+        CMD_BODY="$(extract_from "$GUIDE_MD" "$fn")"
+        REF_BODY="$(extract_from "$TMPROOT/guide-references.md" "$fn")"
+        if [[ -n "$CMD_BODY" && "$CMD_BODY" == "$REF_BODY" ]]; then
+            pass "$fn() is identical in the command file and the split references"
+        else
+            fail "$fn() differs between the command file and the split references (regenerate: loom-daemon generate-agent-skills)"
+        fi
+    done
+else
+    echo "SKIP: no generated Guide skill in this layout" >&2
 fi
 
 # ---------------------------------------------------------------------------

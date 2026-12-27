@@ -35,6 +35,8 @@ recovery. Nonprivate escape flags and `LOOM_CODEX_NO_EXEC` previews are unchange
 - [Mutable-role admission (issue #8787)](#mutable-role-admission-issue-8787)
 - [Durable state and recovery](#durable-state-and-recovery)
 - [Standing authorizations in a seat (#17695)](#standing-authorizations-in-a-seat-17695)
+- [Verdict locks and writer identity in a seat (#17921)](#verdict-locks-and-writer-identity-in-a-seat-17921)
+- [Renewing a job's GitHub token (#17933)](#renewing-a-jobs-github-token-17933)
 - [Rebinding a registration after a repository transfer](#rebinding-a-registration-after-a-repository-transfer)
 - [Credential-free integration evidence](#credential-free-integration-evidence)
 <!-- toc:end -->
@@ -291,7 +293,23 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   `autonomous.worktreeReaper.scratchReclaim.maxAgeHours`, reaps a linked
   worktree only when it is clean, fully published, unlocked, in-volume, and
   its branch has a confirmed **merged** PR at that exact tip past
-  `autonomous.worktreeReaper.gracePeriodSecs`. A **detached** checkout is a
+  `autonomous.worktreeReaper.gracePeriodSecs`. A checkout on its branch at
+  an **earlier commit** of that merged PR goes too, past the same grace
+  (#17893): the forge names the PR's final head (`head.sha`, for a PR whose
+  head branch, head repository and base repository are the checkout's
+  branch and the clone's verified repository), and Git must prove in the
+  clone that the head's history reaches the checked-out commit
+  (`merge-base --is-ancestor`, replace refs and grafts ignored, nothing
+  fetched). A commit the merged head does not reach stays as
+  `commit not in the merged PR's history`, published elsewhere or not; a
+  head the clone does not hold (a partial clone is not allowed to fetch it
+  to answer), one that is missing or not an object ID, or a history Git
+  cannot walk — including a shallow clone that does not show the commit —
+  stays as `PR status unknown (…)` naming which, and the
+  pass goes on to the next checkout. An open PR on the branch still wins
+  over the earlier merge. A branch with several merged PRs is cleared by
+  any one of them that is past grace by its own merge time and reaches the
+  commit. A **detached** checkout is a
   candidate only when Loom's own review helper made it: `pr-worktree.sh`
   writes a `.loom-managed` marker naming the PR, and the pass asks the forge
   for that PR **by number** — which still answers once the merge or a
@@ -680,6 +698,90 @@ says so at the start of the session's log. A hand-run `session-exec host` into a
 seat, outside a job, is passed nothing either.
 
 Other config keys read inside a seat still come from the clone's own tiers.
+
+## Verdict locks and writer identity in a seat (#17921)
+
+A seat is created `--read-only`, so its `$HOME` is the image's and the default
+root of the per-PR verdict lock (`~/.loom/locks/post-verdict`) can never be
+created there. On 2026-12-26 a granted Doctor step pushed its repair, lost
+`forge doctor-handback` to `lock unavailable`, and the PR kept no receipt of
+the pushed head. Two things are provisioned for a seat now:
+
+- **The lock root.** The launcher sets
+  `LOOM_VERDICT_LOCK_DIR=/workspace/cache/verdict-locks` at container create,
+  on the seat's cache volume. The lock domain is the seat: one account lease
+  admits one job at a time, and every process of that job — a Judge's
+  `post-verdict.sh`, a Doctor's hand-back — resolves the same path. The
+  directory outlives the container, and a lock a killed process leaves behind
+  is reaped by the writers' own 300 s stale timeout. An unusable root is still
+  refused, never relocated (#14617).
+- **The writer identity.** When publishing a writer token, the host records its
+  SHA-256 digest with the App ID and owner in the same atomic `identity.json`
+  write. At dispatch it compares that digest to the exact token captured for
+  the job. A match lets the host pass the corresponding roster writer's slug
+  as `LOOM_DISPATCHED_WRITER_SLUG` on the job's exec. Only the variable name
+  appears in argv. An ambient token, a sidecar from a different rotation, or
+  a legacy sidecar without the digest leaves the job's identity unknown.
+  The next writer publication supplies the digest on upgraded hosts.
+  The mint itself selects the writer once, so the reported App ID is the one
+  that signed for the token. A slug is passed only when a single config tier
+  names it together with that App ID and its `privateKeyPath`. A slug left
+  over from a lower tier after a higher tier replaced `appId` (or one set only
+  by `LOOM_GITHUB_APP_SLUG`) leaves the identity unknown.
+
+The seat accepts that slug for the checkout named by `LOOM_PRIVATE_CLONE`
+and its linked worktrees. A sibling checkout or a job without a proved slug
+has an unknown self login even when its repository config names a writer.
+`forge identities --json` reports the result in `selfLogin`. Fleet agents
+share their writer login, so their leases distinguish concurrent Doctors.
+
+The host daemon and the seat image can differ in age:
+
+| Host | Image | What happens |
+|---|---|---|
+| new | new | The seat gets the lock root and, when proved, its writer login. |
+| new | old | A container the new host (re)created carries the lock root, and the old image already honours the variable. The old image ignores the dispatched writer slug. |
+| old | new | Nothing is passed as the writer. The image honours `LOOM_VERDICT_LOCK_DIR`, but a container the old host created does not carry it, so the hand-back is refused until a new host recreates the seat. |
+| old | old | As before this change. |
+
+## Renewing a job's GitHub token (#17933)
+
+A job starts with an installation token in `GH_TOKEN`, which lasts about an
+hour. While a leased job runs, dispatched or started with `accounts session
+job`, the host process that holds its lease keeps it supplied:
+
+1. Once the job's token has under 30 minutes left, the host looks each minute
+   for a newer token from the daemon's refresh ticks. It must be bound to the
+   same owner and the same App as the first one.
+2. It sends that token to the container with `docker exec … private-workspace
+   renew-token`. Only a variable name is in argv.
+3. The seat writes it to `/tmp/loom-job-token-<id>/token` (directory `0700`,
+   file `0600`, on the container's tmpfs, never the volume).
+4. Every `loom-daemon` process starts by taking the token from that file in
+   place of the job's earlier one. The `gh` front and git's credential helper
+   are such processes, so the next `gh` or `git push` uses it with no restart.
+
+The session's supervisor removes the directory when the job's processes are
+gone, and renewals stop when the exec returns or the lease record is no longer
+this job's. A renewal never creates the directory, so one that arrives late
+writes nothing. A supervisor that was killed leaves the directory until the
+next job on the seat starts, which removes it before the job runs. Inside the
+container the file is readable by the job's own user, like the job's
+environment.
+
+If a renewal fails, the job keeps its token until it expires and the session
+log says why, once per cause: `private session: GitHub token for <owner> not
+renewed (<reason>)`.
+
+Not renewed: a `GH_TOKEN` or `GITHUB_TOKEN` forwarded from the host process's
+own environment, a token without a bound sidecar, other forges, an exec without
+a lease, and a process that calls `/usr/bin/gh` directly or runs with
+`LOOM_GH_SHIM=0`. A seat whose image predates this keeps today's behavior, and
+the log says to recreate it. The `job_token_renewal` field of `private-workspace
+capabilities` marks an image that has this: when a delivery fails, a readable
+report without the field means an old image, and no readable report means the
+host tries again. An image older than `capabilities` itself never gives a
+report, so there the host tries each minute and logs the failure once.
 
 ## Rebinding a registration after a repository transfer
 

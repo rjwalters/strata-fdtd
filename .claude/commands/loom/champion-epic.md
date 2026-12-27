@@ -320,9 +320,10 @@ path reads — one threshold, both surfaces.
 
 **Maintainer notes** — the hash choice, what each counter counts, the
 cycle-by-cycle trace, and the invariants a future edit must preserve (#7734 /
-#7921 / #7965) — live in
-[`champion-epic-guard-invariants.md`](champion-epic-guard-invariants.md). Read
-them before editing this section; the tests named there enforce them.
+#7921 / #7965) — live in the Loom repository at
+`docs/design/champion-epic-guard-invariants.md`. That page is for editors and
+does not ship to installed repos, so it is named by path, not linked. Read it
+before editing this section; the tests named there enforce them.
 
 ---
 

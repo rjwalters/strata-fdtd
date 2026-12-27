@@ -739,7 +739,8 @@ if [ "$FORCE_REEVALUATE" = "no" ] && printf '%s\n' "$ISSUE_JSON" | jq -e --arg m
   # The actor is not inspected (agents authenticate as the operator); the bot's
   # OWN un-park is excluded by TIME, via the marker classify-dependency-block.sh
   # --apply posts right after removing the label. Why not the epic path's
-  # presence-based BOT_UNESCALATABLE: champion-epic-guard-invariants.md.
+  # presence-based BOT_UNESCALATABLE: docs/design/champion-epic-guard-invariants.md
+  # in the Loom repository (maintainer notes; not shipped).
   BOT_UNESCALATED_AT=$(printf '%s\n' "$ISSUE_JSON" | jq -r \
     '[.comments[] | select(.body | contains("<!-- champion:proposal-unescalated")) | .createdAt] | max // ""')
   UNPARKED_AT=$(gh api "repos/{owner}/{repo}/issues/$ISSUE_NUMBER/timeline" --paginate \
@@ -784,7 +785,7 @@ fi
 - **Comment budget for an unrevised proposal is at most 4**: one `NEEDS REVISION`, the final-round and disposition rounds, one escalation (#10753).
 - **Escalation goes through the claim.** `UNREVISED=yes` falls through to the Claim step and the verdict-time recheck, so two concurrent passes cannot post two escalations.
 - **`ALREADY_ROUTED=yes` short-circuits everything.** A proposal carrying `loom:operator`, `loom:blocked` or `loom:frozen` (#8245, #11795) is already terminal: never re-escalated (Pass 0's un-escalation is retired, #11861).
-- **An un-park is a ruling on the current revision (#8245).** `OPERATOR_RULED=yes` re-evaluates but never re-escalates this body. Two preconditions keep that safe: a non-empty `VERDICT_CREATED_AT` (an empty one is an unknown time, and `> ""` matches any historical un-park), and an `UNPARKED_AT` newer than `BOT_UNESCALATED_AT`, so Champion's own un-escalation cannot masquerade as a human's ([`champion-epic-guard-invariants.md`](champion-epic-guard-invariants.md)).
+- **An un-park is a ruling on the current revision (#8245).** `OPERATOR_RULED=yes` re-evaluates but never re-escalates this body. Two preconditions keep that safe: a non-empty `VERDICT_CREATED_AT` (an empty one is an unknown time, and `> ""` matches any historical un-park), and an `UNPARKED_AT` newer than `BOT_UNESCALATED_AT`, so Champion's own un-escalation cannot masquerade as a human's (see `docs/design/champion-epic-guard-invariants.md` in the Loom repository; maintainer notes, not shipped).
 - **Escalation is gated on the finding's *kind*** (#5664): Step 4's dependency-timing gate blocks, rather than escalates, an open non-cycle dependency.
 
 `LOOM_MAX_UNREVISED_EVALUATIONS` (default **2**): the `PRIOR_REJECTIONS` count at which Step 4's bound applies.

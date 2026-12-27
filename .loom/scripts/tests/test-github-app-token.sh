@@ -1016,6 +1016,104 @@ done
 
 unset REAL_JQ MERGE_LOG REFUSE_STATE REFUSE_RC MERGE_RC
 
+# ============================================================================
+# A writer rotation during `get-token` (#17921): the envelope's app_id and
+# token must come from ONE selection, or a seat is told the wrong login.
+# ============================================================================
+echo "Testing get-token keeps app id and token paired across a writer rotation..."
+
+ROTATE_REPO="$WORK_DIR/rotate-repo"
+mkdir -p "$ROTATE_REPO/.loom"
+export ROTATE_REPO ROTATE_KEY="$KEY_PATH"
+rotate_writer() {
+    printf '{"forge":{"githubApp":{"appId":"%s","privateKeyPath":"%s"}}}\n' \
+        "$1" "$ROTATE_KEY" > "$ROTATE_REPO/.loom/config.json"
+}
+# The mint answers with a token naming the App whose JWT asked for it.
+curl() {
+    local url="" cfg="" prev="" jwt payload
+    for _a in "$@"; do
+        [[ "$prev" != "--config" ]] || cfg="$(cat "$_a")"
+        prev="$_a"
+        url="$_a"
+    done
+    case "$url" in
+        */installation)
+            [[ "$ROTATE_AT" != lookup ]] || rotate_writer 222222
+            printf '%s\n%s' '{"id": 77}' '200' ;;
+        */access_tokens)
+            jwt="${cfg#*Bearer }"
+            payload="${jwt#*.}"
+            payload="$(printf '%s' "${payload%%.*}" | tr '_-' '/+')"
+            while (( ${#payload} % 4 )); do payload+="="; done
+            printf '{"token":"ghs_by_%s","expires_at":"2099-01-01T00:00:00Z"}\n200' \
+                "$(printf '%s' "$payload" | base64 -d | command jq -r '.iss')" ;;
+        *) printf '%s\n%s' '{}' '404' ;;
+    esac
+}
+# `resolved`: rotate right after the CLI's own first resolve has been read.
+jq() {
+    local rc=0
+    command jq "$@" || rc=$?
+    if [[ "$ROTATE_AT" == resolved && "$*" == *"forge.githubApp.privateKeyPath"* ]]; then
+        rotate_writer 222222
+    fi
+    return "$rc"
+}
+export -f curl jq rotate_writer
+
+for ROTATE_AT in resolved lookup; do
+    export ROTATE_AT
+    rotate_writer 111111
+    rm -rf "$LOOM_GITHUB_APP_CACHE_DIR"
+    rotate_out=$(REPO_ROOT="$ROTATE_REPO" LOOM_CONFIG_DEFAULTS_FILE="" \
+        bash "$LIB_DIR/github-app-token.sh" get-token rotating/repo)
+    if command jq -e '.status == "ok" and .token == "ghs_by_" + .app_id' \
+        <<<"$rotate_out" >/dev/null; then
+        pass "rotation at '$ROTATE_AT': app_id names the App that minted the token"
+    else
+        fail "rotation at '$ROTATE_AT' split app_id from the token" "$rotate_out"
+    fi
+done
+
+unset -f curl jq rotate_writer
+unset ROTATE_REPO ROTATE_KEY ROTATE_AT
+
+# ============================================================================
+# `cached-token` (#17932): the cached token or an error, never a request. The
+# stubbed curl records any call; nothing reaches GitHub.
+# ============================================================================
+echo "Testing cached-token..."
+
+export CURL_LOG="$WORK_DIR/cached-token-curl.log"
+curl() {
+    echo call >> "$CURL_LOG"
+    return 1
+}
+github_app_jwt() { echo "fake.jwt.signature"; }
+export -f curl github_app_jwt
+
+# cached_case <label> <owner> <cached seconds left> <want>
+cached_case() {
+    local label="$1" owner="$2" left="$3" want="$4" got
+    : > "$CURL_LOG"
+    _github_app_write_cache 77 ghs_cached "$(jq -rn --argjson s "$left" 'now + $s | floor | todate')"
+    got=$(LOOM_GITHUB_APP_ID=424242 LOOM_GITHUB_APP_KEY_PATH="$KEY_PATH" \
+        bash "$LIB_DIR/github-app-token.sh" cached-token "$owner/repo" | jq -r '.token // .status')
+    if [[ "$got" == "$want" && ! -s "$CURL_LOG" ]]; then
+        pass "$label"
+    else
+        fail "$label" "want $want and no request, got $got"
+    fi
+}
+printf '77' > "$(_GH_APP_ID=424242 _github_app_installation_cache_path cachedowner)"
+cached_case "cached-token returns the valid cached token" cachedowner 1200 ghs_cached
+cached_case "cached-token never replaces a token near its end" cachedowner 599 error
+cached_case "cached-token never looks up an unknown installation" coldowner 1200 error
+
+unset -f curl github_app_jwt cached_case
+unset CURL_LOG
+
 # --- Summary ---
 echo ""
 echo "────────────────────────────────"

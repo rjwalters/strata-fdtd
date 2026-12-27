@@ -552,12 +552,15 @@ reads `OFF_SURFACE` and blocks. A pin on the file in any spelling
 `is_ignored()` honours (including `./.loom/.agents/hooks.json`) keeps it
 `REPO_OWNED` and blocks. Release provenance and the installer dry-run still apply.
 
-**A removed generated skill is the one removal the retired list does not name**
+**A removed generated skill is a removal the retired list does not name**
 (#17282). The release's `retire_agent_skills()` deletes an installed
 `.agents/skills/loom-<name>/SKILL.md` once the release stops shipping the
 skill, and `.loom-retired.list` carries no entry for it (#16670): the set is
 derived, installed minus shipped, because ownership is proven by the
-`<!-- loom-managed-skill -->` marker in the file itself. The classifier mirrors
+`<!-- loom-managed-skill -->` marker in the file itself. Since #17871 the same
+pass also deletes a `references/` page of a skill the release still ships, on
+the same marker; `_resync_retired_skill` vouches for the `SKILL.md` shape
+only, so a removed page stays `OFF_SURFACE` and blocks. The classifier mirrors
 that predicate (`_resync_retired_skill`) and reads `PAYLOAD` when the release
 ships no `defaults/.agents/skills/loom-<name>/`, the copy at `DIFF_BASE` carried
 the marker, and no pin holds it — in any spelling the installer's

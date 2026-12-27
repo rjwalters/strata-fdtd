@@ -284,7 +284,60 @@ VERIFY_PRS="$(jq 'map(if .number == 1 then .labels += [{"name":"loom:operator"}]
   ok "$held_sections" "same held PR in Approved and Operator Attention, with closing refs only in Approved"
 no $'## Ready\n- **#1**: Add widget — closes #7, #42'
 
-echo "Test 2e (#15976): the presence predicate (first-non-whitespace regex form)"
+echo "Test 2e (#17930): a draft approval is not queued — render and gate agree on the marker"
+DRAFT=' *(draft: not queued)*'
+DRAFT_PRS="$(jq -c 'map(if .number == 1 then .isDraft = true else . end)' <<<"$APPROVED_PRS")"
+HELD_DRAFT_PRS="$(jq -c 'map(if .number == 1 then .isDraft = true | .labels += [{"name":"loom:operator"}] else . end)' <<<"$APPROVED_PRS")"
+# The render marks the draft row and leaves every non-draft row alone.
+APPROVED_PRS_SAVED="$APPROVED_PRS"
+APPROVED_PRS="$DRAFT_PRS"
+RENDERED_DRAFT="$(render_plan_body)"
+APPROVED_PRS="$APPROVED_PRS_SAVED"
+approved_draft_body="$(awk '/^## / {approved=($0 == "## Approved (Awaiting Merge)")} approved' <<<"$RENDERED_DRAFT")"
+assert_contains "$approved_draft_body" "- **#1**: Add widget — closes #7, #42$DRAFT" \
+  "rendered the draft marker after the closes annotation"
+assert_contains "$approved_draft_body" '- **#4**: Title — closes #42' \
+  "rendered a non-draft row unchanged beside it"
+assert_eq 1 "$(grep -cF -- "$DRAFT" <<<"$approved_draft_body")" "exactly one row, the draft, carries the marker"
+VERIFY_PRS="$DRAFT_PRS" ok "$RENDERED_DRAFT" "the full render with a draft passes the gate"
+# Approved: the marker is required, exactly once, and only for a draft.
+APPROVED_HDR=$'## Approved (Awaiting Merge)\n'
+draft_row="${APPROVED_HDR}- **#1**: Add widget — closes #7, #42$DRAFT"
+VERIFY_PRS="$DRAFT_PRS" ok "$draft_row" "a draft Approved row with its marker"
+VERIFY_PRS="$DRAFT_PRS" no "${APPROVED_HDR}- **#1**: Add widget — closes #7, #42" "draft marker dropped from a draft Approved row"
+VERIFY_PRS="$DRAFT_PRS" no "${APPROVED_HDR}- **#1**: Add widget — closes #7, #42$DRAFT$DRAFT" "draft marker doubled on a draft Approved row"
+VERIFY_PRS="$APPROVED_PRS" no "$draft_row" "draft marker invented on a non-draft Approved row"
+VERIFY_PRS="$DRAFT_PRS" no "${APPROVED_HDR}- **#1**: Add widget$DRAFT — closes #7, #42" "draft marker placed before the closes annotation"
+# Outside those two sections the gate's plain-section rules refuse it.
+no "- **#1**: Add widget — closes #7, #42$DRAFT" "the draft marker outside the Approved / Operator Attention sections"
+# Held + draft: both facts, hold first, in both sections. Operator Attention
+# rows are title + markers; Approved rows add the closes list.
+two_sections() { printf '## Approved (Awaiting Merge)\n- **#1**: %s\n## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: %s' "$1" "$2"; }
+A_OK='Add widget — closes #7, #42 *(held)* *(draft: not queued)*'
+O_OK='Add widget *(held)* *(draft: not queued)*'
+VERIFY_PRS="$HELD_DRAFT_PRS" ok "$(two_sections "$A_OK" "$O_OK")" "a held draft in both sections: hold marker, then draft marker"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections 'Add widget — closes #7, #42 *(draft: not queued)*' "$O_OK")" \
+  "hold marker dropped from the held draft's Approved row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections 'Add widget — closes #7, #42 *(held)*' "$O_OK")" \
+  "draft marker dropped from the held draft's Approved row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections "$A_OK" 'Add widget *(draft: not queued)*')" \
+  "hold marker dropped from the held draft's Operator Attention row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections "$A_OK" 'Add widget *(held)*')" \
+  "draft marker dropped from the held draft's Operator Attention row"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections 'Add widget — closes #7, #42 *(draft: not queued)* *(held)*' "$O_OK")" \
+  "draft marker moved ahead of the hold marker (Approved)"
+VERIFY_PRS="$HELD_DRAFT_PRS" no "$(two_sections "$A_OK" 'Add widget *(draft: not queued)* *(held)*')" \
+  "draft marker moved ahead of the hold marker (Operator Attention)"
+# Operator Attention still requires a real hold: the draft marker alone
+# never earns a row there, in either row shape.
+VERIFY_PRS="$DRAFT_PRS" no "$(printf '## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget%s' "$DRAFT")" \
+  "a draft-without-hold row under Operator Attention, with its genuine draft marker"
+VERIFY_PRS="$DRAFT_PRS" no "$(printf '## Operator Attention: Merge-Risk-Hold Pileup\n- **#1**: Add widget — closes #7, #42%s' "$DRAFT")" \
+  "a draft-without-hold Approved row copied into Operator Attention"
+# jq 1.6: the flag-driven path behaves the same under the emulator.
+PATH="$JQ16_DIR:$PATH" VERIFY_PRS="$DRAFT_PRS" ok "$draft_row" "jq 1.6: a genuine draft keeps its marker"
+
+echo "Test 2f (#15976): the presence predicate (first-non-whitespace regex form)"
 assert_eq 0 "$(grep -c '//\[\[:space:\]\]' <<<"$VPP")" "no \${var//[[:space:]]/} whole-inventory scan remains in verify_plan_provenance"
 refused_with() {
   local msg="$1" err rc

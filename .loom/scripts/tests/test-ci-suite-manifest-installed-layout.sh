@@ -26,6 +26,11 @@
 #      check the installed entry points and SKIP the launcher checks, without
 #      touching a consumer's own scripts/ files of those names, while a
 #      missing launcher in the source-tree shape stays fatal.
+#   5. test-champion-epic-escalation-respects-human-hold.sh read its Test 8
+#      maintainer notes beside the prompt. #17871 moved them under docs/ in
+#      the Loom source tree, which does not ship: from an installed copy it
+#      must SKIP the notes checks and still check the installed prompt, while
+#      a missing notes page in the source-tree shape stays fatal.
 #
 # Strategy: copy the shipped scripts tree into a scratch `.loom/scripts/` of
 # a fresh git repo (the installed layout) and run the subjects from there.
@@ -275,6 +280,55 @@ for name in $launchers; do
   contains "$out" "FATAL: $SRC/scripts/$name not readable" "names the missing scripts/$name"
   mv "$SRC/scripts/$name.bak" "$SRC/scripts/$name"
 done
+
+echo "test-champion-epic-escalation-respects-human-hold.sh in the installed layout"
+
+# T14: wired upstream, and since #17871 its Test 8 reads the maintainer notes
+# under docs/ in the Loom source tree. docs/ does not ship, so from an
+# installed copy the notes checks must SKIP and the suite must still run to a
+# zero-failure summary, with the checks on the installed prompt still made.
+CHAMP="$WORK/consumer-champion"
+mkdir -p "$CHAMP/.loom" "$CHAMP/.claude/commands"
+cp -R "$SCRIPTS_SRC" "$CHAMP/.loom/scripts"
+cp -R "$DEFAULTS_SRC/.claude/commands/loom" "$CHAMP/.claude/commands/loom"
+(cd "$CHAMP" && git init -q)
+victim="$CHAMP/.loom/scripts/tests/test-champion-epic-escalation-respects-human-hold.sh"
+NOTES_SKIP="SKIP: the maintainer-notes checks are source-tree-only"
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 0 "$rc" "runs green with the installed prompts and no docs/"
+contains "$out" "$NOTES_SKIP" "prints a SKIP line for the notes checks"
+contains "$(plain "$out")" "PASS: the guard section names the maintainer notes at their repository path" "the check on the installed prompt still runs"
+contains "$out" "All tests passed" "ends with a zero-failure summary"
+lacks "$(plain "$out")" "FAIL:" "reports no failure"
+
+# T15: the skip keys on the layout, not on docs/ or defaults/ being absent. An
+# installing repo's own, unrelated directories of either name change nothing.
+mkdir -p "$CHAMP/docs/design" "$CHAMP/defaults"
+printf '# mine\n' > "$CHAMP/docs/design/mine.md"
+printf '# corner\n' > "$CHAMP/defaults/corners.typ"
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 0 "$rc" "ignores an installing repo's own docs/ and defaults/ directories"
+contains "$out" "$NOTES_SKIP" "still skips beside foreign docs/ and defaults/"
+rm -rf "$CHAMP/docs" "$CHAMP/defaults"
+
+# T16: the other way round. In the source-tree shape (the suite under
+# defaults/scripts/tests/, beside the prompt's own defaults/ source) the notes
+# are required: one absent is a broken checkout and must fail rather than fold
+# into the skip. Restored, the suite checks them and no longer skips.
+SRC2="$WORK/source-champion"
+mkdir -p "$SRC2/defaults/.claude/commands" "$SRC2/docs/design"
+cp -R "$SCRIPTS_SRC" "$SRC2/defaults/scripts"
+cp -R "$DEFAULTS_SRC/.claude/commands/loom" "$SRC2/defaults/.claude/commands/loom"
+suite="$SRC2/defaults/scripts/tests/test-champion-epic-escalation-respects-human-hold.sh"
+rc=0; out="$(bash "$suite" 2>&1)" || rc=$?
+check 1 "$rc" "a missing notes page in the source-tree shape still fails"
+lacks "$out" "SKIP:" "does not skip in the source-tree shape"
+contains "$(plain "$out")" "FAIL: maintainer notes not found at $SRC2/docs/design/champion-epic-guard-invariants.md" "names the missing notes page"
+cp "$(cd "$DEFAULTS_SRC/.." && pwd)/docs/design/champion-epic-guard-invariants.md" "$SRC2/docs/design/"
+rc=0; out="$(bash "$suite" 2>&1)" || rc=$?
+check 0 "$rc" "the source-tree shape passes once the notes page is present"
+lacks "$out" "SKIP:" "still does not skip with the notes page in place"
+contains "$(plain "$out")" "PASS: notes record the human-hold invariant (#7734) with all three labels" "checks the notes page in the source-tree shape"
 
 echo ""
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
