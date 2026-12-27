@@ -9,9 +9,36 @@ examples/
 ├── index.json              # Gallery metadata (used by strata-web)
 ├── README.md               # This file
 ├── *.py                    # Runnable strata_fdtd v0.2 example scripts
-├── *.svg                   # Thumbnail images for gallery cards
+├── *.png                   # Simulation thumbnails for gallery cards (generated)
+├── *.svg                   # Hand-drawn placeholder thumbnails (fallbacks)
 └── template.py             # Runnable starter template for new examples
 ```
+
+## Thumbnails
+
+Each gallery card shows `<id>.png`: a 400 × 300 px frame rendered from a real run of
+that example at its full grid size and duration. The image is a 2-D slice of the
+pressure field in physical coordinates (red = positive, blue = negative), with the
+example title, the simulation time and the step of the frame in the band at the top.
+The `*.svg` files are the original hand-drawn placeholders, kept in the repository as
+fallbacks; `index.json` points every entry at its `.png`.
+
+Regenerate the thumbnails after changing an example script (about 2–3 minutes with the
+native kernels; needs `strata_fdtd` and `matplotlib`):
+
+```bash
+python scripts/generate_example_thumbnails.py                     # every entry
+python scripts/generate_example_thumbnails.py --only acoustic-lens
+python scripts/generate_example_thumbnails.py --output-dir /tmp   # scratch output
+```
+
+The generator takes the example list from `index.json` and runs each script unmodified
+in a scratch directory, capturing the pressure field through a `FDTDSolver.step` hook.
+`THUMBNAIL_SPECS` in the script names the slice plane, the frame time and an optional
+crop for each entry; an entry without a spec gets the most energetic frame of a central
+`xz` slice. It writes `<id>.png` (under 100 KB) and exits non-zero, naming the entry,
+if a script fails, produces a blank image or exceeds the size budget. When adding an
+entry, set its `thumbnail` to `<id>.png` and run the generator.
 
 ## Available Examples
 
