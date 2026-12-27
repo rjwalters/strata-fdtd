@@ -258,14 +258,14 @@ export function Spectrogram({
       .attr("class", "x-axis")
       .call(xAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // X-axis label
     g.append("text")
       .attr("x", width / 2)
       .attr("y", height + 25)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "10px")
       .text("Time (ms)");
 
@@ -273,7 +273,7 @@ export function Spectrogram({
       .attr("class", "y-axis")
       .call(yAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // Y-axis label
     g.append("text")
@@ -281,12 +281,12 @@ export function Spectrogram({
       .attr("x", -height / 2)
       .attr("y", -35)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "10px")
       .text("Frequency (Hz)");
 
     // Style axis lines
-    g.selectAll(".domain, .tick line").style("stroke", "hsl(var(--border))");
+    g.selectAll(".domain, .tick line").style("stroke", "var(--color-border)");
 
     // Add color bar
     const colorBarWidth = 15;
@@ -316,7 +316,7 @@ export function Spectrogram({
       .attr("transform", `translate(${colorBarX + colorBarWidth},0)`)
       .call(colorBarAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))")
+      .style("fill", "var(--color-muted-foreground)")
       .attr("font-size", "9px");
 
     // Draw selection rectangle if selecting

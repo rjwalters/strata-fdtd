@@ -5,12 +5,14 @@ This directory contains example simulation scripts demonstrating various feature
 ## Running Examples
 
 ```bash
-# Run any example directly
+# Run any example directly (basic_pulse.py saves a snapshot every 25 steps)
 python examples/basic_pulse.py
 
-# Or using the CLI tool
-fdtd-compute examples/basic_pulse.py --output results.h5
+# Or using the CLI tool, with a progress bar and snapshots for the viewer
+fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
 ```
+
+To look at a results file, start the web viewer (`pnpm --filter @strata/ui build && pnpm --filter strata-web dev` from the repository root), open http://localhost:5173/viewer and drop the `.h5` file on the upload area. See the [Viewer Guide](../docs/viewer-guide.md).
 
 ## Example Index
 
@@ -113,7 +115,7 @@ print("Upload results.h5 to the Viewer to visualize.")
 ## Output Files
 
 Each example generates:
-- **results_[hash].h5** - HDF5 file with pressure snapshots and probe data
+- **results.h5** - HDF5 file with probe data, plus pressure snapshots when the example saves them (about 76 MB for `basic_pulse.py`)
 - **[example]_analysis.png** - Optional analysis plots (if script creates them)
 
 **Note**: Results files are gitignored (.h5 files are large).

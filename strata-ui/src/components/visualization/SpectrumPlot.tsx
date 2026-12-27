@@ -157,6 +157,17 @@ function toDecibels(value: number, ref: number = 1): number {
   return 20 * Math.log10(Math.max(value / ref, 1e-10));
 }
 
+/** Lower bound of the default frequency axis */
+const DEFAULT_MIN_FREQ = 20;
+
+/**
+ * Upper bound of the default frequency axis: Nyquist. Simulations often run
+ * in the ultrasonic range, so the axis must not stop at the audio band.
+ */
+function defaultMaxFrequency(sampleRate: number): number {
+  return sampleRate / 2;
+}
+
 export function SpectrumPlot({
   data,
   sampleRate,
@@ -452,8 +463,8 @@ export function SpectrumPlot({
     const { frequencies, magnitude } = spectrum;
 
     // Default frequency range (audible or simulation range)
-    const defaultMaxFreq = Math.min(sampleRate / 2, 20000); // Nyquist or 20kHz
-    const defaultMinFreq = 20; // 20 Hz lower bound for audio
+    const defaultMaxFreq = defaultMaxFrequency(sampleRate);
+    const defaultMinFreq = DEFAULT_MIN_FREQ; // 20 Hz lower bound for audio
 
     // Use zoom domain if set
     const [minFreq, maxFreq] = zoomDomain ?? [defaultMinFreq, defaultMaxFreq];
@@ -562,14 +573,14 @@ export function SpectrumPlot({
       .attr("class", "x-axis")
       .call(xAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // X-axis label
     g.append("text")
       .attr("x", width / 2)
       .attr("y", height + 25)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "10px")
       .text("Frequency (Hz)");
 
@@ -577,10 +588,10 @@ export function SpectrumPlot({
       .attr("class", "y-axis")
       .call(yAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // Style axis lines
-    g.selectAll(".domain, .tick line").style("stroke", "hsl(var(--border))");
+    g.selectAll(".domain, .tick line").style("stroke", "var(--color-border)");
 
     // Add grid lines
     g.append("g")
@@ -592,7 +603,7 @@ export function SpectrumPlot({
       .attr("x2", width)
       .attr("y1", (d) => yScale(d))
       .attr("y2", (d) => yScale(d))
-      .attr("stroke", "hsl(var(--border))")
+      .attr("stroke", "var(--color-border)")
       .attr("stroke-opacity", 0.3);
 
     // Determine if downsampling is needed
@@ -639,7 +650,7 @@ export function SpectrumPlot({
     // Draw spectrum line
     g.append("path")
       .attr("fill", "none")
-      .attr("stroke", "hsl(var(--primary))")
+      .attr("stroke", "var(--color-primary)")
       .attr("stroke-width", 1.5)
       .attr("d", line(pathData));
 
@@ -652,14 +663,14 @@ export function SpectrumPlot({
           .attr("x2", x)
           .attr("y1", 0)
           .attr("y2", height)
-          .attr("stroke", "hsl(var(--destructive))")
+          .attr("stroke", "var(--color-destructive)")
           .attr("stroke-width", 1)
           .attr("stroke-dasharray", "4,4");
 
         g.append("text")
           .attr("x", x + 4)
           .attr("y", 12)
-          .attr("fill", "hsl(var(--destructive))")
+          .attr("fill", "var(--color-destructive)")
           .attr("font-size", "10px")
           .text(marker.label);
       }
@@ -676,7 +687,7 @@ export function SpectrumPlot({
             .attr("cx", x)
             .attr("cy", y)
             .attr("r", 4)
-            .attr("fill", "hsl(var(--accent))")
+            .attr("fill", "var(--color-accent)")
             .attr("stroke", "white")
             .attr("stroke-width", 1);
 
@@ -685,7 +696,7 @@ export function SpectrumPlot({
             .attr("x", x)
             .attr("y", y - 16)
             .attr("text-anchor", "middle")
-            .attr("fill", "hsl(var(--accent-foreground))")
+            .attr("fill", "var(--color-accent-foreground)")
             .attr("font-size", "9px")
             .text(`${Math.round(peak.frequency)} Hz`);
 
@@ -695,7 +706,7 @@ export function SpectrumPlot({
               .attr("x", x)
               .attr("y", y - 6)
               .attr("text-anchor", "middle")
-              .attr("fill", "hsl(var(--muted-foreground))")
+              .attr("fill", "var(--color-muted-foreground)")
               .attr("font-size", "8px")
               .text(`Q=${peak.qFactor.toFixed(1)}`);
           }
@@ -712,22 +723,22 @@ export function SpectrumPlot({
     // Tooltip background
     tooltip
       .append("rect")
-      .attr("fill", "hsl(var(--popover))")
-      .attr("stroke", "hsl(var(--border))")
+      .attr("fill", "var(--color-popover)")
+      .attr("stroke", "var(--color-border)")
       .attr("rx", 4)
       .attr("ry", 4);
 
     // Tooltip text
     const tooltipText = tooltip
       .append("text")
-      .attr("fill", "hsl(var(--popover-foreground))")
+      .attr("fill", "var(--color-popover-foreground)")
       .attr("font-size", "11px")
       .attr("font-family", "monospace");
 
     // Vertical line for hover
     const hoverLine = g
       .append("line")
-      .attr("stroke", "hsl(var(--muted-foreground))")
+      .attr("stroke", "var(--color-muted-foreground)")
       .attr("stroke-width", 1)
       .attr("stroke-dasharray", "2,2")
       .style("display", "none");
@@ -784,9 +795,9 @@ export function SpectrumPlot({
       .attr("class", "brush")
       .call(brush)
       .selectAll(".selection")
-      .style("fill", "hsl(var(--primary))")
+      .style("fill", "var(--color-primary)")
       .style("fill-opacity", 0.2)
-      .style("stroke", "hsl(var(--primary))");
+      .style("stroke", "var(--color-primary)");
 
     // Interaction overlay for tooltip
     g.append("rect")
@@ -881,8 +892,8 @@ export function SpectrumPlot({
     const { frequencies, coherence, transferMagnitude } = coherenceResult;
 
     // Default frequency range (audible or simulation range)
-    const defaultMaxFreq = Math.min(sampleRate / 2, 20000);
-    const defaultMinFreq = 20;
+    const defaultMaxFreq = defaultMaxFrequency(sampleRate);
+    const defaultMinFreq = DEFAULT_MIN_FREQ;
     const [minFreq, maxFreq] = zoomDomain ?? [defaultMinFreq, defaultMaxFreq];
 
     // Find indices for frequency range
@@ -937,14 +948,14 @@ export function SpectrumPlot({
       .attr("transform", `translate(0,${height})`)
       .call(xAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // X-axis label
     g.append("text")
       .attr("x", width / 2)
       .attr("y", height + 25)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "10px")
       .text("Frequency (Hz)");
 
@@ -957,7 +968,7 @@ export function SpectrumPlot({
     g.append("g")
       .call(yAxisCoherence)
       .selectAll("text")
-      .style("fill", "hsl(var(--primary))");
+      .style("fill", "var(--color-primary)");
 
     // Right Y-axis (Transfer function)
     const yAxisTransfer = d3
@@ -969,10 +980,10 @@ export function SpectrumPlot({
       .attr("transform", `translate(${width},0)`)
       .call(yAxisTransfer)
       .selectAll("text")
-      .style("fill", "hsl(var(--accent-foreground))");
+      .style("fill", "var(--color-accent-foreground)");
 
     // Style axis lines
-    g.selectAll(".domain, .tick line").style("stroke", "hsl(var(--border))");
+    g.selectAll(".domain, .tick line").style("stroke", "var(--color-border)");
 
     // Add grid lines (based on coherence scale)
     g.append("g")
@@ -984,7 +995,7 @@ export function SpectrumPlot({
       .attr("x2", width)
       .attr("y1", (d) => yScaleCoherence(d))
       .attr("y2", (d) => yScaleCoherence(d))
-      .attr("stroke", "hsl(var(--border))")
+      .attr("stroke", "var(--color-border)")
       .attr("stroke-opacity", 0.3);
 
     // Build coherence path data
@@ -1012,7 +1023,7 @@ export function SpectrumPlot({
     // Draw transfer function line (secondary, behind coherence)
     g.append("path")
       .attr("fill", "none")
-      .attr("stroke", "hsl(var(--accent))")
+      .attr("stroke", "var(--color-accent)")
       .attr("stroke-width", 1)
       .attr("stroke-opacity", 0.6)
       .attr("d", line(transferPathData));
@@ -1020,7 +1031,7 @@ export function SpectrumPlot({
     // Draw coherence line (primary)
     g.append("path")
       .attr("fill", "none")
-      .attr("stroke", "hsl(var(--primary))")
+      .attr("stroke", "var(--color-primary)")
       .attr("stroke-width", 2)
       .attr("d", line(coherencePathData));
 
@@ -1030,7 +1041,7 @@ export function SpectrumPlot({
       .attr("x2", width)
       .attr("y1", yScaleCoherence(0.5))
       .attr("y2", yScaleCoherence(0.5))
-      .attr("stroke", "hsl(var(--warning, var(--destructive)))")
+      .attr("stroke", "var(--color-warning, var(--color-destructive))")
       .attr("stroke-width", 1)
       .attr("stroke-dasharray", "4,4")
       .attr("stroke-opacity", 0.5);
@@ -1043,20 +1054,20 @@ export function SpectrumPlot({
 
     tooltip
       .append("rect")
-      .attr("fill", "hsl(var(--popover))")
-      .attr("stroke", "hsl(var(--border))")
+      .attr("fill", "var(--color-popover)")
+      .attr("stroke", "var(--color-border)")
       .attr("rx", 4)
       .attr("ry", 4);
 
     const tooltipText = tooltip
       .append("text")
-      .attr("fill", "hsl(var(--popover-foreground))")
+      .attr("fill", "var(--color-popover-foreground)")
       .attr("font-size", "11px")
       .attr("font-family", "monospace");
 
     const hoverLine = g
       .append("line")
-      .attr("stroke", "hsl(var(--muted-foreground))")
+      .attr("stroke", "var(--color-muted-foreground)")
       .attr("stroke-width", 1)
       .attr("stroke-dasharray", "2,2")
       .style("display", "none");
@@ -1104,9 +1115,9 @@ export function SpectrumPlot({
       .attr("class", "brush")
       .call(brush)
       .selectAll(".selection")
-      .style("fill", "hsl(var(--primary))")
+      .style("fill", "var(--color-primary)")
       .style("fill-opacity", 0.2)
-      .style("stroke", "hsl(var(--primary))");
+      .style("stroke", "var(--color-primary)");
 
     // Interaction overlay
     g.append("rect")
@@ -1181,14 +1192,14 @@ export function SpectrumPlot({
       .attr("x2", 20)
       .attr("y1", 0)
       .attr("y2", 0)
-      .attr("stroke", "hsl(var(--primary))")
+      .attr("stroke", "var(--color-primary)")
       .attr("stroke-width", 2);
 
     legend
       .append("text")
       .attr("x", 25)
       .attr("y", 4)
-      .attr("fill", "hsl(var(--foreground))")
+      .attr("fill", "var(--color-foreground)")
       .attr("font-size", "10px")
       .text("Coherence");
 
@@ -1198,7 +1209,7 @@ export function SpectrumPlot({
       .attr("x2", 20)
       .attr("y1", 15)
       .attr("y2", 15)
-      .attr("stroke", "hsl(var(--accent))")
+      .attr("stroke", "var(--color-accent)")
       .attr("stroke-width", 1)
       .attr("stroke-opacity", 0.6);
 
@@ -1206,7 +1217,7 @@ export function SpectrumPlot({
       .append("text")
       .attr("x", 25)
       .attr("y", 19)
-      .attr("fill", "hsl(var(--foreground))")
+      .attr("fill", "var(--color-foreground)")
       .attr("font-size", "10px")
       .text("Transfer Fn");
   }, [dimensions, coherenceResult, sampleRate, zoomDomain, analysisMode]);
@@ -1228,8 +1239,8 @@ export function SpectrumPlot({
     const { frequencies, phase, groupDelay } = phaseData;
 
     // Default frequency range
-    const defaultMaxFreq = Math.min(sampleRate / 2, 20000);
-    const defaultMinFreq = 20;
+    const defaultMaxFreq = defaultMaxFrequency(sampleRate);
+    const defaultMinFreq = DEFAULT_MIN_FREQ;
     const [minFreq, maxFreq] = zoomDomain ?? [defaultMinFreq, defaultMaxFreq];
 
     // Find indices for frequency range
@@ -1309,18 +1320,18 @@ export function SpectrumPlot({
       .attr("class", "x-axis")
       .call(xAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))")
+      .style("fill", "var(--color-muted-foreground)")
       .style("font-size", "9px");
 
     g.append("g")
       .attr("class", "y-axis")
       .call(yAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))")
+      .style("fill", "var(--color-muted-foreground)")
       .style("font-size", "9px");
 
     // Style axis lines
-    g.selectAll(".domain, .tick line").style("stroke", "hsl(var(--border))");
+    g.selectAll(".domain, .tick line").style("stroke", "var(--color-border)");
 
     // Add grid lines
     g.append("g")
@@ -1332,7 +1343,7 @@ export function SpectrumPlot({
       .attr("x2", width)
       .attr("y1", (d) => yScale(d))
       .attr("y2", (d) => yScale(d))
-      .attr("stroke", "hsl(var(--border))")
+      .attr("stroke", "var(--color-border)")
       .attr("stroke-opacity", 0.3);
 
     // Y-axis label
@@ -1341,7 +1352,7 @@ export function SpectrumPlot({
       .attr("x", -height / 2)
       .attr("y", -38)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "9px")
       .text(yLabel);
 
@@ -1361,7 +1372,7 @@ export function SpectrumPlot({
     // Draw phase/group delay line
     g.append("path")
       .attr("fill", "none")
-      .attr("stroke", phaseViewMode === "phase" ? "hsl(var(--accent))" : "hsl(var(--chart-2))")
+      .attr("stroke", phaseViewMode === "phase" ? "var(--color-accent)" : "var(--color-chart-2)")
       .attr("stroke-width", 1.5)
       .attr("d", line(pathData));
 
@@ -1372,7 +1383,7 @@ export function SpectrumPlot({
         .attr("x2", width)
         .attr("y1", yScale(0))
         .attr("y2", yScale(0))
-        .attr("stroke", "hsl(var(--muted-foreground))")
+        .attr("stroke", "var(--color-muted-foreground)")
         .attr("stroke-width", 1)
         .attr("stroke-dasharray", "4,4")
         .attr("stroke-opacity", 0.5);

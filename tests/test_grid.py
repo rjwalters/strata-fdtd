@@ -28,6 +28,7 @@ class TestUniformGrid:
         assert grid.min_spacing == 1e-3
         assert grid.max_spacing == 1e-3
         assert grid.is_uniform is True
+        assert grid.num_cells == 1_000_000
 
     def test_spacing_arrays(self):
         """Test that spacing arrays are uniform."""
@@ -74,6 +75,7 @@ class TestNonuniformGrid:
 
         assert grid.shape == (50, 50, 100)
         assert grid.is_uniform is False
+        assert grid.num_cells == 250_000
 
     def test_min_spacing(self):
         """Test minimum spacing detection."""

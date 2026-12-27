@@ -367,16 +367,16 @@ export function TimeSeriesPlot({
       .attr("class", "x-axis")
       .call(xAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     g.append("g")
       .attr("class", "y-axis")
       .call(yAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // Style axis lines
-    g.selectAll(".domain, .tick line").style("stroke", "hsl(var(--border))");
+    g.selectAll(".domain, .tick line").style("stroke", "var(--color-border)");
 
     // Add grid lines
     g.append("g")
@@ -388,7 +388,7 @@ export function TimeSeriesPlot({
       .attr("x2", width)
       .attr("y1", (d) => yScale(d))
       .attr("y2", (d) => yScale(d))
-      .attr("stroke", "hsl(var(--border))")
+      .attr("stroke", "var(--color-border)")
       .attr("stroke-opacity", 0.3);
 
     // Downsample data for the current view
@@ -612,22 +612,22 @@ export function TimeSeriesPlot({
     // Tooltip background
     tooltip
       .append("rect")
-      .attr("fill", "hsl(var(--popover))")
-      .attr("stroke", "hsl(var(--border))")
+      .attr("fill", "var(--color-popover)")
+      .attr("stroke", "var(--color-border)")
       .attr("rx", 4)
       .attr("ry", 4);
 
     // Tooltip text
     const tooltipText = tooltip
       .append("text")
-      .attr("fill", "hsl(var(--popover-foreground))")
+      .attr("fill", "var(--color-popover-foreground)")
       .attr("font-size", "11px")
       .attr("font-family", "monospace");
 
     // Vertical line for hover
     const hoverLine = g
       .append("line")
-      .attr("stroke", "hsl(var(--muted-foreground))")
+      .attr("stroke", "var(--color-muted-foreground)")
       .attr("stroke-width", 1)
       .attr("stroke-dasharray", "2,2")
       .style("display", "none");
@@ -686,9 +686,9 @@ export function TimeSeriesPlot({
       .attr("class", "brush")
       .call(brush)
       .selectAll(".selection")
-      .style("fill", "hsl(var(--primary))")
+      .style("fill", "var(--color-primary)")
       .style("fill-opacity", 0.2)
-      .style("stroke", "hsl(var(--primary))");
+      .style("stroke", "var(--color-primary)");
 
     // Interaction overlay for tooltip and click
     g.append("rect")

@@ -125,6 +125,22 @@ def get_native_info() -> dict:
     }
 
 
+def set_native_num_threads(n: int) -> bool:
+    """Set the OpenMP thread count used by the native kernels.
+
+    Args:
+        n: Number of threads for subsequent native kernel calls
+
+    Returns:
+        True if the thread count was applied, False if native kernels with
+        OpenMP are not available
+    """
+    if not _HAS_NATIVE or not _NATIVE_HAS_OPENMP or _kernels is None:
+        return False
+    _kernels.set_num_threads(int(n))
+    return True
+
+
 # =============================================================================
 # GPU Backend Support (MPS via PyTorch)
 # =============================================================================

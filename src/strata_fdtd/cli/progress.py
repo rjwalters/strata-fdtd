@@ -23,6 +23,8 @@ from rich.progress import (
 )
 from rich.table import Table
 
+from strata_fdtd.core.solver import get_native_info
+
 if TYPE_CHECKING:
     from strata_fdtd.core.solver import FDTDSolver
 
@@ -218,8 +220,9 @@ def print_simulation_info(console: Console, solver: "FDTDSolver", output_path, n
 
     # Backend info
     backend = "native" if solver.using_native else "python"
-    if hasattr(solver, "num_threads"):
-        backend_str = f"{backend} ({solver.num_threads} threads)"
+    native_info = get_native_info()
+    if backend == "native" and native_info["num_threads"] > 1:
+        backend_str = f"{backend} ({native_info['num_threads']} threads)"
     else:
         backend_str = backend
     table.add_row("Backend", backend_str)
