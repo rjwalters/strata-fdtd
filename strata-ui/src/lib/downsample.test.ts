@@ -240,15 +240,17 @@ describe("Downsampling algorithms", () => {
       const result = logBinDownsample(largeFreqs, largeMag, 1000, 20, 20000);
       const duration = performance.now() - start;
 
+      const CI_SLOWDOWN = process.env.CI ? 5 : 1;
       expect(result.frequencies.length).toBe(1000);
-      // Should complete in under 100ms for 100k bins
-      expect(duration).toBeLessThan(100);
+      // Should complete in under 100ms locally (500ms on shared 2-vCPU CI runners)
+      expect(duration).toBeLessThan(100 * CI_SLOWDOWN);
     });
   });
 });
 
 describe("Performance benchmarks", () => {
   const sampleRate = 44100;
+  const CI_SLOWDOWN = process.env.CI ? 5 : 1;
 
   it("benchmark: 10k samples with LTTB", () => {
     const data = new Float32Array(10000);
@@ -264,7 +266,7 @@ describe("Performance benchmarks", () => {
     const avgTime = (performance.now() - start) / iterations;
 
     console.log(`LTTB 10k->500: ${avgTime.toFixed(3)}ms avg`);
-    expect(avgTime).toBeLessThan(5);
+    expect(avgTime).toBeLessThan(5 * CI_SLOWDOWN);
   });
 
   it("benchmark: 100k samples with LTTB", () => {
@@ -281,7 +283,7 @@ describe("Performance benchmarks", () => {
     const avgTime = (performance.now() - start) / iterations;
 
     console.log(`LTTB 100k->1000: ${avgTime.toFixed(3)}ms avg`);
-    expect(avgTime).toBeLessThan(20);
+    expect(avgTime).toBeLessThan(20 * CI_SLOWDOWN);
   });
 
   it("benchmark: 1M samples with LTTB", () => {
@@ -298,7 +300,7 @@ describe("Performance benchmarks", () => {
     const avgTime = (performance.now() - start) / iterations;
 
     console.log(`LTTB 1M->2000: ${avgTime.toFixed(3)}ms avg`);
-    expect(avgTime).toBeLessThan(100);
+    expect(avgTime).toBeLessThan(100 * CI_SLOWDOWN);
   });
 
   it("benchmark: 100k samples with minMax", () => {
@@ -315,6 +317,6 @@ describe("Performance benchmarks", () => {
     const avgTime = (performance.now() - start) / iterations;
 
     console.log(`MinMax 100k->500: ${avgTime.toFixed(3)}ms avg`);
-    expect(avgTime).toBeLessThan(10);
+    expect(avgTime).toBeLessThan(10 * CI_SLOWDOWN);
   });
 });

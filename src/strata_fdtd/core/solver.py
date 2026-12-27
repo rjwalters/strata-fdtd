@@ -3097,7 +3097,7 @@ class FDTDSolver:
         for mat_id, material in self._materials.items():
             self._ade_fields[mat_id] = {}
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 # Get mask for cells with this material
                 mask = self._material_id == mat_id
                 n_cells = np.sum(mask)
@@ -3166,7 +3166,7 @@ class FDTDSolver:
         lorentz_poles_list = []
 
         for mat_id, material in self._materials.items():
-            for pole in material.poles:
+            for pole in material.fdtd_poles:
                 if pole.is_debye:
                     debye_pole = _kernels.ADEDebyePole()
                     debye_pole.material_id = mat_id

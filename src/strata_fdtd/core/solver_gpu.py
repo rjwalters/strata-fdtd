@@ -299,6 +299,26 @@ class GPUGaussianPulse:
         return self.amplitude * envelope * carrier
 
 
+def _velocity_divergence(vx, vy, vz, dx):
+    """Cell divergence on the last three axes, with rigid exterior faces."""
+    div = vx.clone()
+    div[..., 1:, :, :] -= vx[..., :-1, :, :]
+    div[..., :, 0, :] += vy[..., :, 0, :]
+    div[..., :, 1:, :] += vy[..., :, 1:, :] - vy[..., :, :-1, :]
+    div[..., :, :, 0] += vz[..., :, :, 0]
+    div[..., :, :, 1:] += vz[..., :, :, 1:] - vz[..., :, :, :-1]
+    return div / dx
+
+
+def _correct_velocity(velocities, field, mask, coefficient):
+    """Apply dt/(rho*dx) once per face shared by two cells of this material."""
+    for axis, velocity in zip((-3, -2, -1), velocities, strict=True):
+        n = field.size(axis) - 1
+        inside = mask.narrow(axis, 0, n) & mask.narrow(axis, 1, n)
+        difference = field.narrow(axis, 1, n) - field.narrow(axis, 0, n)
+        velocity.narrow(axis, 0, n).sub_(coefficient * difference * inside)
+
+
 class GPUFDTDSolver:
     """GPU-accelerated FDTD solver for single-band simulation.
 
@@ -795,7 +815,7 @@ class GPUFDTDSolver:
         if self.has_materials:
             total_ade_fields = 0
             for mat in self._materials.values():
-                for pole in mat.poles:
+                for pole in mat.fdtd_poles:
                     if pole.is_debye:
                         total_ade_fields += 1  # J only
                     elif pole.is_lorentz:
@@ -828,7 +848,7 @@ class GPUFDTDSolver:
         for material_id, material in self._materials.items():
             self._ade_fields[material_id] = {}
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 # Debye poles need one auxiliary field J
                 if pole.is_debye:
                     J = _torch.zeros(
@@ -863,7 +883,7 @@ class GPUFDTDSolver:
             # Get mask for this material
             mask = self._material_id == material_id
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "density":
                     continue
 
@@ -874,7 +894,7 @@ class GPUFDTDSolver:
                     # Density poles are driven by pressure (not divergence)
                     # This matches CPU implementation (fdtd.py:2330)
                     alpha, beta = pole.fdtd_coefficients(self.dt)
-                    J[mask] = alpha * J[mask] + beta * self._p[mask]
+                    J.copy_((alpha * J + beta * self._p) * mask)
 
                 elif pole.is_lorentz:
                     # Get auxiliary fields
@@ -886,40 +906,28 @@ class GPUFDTDSolver:
                     a, b, d = pole.fdtd_coefficients(self.dt)
 
                     # Store current J as J_prev for next iteration
-                    J_new = a * J[mask] + b * J_prev[mask] + d * self._p[mask]
-                    J_prev[mask] = J[mask]
-                    J[mask] = J_new
+                    J_new = a * J + b * J_prev + d * self._p
+                    J_prev.copy_(J)
+                    J.copy_(J_new * mask)
 
     def _update_ade_modulus_poles(self) -> None:
         """Update auxiliary fields for modulus dispersion poles."""
         if not self.has_materials:
             return
 
+        div_v_full = _velocity_divergence(self._vx, self._vy, self._vz, self.resolution)
         for material_id, material in self._materials.items():
-            # Get mask for this material
             mask = self._material_id == material_id
-
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "modulus":
                     continue
-
-                # Compute velocity divergence (needed for both Debye and Lorentz)
-                inv_dx = 1.0 / self.resolution
-                div_v_full = _torch.zeros_like(self._p)
-                div_v_full[0, :, :] = self._vx[0, :, :] * inv_dx
-                div_v_full[1:, :, :] = (self._vx[1:, :, :] - self._vx[:-1, :, :]) * inv_dx
-                div_v_full[:, 0, :] += self._vy[:, 0, :] * inv_dx
-                div_v_full[:, 1:, :] += (self._vy[:, 1:, :] - self._vy[:, :-1, :]) * inv_dx
-                div_v_full[:, :, 0] += self._vz[:, :, 0] * inv_dx
-                div_v_full[:, :, 1:] += (self._vz[:, :, 1:] - self._vz[:, :, :-1]) * inv_dx
-
                 if pole.is_debye:
                     # Get auxiliary field
                     J = self._ade_fields[material_id][pole_idx]["J"]
 
                     # Debye update
                     alpha, beta = pole.fdtd_coefficients(self.dt)
-                    J[mask] = alpha * J[mask] + beta * div_v_full[mask]
+                    J.copy_((alpha * J + beta * div_v_full) * mask)
 
                 elif pole.is_lorentz:
                     # Get auxiliary fields
@@ -931,9 +939,9 @@ class GPUFDTDSolver:
                     a, b, d = pole.fdtd_coefficients(self.dt)
 
                     # Store current J as J_prev for next iteration
-                    J_new = a * J[mask] + b * J_prev[mask] + d * div_v_full[mask]
-                    J_prev[mask] = J[mask]
-                    J[mask] = J_new
+                    J_new = a * J + b * J_prev + d * div_v_full
+                    J_prev.copy_(J)
+                    J.copy_(J_new * mask)
 
     def _apply_ade_velocity_correction(self) -> None:
         """Apply ADE corrections to velocity from density poles."""
@@ -943,25 +951,16 @@ class GPUFDTDSolver:
         for material_id, material in self._materials.items():
             rho_inf = material.rho_inf
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "density":
                     continue
 
                 J = self._ade_fields[material_id][pole_idx]["J"]
 
-                # Velocity correction: v += -(dt/rho_inf) * grad(J)
-                # Same formula for both Debye and Lorentz poles
-                # vx component
-                grad_J_x = J[1:, :, :] - J[:-1, :, :]
-                self._vx[:-1, :, :] -= (self.dt / rho_inf) * grad_J_x
-
-                # vy component
-                grad_J_y = J[:, 1:, :] - J[:, :-1, :]
-                self._vy[:, :-1, :] -= (self.dt / rho_inf) * grad_J_y
-
-                # vz component
-                grad_J_z = J[:, :, 1:] - J[:, :, :-1]
-                self._vz[:, :, :-1] -= (self.dt / rho_inf) * grad_J_z
+                _correct_velocity(
+                    (self._vx, self._vy, self._vz), J, self._material_id == material_id,
+                    self.dt / (rho_inf * self.resolution),
+                )
 
     def _apply_ade_pressure_correction(self) -> None:
         """Apply ADE corrections to pressure from modulus poles."""
@@ -972,15 +971,13 @@ class GPUFDTDSolver:
             K_inf = material.K_inf
             mask = self._material_id == material_id
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 if pole.target != "modulus":
                     continue
 
                 J = self._ade_fields[material_id][pole_idx]["J"]
 
-                # Pressure correction: p += -K_inf * J
-                # Same formula for both Debye and Lorentz poles
-                self._p[mask] -= K_inf * J[mask]
+                self._p.sub_((K_inf * self.dt) * J * mask)
 
 
 class BatchedGPUFDTDSolver:
@@ -1293,12 +1290,15 @@ class BatchedGPUFDTDSolver:
             self._update_ade_modulus_poles()
 
         # Pressure update: p += coeff_p * div(v) - ALL BANDS AT ONCE
+        self._p[:, 0, :, :] += self._coeff_p * self._vx[:, 0, :, :]
         self._p[:, 1:, :, :] += self._coeff_p * (
             self._vx[:, 1:, :, :] - self._vx[:, :-1, :, :]
         )
+        self._p[:, :, 0, :] += self._coeff_p * self._vy[:, :, 0, :]
         self._p[:, :, 1:, :] += self._coeff_p * (
             self._vy[:, :, 1:, :] - self._vy[:, :, :-1, :]
         )
+        self._p[:, :, :, 0] += self._coeff_p * self._vz[:, :, :, 0]
         self._p[:, :, :, 1:] += self._coeff_p * (
             self._vz[:, :, :, 1:] - self._vz[:, :, :, :-1]
         )
@@ -1417,7 +1417,7 @@ class BatchedGPUFDTDSolver:
             # Each pole adds one auxiliary field (two for Lorentz)
             n_ade_fields = 0
             for material in self._materials.values():
-                for pole in material.poles:
+                for pole in material.fdtd_poles:
                     n_ade_fields += 2 if pole.is_lorentz else 1
 
             # ADE fields are batched: n_bands × nx × ny × nz per field
@@ -1494,7 +1494,7 @@ class BatchedGPUFDTDSolver:
         for mat_id, material in self._materials.items():
             self._ade_fields[mat_id] = {}
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 # Compute FDTD coefficients for this pole
                 coeffs = pole.fdtd_coefficients(self.dt)
 
@@ -1557,7 +1557,7 @@ class BatchedGPUFDTDSolver:
 
                     # Update J at material cells
                     J_new = alpha * J + beta * self._p
-                    J[mask_batched] = J_new[mask_batched]
+                    J.copy_(J_new * mask_batched)
 
                 else:  # lorentz
                     # Lorentz update: J^{n+1} = a*J^n + b*J^{n-1} + d*p^n
@@ -1567,8 +1567,8 @@ class BatchedGPUFDTDSolver:
                     mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     J_new = a * J + b * J_prev + d * self._p
-                    J_prev[mask_batched] = J[mask_batched]
-                    J[mask_batched] = J_new[mask_batched]
+                    J_prev.copy_(J)
+                    J.copy_(J_new * mask_batched)
 
     def _apply_ade_velocity_correction(self) -> None:
         """Apply ADE corrections to velocity fields from density poles.
@@ -1588,39 +1588,9 @@ class BatchedGPUFDTDSolver:
 
                 J = pole_data["J"]  # (n_bands, nx, ny, nz)
 
-                # Compute gradient components with central differences
-                # Note: batch dimension is first, so grad operates on spatial dims
-
-                # vx correction: -dt/(rho_inf*dx) * dJ/dx
-                # vx lives at face (i+1/2), use central diff
-                coeff = -self.dt / (material.rho_inf * self.resolution)
-
-                # dJ/dx at face i+1/2: (J[i+1] - J[i]) / dx
-                # vx shape: (n_bands, nx, ny, nz)
-                grad_J_x = (J[:, 1:, :, :] - J[:, :-1, :, :]) / self.resolution
-                mask_vx = mask[:-1, :, :]  # Shape: (nx-1, ny, nz)
-                mask_vx_batched = mask_vx.unsqueeze(0).expand_as(grad_J_x)
-
-                self._vx[:, :-1, :, :][mask_vx_batched] += (
-                    coeff * grad_J_x[mask_vx_batched]
-                )
-
-                # vy correction
-                grad_J_y = (J[:, :, 1:, :] - J[:, :, :-1, :]) / self.resolution
-                mask_vy = mask[:, :-1, :]
-                mask_vy_batched = mask_vy.unsqueeze(0).expand_as(grad_J_y)
-
-                self._vy[:, :, :-1, :][mask_vy_batched] += (
-                    coeff * grad_J_y[mask_vy_batched]
-                )
-
-                # vz correction
-                grad_J_z = (J[:, :, :, 1:] - J[:, :, :, :-1]) / self.resolution
-                mask_vz = mask[:, :, :-1]
-                mask_vz_batched = mask_vz.unsqueeze(0).expand_as(grad_J_z)
-
-                self._vz[:, :, :, :-1][mask_vz_batched] += (
-                    coeff * grad_J_z[mask_vz_batched]
+                _correct_velocity(
+                    (self._vx, self._vy, self._vz), J, mask,
+                    self.dt / (material.rho_inf * self.resolution),
                 )
 
     def _update_ade_modulus_poles(self) -> None:
@@ -1629,16 +1599,7 @@ class BatchedGPUFDTDSolver:
         Called before pressure update. Updates modulus poles based on
         the velocity divergence.
         """
-        # Compute divergence for all bands: (n_bands, nx, ny, nz)
-        div = _torch.zeros_like(self._p)
-
-        # div_x = (vx[i] - vx[i-1]) / dx
-        div[:, 1:, :, :] += (self._vx[:, 1:, :, :] - self._vx[:, :-1, :, :]) / self.resolution
-        # div_y = (vy[j] - vy[j-1]) / dy
-        div[:, :, 1:, :] += (self._vy[:, :, 1:, :] - self._vy[:, :, :-1, :]) / self.resolution
-        # div_z = (vz[k] - vz[k-1]) / dz
-        div[:, :, :, 1:] += (self._vz[:, :, :, 1:] - self._vz[:, :, :, :-1]) / self.resolution
-
+        div = _velocity_divergence(self._vx, self._vy, self._vz, self.resolution)
         material_id_tensor = _torch.from_numpy(self._material_id).to(self._device)
 
         for mat_id, poles_data in self._ade_fields.items():
@@ -1657,7 +1618,7 @@ class BatchedGPUFDTDSolver:
                     mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     J_new = alpha * J + beta * div
-                    J[mask_batched] = J_new[mask_batched]
+                    J.copy_(J_new * mask_batched)
 
                 else:  # lorentz
                     # Lorentz update: J^{n+1} = a*J^n + b*J^{n-1} + d*div(v)^n
@@ -1667,8 +1628,8 @@ class BatchedGPUFDTDSolver:
                     mask_batched = mask.unsqueeze(0).expand_as(J)
 
                     J_new = a * J + b * J_prev + d * div
-                    J_prev[mask_batched] = J[mask_batched]
-                    J[mask_batched] = J_new[mask_batched]
+                    J_prev.copy_(J)
+                    J.copy_(J_new * mask_batched)
 
     def _apply_ade_pressure_correction(self) -> None:
         """Apply ADE corrections to pressure field from modulus poles.
@@ -1693,7 +1654,7 @@ class BatchedGPUFDTDSolver:
                 coeff = -material.K_inf * self.dt
 
                 # Apply to pressure at material cells
-                self._p[mask_batched] += coeff * J[mask_batched]
+                self._p.add_(coeff * J * mask_batched)
 
     def combine_bands(
         self,

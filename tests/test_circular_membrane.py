@@ -20,7 +20,6 @@ from strata_fdtd import (
 )
 from strata_fdtd.core.grid import NonuniformGrid, UniformGrid
 
-
 # =============================================================================
 # Test Fixtures
 # =============================================================================

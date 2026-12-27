@@ -9,13 +9,13 @@ Tests verify:
 - Weight caching behavior
 """
 
+import warnings
+
 import numpy as np
 import pytest
-import warnings
 
 from strata_fdtd import FDTDSolver, GaussianPulse, MembraneSource
 from strata_fdtd.core.grid import UniformGrid
-
 
 # =============================================================================
 # Test Fixtures
