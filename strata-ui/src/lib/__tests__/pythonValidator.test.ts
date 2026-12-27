@@ -127,6 +127,31 @@ solver.add_source(GaussianPulse(position=(0.01, 0.01, 0.01), frequency=-500))
     expect(messages).toContain("Source frequency must be positive.");
   });
 
+  describe("grid shape checks", () => {
+    const errorsFor = async (line: string) =>
+      (await validatePythonScript(`from strata_fdtd import UniformGrid\nn = 10\n${line}\n`))
+        .filter((e) => e.severity === "error");
+
+    it.each([
+      "a = np.zeros(shape=(3, 4))",
+      "grid = UniformGrid(shape=(2*n, n, n), resolution=1e-3)",
+      "grid = UniformGrid(shape=(int(0.1/1e-3), 100, 100), resolution=1e-3)",
+      "grid = UniformGrid(shape=(1_000, 100, 100,), resolution=1e-3)",
+    ])("accepts %s", async (line) => {
+      expect(await errorsFor(line)).toEqual([]);
+    });
+
+    it.each([
+      "grid = UniformGrid(shape=(10, 10), resolution=1e-3)",
+      "grid = UniformGrid(resolution=1e-3, shape=(10, 0, 10))",
+      "grid = UniformGrid(shape=(10, 10.5, 10), resolution=1e-3)",
+    ])("rejects %s", async (line) => {
+      const errors = await errorsFor(line);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].line).toBe(3);
+    });
+  });
+
   describe("bundled strata-web/public/examples/*.py validation and parsing", () => {
     const exampleFiles = fs
       .readdirSync(EXAMPLES_DIR)
@@ -147,6 +172,9 @@ solver.add_source(GaussianPulse(position=(0.01, 0.01, 0.01), frequency=-500))
       ]);
     });
 
+    // These compute some positions, so the preview says what it cannot show.
+    const computesPositions = ["interference.py", "phased-array.py"];
+
     for (const filename of exampleFiles) {
       it(`validates and parses ${filename} without any errors or warnings`, async () => {
         const fullPath = path.join(EXAMPLES_DIR, filename);
@@ -156,7 +184,12 @@ solver.add_source(GaussianPulse(position=(0.01, 0.01, 0.01), frequency=-500))
         expect(validationErrors).toEqual([]);
 
         const ast = parseScript(content);
-        expect(ast.errors).toEqual([]);
+        if (computesPositions.includes(filename)) {
+          expect(ast.errors).not.toEqual([]);
+          expect(ast.errors.filter((e) => !e.includes("is not shown"))).toEqual([]);
+        } else {
+          expect(ast.errors).toEqual([]);
+        }
         expect(ast.hasValidGrid).toBe(true);
         expect(ast.grid).not.toBeNull();
       });

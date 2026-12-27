@@ -29,7 +29,6 @@ grid = UniformGrid(
 
 # Water propagation medium (c = 1500 m/s, rho = 1000 kg/m^3)
 solver = FDTDSolver(grid=grid, c=1500.0, rho=1000.0)
-solver.add_boundary(PML(depth=12))
 
 # Define PZT-5 piezoelectric ceramic disc (10 mm diameter, 2 mm thick)
 pzt_disc = Cylinder(
@@ -44,6 +43,9 @@ pzt5_material = SimpleMaterial(
 )
 pzt_id = solver.register_material(pzt5_material)
 solver.set_material_region(pzt_disc.voxelize(grid), pzt_id)
+
+# Sound is faster in the ceramic, so it shortens the timestep. Add boundaries after it.
+solver.add_boundary(PML(depth=12))
 
 # Narrowband 300 kHz ultrasonic tone-burst waveform on the front face of the disc
 frequency = 300e3  # 300 kHz

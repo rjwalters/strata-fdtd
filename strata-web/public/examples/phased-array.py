@@ -5,8 +5,8 @@ Phased Array Beam Steering
 This example demonstrates electronic ultrasound beam steering in strata_fdtd v0.2:
 - 16-element linear transducer array in water
 - Per-element electronic time delays using DelayedWaveform
-- CircularMembraneSource aperture elements steered to +20 degrees
-- Angular fan of far-field probes measuring main-lobe steering
+- CircularMembraneSource aperture elements focused at 4.5 cm, +20 degrees
+- Angular fan of probes at the focal distance measuring the beam direction
 """
 
 import numpy as np
@@ -39,10 +39,14 @@ wavelength = c_water / frequency
 steering_angle_deg = 20.0
 steering_angle = np.deg2rad(steering_angle_deg)
 
-# Compute positive electronic time delays for +20 deg beam steering in the x-z plane
+# The probes sit inside the 40 mm array's near field (up to about 80 mm), so steering
+# alone gives no single beam there. Focus on the target: the nearest element fires last.
+focal_distance = 0.045
 element_offsets = (np.arange(n_elements) - (n_elements - 1) / 2.0) * element_pitch
-raw_delays = element_offsets * np.sin(steering_angle) / c_water
-delays = raw_delays - np.min(raw_delays)
+target_x = focal_distance * np.sin(steering_angle)
+target_z = focal_distance * np.cos(steering_angle)
+path_lengths = np.hypot(target_x - element_offsets, target_z)
+delays = (path_lengths.max() - path_lengths) / c_water
 
 base_waveform = GaussianPulse(
     position=(0, 0, 0),
@@ -72,7 +76,6 @@ for n in range(n_elements):
     )
 
 # Angular probe arc at 4.5 cm range (-30 deg to +30 deg)
-focal_distance = 0.045
 angles_deg = [-30, -20, -10, 0, 10, 20, 30]
 for deg in angles_deg:
     rad = np.deg2rad(deg)

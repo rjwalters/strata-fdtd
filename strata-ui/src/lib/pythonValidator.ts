@@ -8,6 +8,7 @@
 /// <reference path="./skulpt.d.ts" />
 
 // Import Skulpt from npm package (not CDN)
+import { evalNumber, extractCalls, keywordArg, splitArgs } from './scriptParser'
 import Sk from 'skulpt'
 
 type SkulptInstance = typeof Sk
@@ -354,40 +355,29 @@ function checkStrataAPI(script: string): ValidationError[] {
     }
   }
 
-  // Check for invalid grid shape (must be 3 positive integers or identifiers)
-  const shapeRegex = /\bshape\s*=\s*\(([^)]*)\)/gi
-  let shapeMatch: RegExpExecArray | null
-  while ((shapeMatch = shapeRegex.exec(code)) !== null) {
-    const rawParts = shapeMatch[1].split(',').map(v => v.trim())
-    // Allow trailing comma in 3-tuple: (100, 100, 100,)
-    const shapeValues =
-      rawParts.length > 1 && rawParts[rawParts.length - 1] === ''
-        ? rawParts.slice(0, -1)
-        : rawParts
-
-    if (shapeValues.length !== 3 || shapeValues.some(v => v === '')) {
-      warnings.push({
-        line: lineAtOffset(script, shapeMatch.index),
-        column: 1,
-        message: 'Grid shape must have exactly 3 dimensions (x, y, z).',
-        severity: 'error',
-      })
-    } else {
-      for (const val of shapeValues) {
-        // Allow variable names / identifiers (e.g. nx, ny, nz)
-        if (/^[A-Za-z_]\w*$/.test(val)) {
-          continue
-        }
-        if (!/^\d+$/.test(val) || parseInt(val, 10) <= 0) {
-          warnings.push({
-            line: lineAtOffset(script, shapeMatch.index),
-            column: 1,
-            message: 'Grid shape dimensions must be positive integers.',
-            severity: 'error',
-          })
-          break
-        }
-      }
+  // Check literal grid shapes. Expressions such as `2*n` can only be judged by running
+  // the script, and `shape=` in other calls (np.zeros) is not a grid.
+  const gridCalls = extractCalls(
+    code,
+    /\b(?:(?:Batched)?GPUFDTDSolver|FDTDSolver|UniformGrid|NonuniformGrid\.from_stretch)\b/g
+  )
+  for (const call of gridCalls) {
+    const tuple = keywordArg(call.args, 'shape')?.match(/^\(([\s\S]*)\)$/)
+    if (!tuple) continue
+    const dims = splitArgs(tuple[1])
+    const isBad = (dim: string) => {
+      const n = evalNumber(dim)
+      return n !== undefined && !(n.isInt && n.value > 0)
+    }
+    const message =
+      dims.length !== 3
+        ? 'Grid shape must have exactly 3 dimensions (x, y, z).'
+        : dims.some(isBad)
+          ? 'Grid shape dimensions must be positive integers.'
+          : undefined
+    if (message) {
+      const offset = call.start + code.slice(call.start, call.end).search(/\bshape\s*=/)
+      warnings.push({ line: lineAtOffset(script, offset), column: 1, message, severity: 'error' })
     }
   }
 

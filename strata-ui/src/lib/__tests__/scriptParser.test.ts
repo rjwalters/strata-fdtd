@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getDefaultScript, parseScript } from "../scriptParser";
+import { evalNumber, getDefaultScript, parseScript } from "../scriptParser";
 
 describe("scriptParser", () => {
   describe("parseGrid", () => {
@@ -523,5 +523,52 @@ scene.add_probe(
       expect(result.probes).toHaveLength(1);
       expect(result.errors).toHaveLength(0);
     });
+  });
+
+  describe("numbers", () => {
+    it.each([
+      ["0.1/100", 0.001, false],
+      ["40_000", 40000, true],
+      ["-2**2", -4, true],
+      ["2**-1", 0.5, false],
+      ["(1 + 2) * 3 // 2", 4, true],
+      [".5e-3", 0.0005, false],
+    ])("evaluates %s", (expr, value, isInt) => {
+      const result = evalNumber(expr);
+      expect(result?.value).toBeCloseTo(value, 12);
+      expect(result?.isInt).toBe(isInt);
+    });
+
+    it.each(["dx", "2*dx", "1 2", "1/0", "", "(1", "1e3x", "0x10"])("does not guess %s", (expr) => {
+      expect(evalNumber(expr)).toBeUndefined();
+    });
+
+    it("reads arithmetic and digit separators in a script", () => {
+      const ast = parseScript(`
+grid = UniformGrid(shape=(100, 100, 100), resolution=0.1/100)
+solver.add_source(GaussianPulse(position=(0.05, 0.05, 0.05), frequency=40_000))
+`);
+      expect(ast.grid?.resolution).toBeCloseTo(0.001, 12);
+      expect(ast.sources[0].frequency).toBe(40000);
+      expect(ast.errors).toEqual([]);
+    });
+  });
+
+  it("places integer probe positions on a nonuniform grid at the cell center", () => {
+    const ast = parseScript(`
+grid = NonuniformGrid.from_stretch(shape=(50, 50, 50), base_resolution=1e-3, stretch_x=1.05)
+solver.add_probe("p", position=(25, 25, 25))
+`);
+    // NonuniformGrid.from_stretch(...).x_coords[25] and .y_coords[25] in Python
+    expect(ast.probes[0].position[0]).toBeCloseTo(0.05033964878984458, 9);
+    expect(ast.probes[0].position[1]).toBeCloseTo(0.0255, 9);
+  });
+
+  it("says so when a position cannot be read", () => {
+    const ast = parseScript(`grid = UniformGrid(shape=(10, 10, 10), resolution=1e-3)
+solver.add_probe("p", position=(x, 0.005, 0.005))`);
+    expect(ast.probes).toEqual([]);
+    expect(ast.errors).toHaveLength(1);
+    expect(ast.errors[0]).toContain("Probe on line 2 is not shown");
   });
 });

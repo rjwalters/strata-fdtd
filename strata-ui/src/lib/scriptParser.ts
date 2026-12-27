@@ -11,6 +11,7 @@ export interface GridInfo {
   resolution: number
   extent: [number, number, number]
   type: 'uniform' | 'nonuniform'
+  cellCenters?: [number[], number[], number[]]  // meters, nonuniform grids only
 }
 
 export interface MaterialRegion {
@@ -60,9 +61,6 @@ interface CallMatch {
   end: number
   assignedTo?: string
 }
-
-const NUM = '[+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:e[+-]?\\d+)?'
-const INT_ONLY_REGEX = /^[+-]?\d+$/
 
 /**
  * Strip comments and triple-quoted docstrings while preserving string literals
@@ -141,7 +139,7 @@ function stripCommentsAndDocstrings(script: string): string {
  * Extract calls matching `calleeRegex` (which must end before `(`) with balanced
  * parentheses so nested tuples and nested constructor calls parse cleanly.
  */
-function extractCalls(code: string, calleeRegex: RegExp): CallMatch[] {
+export function extractCalls(code: string, calleeRegex: RegExp): CallMatch[] {
   const results: CallMatch[] = []
   const regex = new RegExp(calleeRegex.source, calleeRegex.flags.includes('g') ? calleeRegex.flags : `${calleeRegex.flags}g`)
 
@@ -202,28 +200,148 @@ function extractCalls(code: string, calleeRegex: RegExp): CallMatch[] {
   return results
 }
 
+/** Split call arguments at top-level commas, ignoring nested brackets and strings. */
+export function splitArgs(args: string): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let start = 0
+  for (let i = 0; i < args.length; i++) {
+    const c = args[i]
+    if (c === '"' || c === "'") {
+      i++
+      while (i < args.length && args[i] !== c) {
+        i += args[i] === '\\' ? 2 : 1
+      }
+    } else if ('([{'.includes(c)) {
+      depth++
+    } else if (')]}'.includes(c)) {
+      depth--
+    } else if (c === ',' && depth === 0) {
+      parts.push(args.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  parts.push(args.slice(start).trim())
+  return parts.filter(part => part !== '')
+}
+
+const KEYWORD_ARG = /^([A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]*)$/
+
+/** Source text of keyword argument `name`, or undefined if it is not given. */
+export function keywordArg(args: string, name: string): string | undefined {
+  for (const part of splitArgs(args)) {
+    const m = part.match(KEYWORD_ARG)
+    if (m && m[1] === name) return m[2]
+  }
+  return undefined
+}
+
+function positionalArgs(args: string): string[] {
+  return splitArgs(args).filter(part => !KEYWORD_ARG.test(part))
+}
+
+interface PyNumber {
+  value: number
+  isInt: boolean  // Python int rather than float: selects grid indices over meters
+}
+
+/**
+ * Evaluate a Python number or arithmetic on numbers, such as `0.1/100` or
+ * `40_000`. Returns undefined for anything else, so that a value is either
+ * read correctly or reported as unknown.
+ */
+export function evalNumber(expr: string): PyNumber | undefined {
+  const tokens = expr.match(
+    /(?:\d[\d_]*\.?[\d_]*|\.\d[\d_]*)(?:[eE][+-]?\d+)?|\*\*|\/\/|[-+*/()]|\S/g
+  ) ?? []
+  let pos = 0
+
+  const atom = (): PyNumber => {
+    const token = tokens[pos++]
+    if (token === '(') {
+      const inner = sum()
+      if (tokens[pos++] !== ')') throw new Error('unbalanced')
+      return inner
+    }
+    if (token === undefined || !/^[\d.]/.test(token)) throw new Error('not a number')
+    const value = Number(token.replace(/_/g, ''))
+    return { value, isInt: /^[\d_]+$/.test(token) }
+  }
+  const unary = (): PyNumber => {
+    if (tokens[pos] === '-' || tokens[pos] === '+') {
+      const sign = tokens[pos++] === '-' ? -1 : 1
+      const operand = unary()
+      return { value: sign * operand.value, isInt: operand.isInt }
+    }
+    const base = atom()
+    if (tokens[pos] !== '**') return base
+    pos++
+    const exponent = unary()
+    return {
+      value: Math.pow(base.value, exponent.value),
+      isInt: base.isInt && exponent.isInt && exponent.value >= 0,
+    }
+  }
+  const product = (): PyNumber => {
+    let left = unary()
+    while (['*', '/', '//'].includes(tokens[pos])) {
+      const op = tokens[pos++]
+      const right = unary()
+      const bothInt = left.isInt && right.isInt
+      if (op === '*') left = { value: left.value * right.value, isInt: bothInt }
+      else if (op === '/') left = { value: left.value / right.value, isInt: false }
+      else left = { value: Math.floor(left.value / right.value), isInt: bothInt }
+    }
+    return left
+  }
+  const sum = (): PyNumber => {
+    let left = product()
+    while (tokens[pos] === '+' || tokens[pos] === '-') {
+      const sign = tokens[pos++] === '-' ? -1 : 1
+      const right = product()
+      left = { value: left.value + sign * right.value, isInt: left.isInt && right.isInt }
+    }
+    return left
+  }
+
+  try {
+    const result = sum()
+    return pos === tokens.length && Number.isFinite(result.value) ? result : undefined
+  } catch {
+    return undefined
+  }
+}
+
 function extractNumberArg(args: string, name: string): number | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*(${NUM})`, 'i')
-  const m = args.match(re)
-  return m ? Number(m[1]) : undefined
+  const expr = keywordArg(args, name)
+  return expr === undefined ? undefined : evalNumber(expr)?.value
 }
 
 function extractStringArg(args: string, name: string): string | undefined {
-  const re = new RegExp(`\\b${name}\\s*=\\s*["']([^"']+)["']`, 'i')
-  const m = args.match(re)
+  const m = keywordArg(args, name)?.match(/^["']([^"']+)["']$/)
   return m ? m[1] : undefined
 }
 
-function extractTuple3Raw(
-  args: string,
-  name?: string
-): [string, string, string] | null {
-  const pattern = name
-    ? `\\b${name}\\s*=\\s*\\(\\s*(${NUM})\\s*,\\s*(${NUM})\\s*,\\s*(${NUM})\\s*,?\\s*\\)`
-    : `(?:^|,)\\s*\\(\\s*(${NUM})\\s*,\\s*(${NUM})\\s*,\\s*(${NUM})\\s*,?\\s*\\)`
-  const m = args.match(new RegExp(pattern, 'i'))
+type Tuple3 = [PyNumber, PyNumber, PyNumber]
+
+function parseTuple3(expr: string): Tuple3 | null {
+  const m = expr.match(/^\(([\s\S]*)\)$/)
   if (!m) return null
-  return [m[1], m[2], m[3]]
+  const values = splitArgs(m[1]).map(evalNumber)
+  return values.length === 3 && values.every(v => v !== undefined) ? (values as Tuple3) : null
+}
+
+/** The tuple passed as `name`, or the first positional tuple when `name` is omitted. */
+function extractTuple3Raw(args: string, name?: string): Tuple3 | null {
+  if (name) {
+    const expr = keywordArg(args, name)
+    return expr === undefined ? null : parseTuple3(expr)
+  }
+  for (const part of positionalArgs(args)) {
+    const tuple = parseTuple3(part)
+    if (tuple) return tuple
+  }
+  return null
 }
 
 function extractTuple3Numbers(
@@ -231,57 +349,54 @@ function extractTuple3Numbers(
   name?: string
 ): [number, number, number] | null {
   const raw = extractTuple3Raw(args, name)
-  if (!raw) return null
-  return [Number(raw[0]), Number(raw[1]), Number(raw[2])]
+  return raw ? [raw[0].value, raw[1].value, raw[2].value] : null
+}
+
+function lineOf(code: string, offset: number): number {
+  return code.slice(0, offset).split('\n').length
+}
+
+/** Tell the user that something in the script is missing from the preview, and why. */
+function reportNotShown(what: string, code: string, call: CallMatch, errors: string[]): void {
+  errors.push(
+    `${what} on line ${lineOf(code, call.start)} is not shown: the preview can only read positions and sizes written as numbers`
+  )
 }
 
 /**
  * Convert a 3-tuple literal to physical coordinates in meters.
- * In strata_fdtd v0.2, integer tuples like (25, 50, 50) on a UniformGrid
- * denote grid cell indices while float tuples like (0.025, 0.05, 0.05) denote meters.
+ * In strata_fdtd v0.2, integer tuples like (25, 50, 50)
+ * denote grid cell indices (on any grid) while float tuples like (0.025, 0.05, 0.05) denote meters.
  */
 function tupleToPhysicalPosition(
-  raw: [string, string, string],
+  raw: Tuple3,
   grid: GridInfo | null
 ): [number, number, number] {
-  const nums: [number, number, number] = [Number(raw[0]), Number(raw[1]), Number(raw[2])]
-  const allIntegers =
-    INT_ONLY_REGEX.test(raw[0]) &&
-    INT_ONLY_REGEX.test(raw[1]) &&
-    INT_ONLY_REGEX.test(raw[2])
+  const nums: [number, number, number] = [raw[0].value, raw[1].value, raw[2].value]
+  const isIndex =
+    raw.every(n => n.isInt) &&
+    grid !== null &&
+    nums.every((n, axis) => n >= 0 && n < grid.shape[axis])
+  if (!isIndex) return nums
+  return [indexToMeters(grid, 0, nums[0]), indexToMeters(grid, 1, nums[1]), indexToMeters(grid, 2, nums[2])]
+}
 
-  if (allIntegers && grid && grid.type === 'uniform') {
-    const withinShape =
-      nums[0] >= 0 &&
-      nums[0] < grid.shape[0] &&
-      nums[1] >= 0 &&
-      nums[1] < grid.shape[1] &&
-      nums[2] >= 0 &&
-      nums[2] < grid.shape[2]
-    if (withinShape) {
-      return [
-        nums[0] * grid.resolution,
-        nums[1] * grid.resolution,
-        nums[2] * grid.resolution,
-      ]
-    }
-  }
-
-  return nums
+function indexToMeters(grid: GridInfo, axis: number, index: number): number {
+  return grid.cellCenters?.[axis]?.[index] ?? index * grid.resolution
 }
 
 /**
- * Compute exact physical extent along one axis of `NonuniformGrid.from_stretch`,
- * matching `NonuniformGrid._generate_stretched_coords` and `physical_extent()`.
+ * Cell centers along one axis of `NonuniformGrid.from_stretch`, matching
+ * `NonuniformGrid._generate_stretched_coords`.
  */
-function computeStretchedAxisExtent(
+function stretchedCellCenters(
   n: number,
   baseDx: number,
   stretch: number,
   centerFine: boolean
-): number {
+): number[] {
   if (stretch === 1.0 || n <= 1) {
-    return n * baseDx
+    return Array.from({ length: n }, (_, i) => (i + 0.5) * baseDx)
   }
 
   let coords: number[] = []
@@ -330,6 +445,12 @@ function computeStretchedAxisExtent(
     }
   }
 
+  return coords
+}
+
+/** Physical extent spanned by cell centers, matching `physical_extent()`. */
+function axisExtent(coords: number[], baseDx: number): number {
+  if (coords.length < 2) return coords.length * baseDx
   const dx0 = coords[1] - coords[0]
   const dxLast = coords[coords.length - 1] - coords[coords.length - 2]
   return coords[coords.length - 1] - coords[0] + dxLast / 2 + dx0 / 2
@@ -398,10 +519,7 @@ function parseGrid(code: string, errors: string[]): GridInfo | null {
       extractTuple3Numbers(call.args)
     const resolution =
       extractNumberArg(call.args, 'resolution') ??
-      (() => {
-        const posMatch = call.args.match(/\)\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)/i)
-        return posMatch ? Number(posMatch[1]) : undefined
-      })()
+      evalNumber(positionalArgs(call.args)[1] ?? '')?.value
 
     if (
       shape &&
@@ -436,22 +554,22 @@ function parseGrid(code: string, errors: string[]): GridInfo | null {
       baseResolution !== undefined &&
       baseResolution > 0
     ) {
-      const stretchX = extractNumberArg(call.args, 'stretch_x') ?? 1.0
-      const stretchY = extractNumberArg(call.args, 'stretch_y') ?? 1.0
-      const stretchZ = extractNumberArg(call.args, 'stretch_z') ?? 1.0
+      const stretches = ['stretch_x', 'stretch_y', 'stretch_z'].map(name =>
+        keywordArg(call.args, name) === undefined ? 1.0 : extractNumberArg(call.args, name)
+      )
+      if (stretches.some(v => v === undefined)) continue
       const centerFineMatch = call.args.match(/\bcenter_fine\s*=\s*(True|False)/)
       const centerFine = centerFineMatch ? centerFineMatch[1] === 'True' : true
 
-      const extent: [number, number, number] = [
-        computeStretchedAxisExtent(shape[0], baseResolution, stretchX, centerFine),
-        computeStretchedAxisExtent(shape[1], baseResolution, stretchY, centerFine),
-        computeStretchedAxisExtent(shape[2], baseResolution, stretchZ, centerFine),
-      ]
+      const cellCenters = shape.map((n, axis) =>
+        stretchedCellCenters(n, baseResolution, stretches[axis] as number, centerFine)
+      ) as [number[], number[], number[]]
 
       return {
         shape,
         resolution: baseResolution,
-        extent,
+        extent: cellCenters.map(c => axisExtent(c, baseResolution)) as [number, number, number],
+        cellCenters,
         type: 'nonuniform',
       }
     }
@@ -501,7 +619,7 @@ function parseGrid(code: string, errors: string[]): GridInfo | null {
 function parseMaterials(
   code: string,
   _grid: GridInfo | null,
-  _errors: string[]
+  errors: string[]
 ): MaterialRegion[] {
   const materials: MaterialRegion[] = []
 
@@ -590,6 +708,8 @@ function parseMaterials(
         size,
         material,
       })
+    } else {
+      reportNotShown('Box', code, call, errors)
     }
   }
 
@@ -630,6 +750,8 @@ function parseMaterials(
         radius,
         material,
       })
+    } else {
+      reportNotShown('Sphere', code, call, errors)
     }
   }
 
@@ -647,7 +769,7 @@ function parseMaterials(
 function parseSources(
   code: string,
   grid: GridInfo | null,
-  _errors: string[]
+  errors: string[]
 ): SourceInfo[] {
   const rawSources: Array<{ offset: number; info: Omit<SourceInfo, 'id'> }> = []
 
@@ -693,12 +815,11 @@ function parseSources(
       extractTuple3Raw(call.args)
     const amp = extractNumberArg(call.args, 'amplitude')
 
-    if (posRaw && freq !== undefined) {
+    if (posRaw) {
       const position = tupleToPhysicalPosition(posRaw, grid)
-      const info: Omit<SourceInfo, 'id'> = {
-        type: 'GaussianPulse',
-        position,
-        frequency: freq,
+      const info: Omit<SourceInfo, 'id'> = { type: 'GaussianPulse', position }
+      if (freq !== undefined) {
+        info.frequency = freq
       }
       if (amp !== undefined) {
         info.amplitude = amp
@@ -710,33 +831,42 @@ function parseSources(
     // Planar GaussianPulse: position={'axis': 2, 'index': 20}, source_type='plane'
     const planeAxisMatch = call.args.match(/["']axis["']\s*:\s*(\d+)/)
     const planeIdxMatch = call.args.match(/["']index["']\s*:\s*(\d+)/)
-    if (planeAxisMatch && planeIdxMatch && freq !== undefined) {
+    if (planeAxisMatch && planeIdxMatch) {
       const axis = parseInt(planeAxisMatch[1], 10)
       const idx = parseInt(planeIdxMatch[1], 10)
       const position: [number, number, number] = grid
         ? [grid.extent[0] / 2, grid.extent[1] / 2, grid.extent[2] / 2]
         : [0, 0, 0]
       if (grid && axis >= 0 && axis <= 2) {
-        position[axis] = idx * grid.resolution
+        position[axis] = indexToMeters(grid, axis, idx)
       }
-      const info: Omit<SourceInfo, 'id'> = {
-        type: 'GaussianPulse',
-        position,
-        frequency: freq,
+      const info: Omit<SourceInfo, 'id'> = { type: 'GaussianPulse', position }
+      if (freq !== undefined) {
+        info.frequency = freq
       }
       if (amp !== undefined) {
         info.amplitude = amp
       }
       rawSources.push({ offset: call.start, info })
+      continue
     }
+
+    reportNotShown('GaussianPulse', code, call, errors)
   }
 
   // Membrane sources
   for (const call of membraneCalls) {
     const center = extractTuple3Numbers(call.args, 'center')
-    if (!center) continue
+    if (!center) {
+      reportNotShown(call.callee, code, call, errors)
+      continue
+    }
 
     let frequency = extractNumberArg(call.args, 'frequency')
+    if (frequency === undefined) {
+      const inline = extractCalls(call.args, /\bGaussianPulse\b/g)[0]
+      if (inline) frequency = extractNumberArg(inline.args, 'frequency')
+    }
     if (frequency === undefined) {
       const wfVarMatch = call.args.match(/\bwaveform\s*=\s*([A-Za-z_]\w*)/)
       if (wfVarMatch && pulseFreqByVar.has(wfVarMatch[1])) {
@@ -795,7 +925,7 @@ function parseSources(
 function parseProbes(
   code: string,
   grid: GridInfo | null,
-  _errors: string[]
+  errors: string[]
 ): ProbeInfo[] {
   const probes: ProbeInfo[] = []
   let probeId = 0
@@ -807,7 +937,10 @@ function parseProbes(
     const posRaw =
       extractTuple3Raw(call.args, 'position') ??
       extractTuple3Raw(call.args)
-    if (!posRaw) continue
+    if (!posRaw) {
+      reportNotShown('Probe', code, call, errors)
+      continue
+    }
 
     const kwName = extractStringArg(call.args, 'name')
     const posNameMatch = call.args.match(/^\s*["']([^"']+)["']\s*,/)
