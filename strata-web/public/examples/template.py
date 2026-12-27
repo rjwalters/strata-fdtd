@@ -1,142 +1,104 @@
 """
-[Example Title]
-===============
+Strata FDTD Simulation Template
+===============================
 
-This example demonstrates [key concepts]:
-- [Concept 1]
-- [Concept 2]
-- [Concept 3]
-
-Estimated runtime: ~X minutes on modern laptop
-Output size: ~XX MB
-
-[Optional: Additional context, physics background, or references]
+Starter template for creating custom 3D acoustic FDTD simulations with
+strata_fdtd v0.2:
+- UniformGrid domain setup and resolution guidelines
+- Optional SDF geometry and PorousMaterial / library absorber assignment
+- FDTDSolver with PML absorbing boundaries
+- GaussianPulse excitation and named pressure probes
 """
 
-from strata_fdtd import UniformGrid, Scene, FDTDSolver
-# Add other imports as needed:
-# from strata_fdtd import GaussianPulse, SinusoidalSource, PlaneWaveSource
-# from strata_fdtd import PZT5Material, GradedMaterial, etc.
 import numpy as np
 
+from strata_fdtd import (
+    Box,
+    FDTDSolver,
+    GaussianPulse,
+    PML,
+    UniformGrid,
+)
+from strata_fdtd.geometry import MaterializedGeometry
+from strata_fdtd.materials import PorousMaterial
+
 # =============================================================================
-# GRID SETUP
+# 1. GRID SETUP
 # =============================================================================
 
-# Create grid
-# Explain why you chose these dimensions and resolution
+# Choose resolution so the shortest wavelength of interest spans >= 10-15 cells
 grid = UniformGrid(
-    shape=(100, 100, 100),    # [NX, NY, NZ] cells
-    resolution=1e-3           # [meters] cell size
+    shape=(100, 100, 100),  # (nx, ny, nz) cells
+    resolution=1e-3,        # 1 mm cell size -> 10 cm x 10 cm x 10 cm domain
 )
 
-# Print grid info
 print(f"Grid shape: {grid.shape}")
-print(f"Resolution: {grid.resolution*1e3:.2f} mm")
-print(f"Physical extent: {grid.physical_extent()}")
+print(f"Resolution: {grid.resolution * 1e3:.2f} mm")
+print(f"Physical extent: {grid.physical_extent()} m")
 print()
 
 # =============================================================================
-# SCENE CONFIGURATION
+# 2. GEOMETRY & MATERIALS
 # =============================================================================
 
-# Create scene
-scene = Scene(grid)
-
-# Add sources
-# Explain what type of source and why
-# Example:
-# source = GaussianPulse(
-#     frequency=40e3,  # 40 kHz - explain choice
-#     position=(0.01, 0.05, 0.05),  # explain position
-#     amplitude=1000  # 1000 Pa - explain amplitude
-# )
-# scene.add_source(source)
-
-# Add materials (if needed)
-# Explain material properties and regions
-# Example:
-# material = PZT5Material()
-# scene.add_material(
-#     material=material,
-#     region=lambda x, y, z: [condition for material region]
-# )
-
-# Add probes
-# Explain what you're measuring and why these positions
-# Example:
-# scene.add_probe(position=(0.09, 0.05, 0.05))  # Explain position choice
-
-# =============================================================================
-# SOLVER SETUP
-# =============================================================================
-
-# Create solver
-solver = FDTDSolver(
-    grid=grid,
-    scene=scene,
-    duration=1e-4,  # [seconds] - explain duration choice
-    pml_thickness=10,  # [cells] - or use boundary_condition='rigid' for resonance
+# Wrap the air domain in MaterializedGeometry and place a porous absorber slab
+domain = Box(center=(0.05, 0.05, 0.05), size=(0.10, 0.10, 0.10))
+absorber_slab = Box(center=(0.06, 0.05, 0.05), size=(0.015, 0.06, 0.06))
+porous_foam = PorousMaterial(
+    name="melamine_foam",
+    flow_resistivity=12000.0,
+    porosity=0.98,
+    tortuosity=1.02,
 )
 
+geometry = MaterializedGeometry(domain)
+geometry.set_material(absorber_slab, porous_foam)
+
 # =============================================================================
-# SIMULATION INFO
+# 3. SOLVER & BOUNDARIES
 # =============================================================================
 
-# Print useful information for user
+solver = FDTDSolver(grid=grid)
+solver.set_geometry(geometry)
+solver.add_boundary(PML(depth=10))
+
+# =============================================================================
+# 4. SOURCES & PROBES
+# =============================================================================
+
+frequency = 20e3  # 20 kHz (~17.2 cells per wavelength at 1 mm resolution)
+source = GaussianPulse(
+    position=(0.025, 0.05, 0.05),
+    frequency=frequency,
+    amplitude=1000.0,
+)
+solver.add_source(source)
+
+solver.add_probe("incident", position=(0.040, 0.05, 0.05))
+solver.add_probe("transmitted", position=(0.080, 0.05, 0.05))
+
+# =============================================================================
+# 5. SIMULATION INFO & EXECUTION
+# =============================================================================
+
+duration = 3e-4  # 300 microseconds
+num_steps = int(np.ceil(duration / solver.dt))
+wavelength = solver.c / frequency
+cells_per_wavelength = wavelength / grid.resolution
+cfl_number = solver.c * solver.dt / grid.min_spacing
+
 print("=" * 60)
 print("SIMULATION PARAMETERS")
 print("=" * 60)
 print(f"Timestep: {solver.dt:.2e} s")
-print(f"Number of steps: {solver.num_steps}")
-print(f"CFL number: {solver.cfl:.3f} (should be < {solver.cfl_limit:.3f})")
-
-# Calculate and print wavelength if using a frequency source
-# Example:
-# c = 343  # Speed of sound in air (m/s)
-# frequency = 40e3  # Your source frequency
-# wavelength = c / frequency
-# cells_per_wavelength = wavelength / grid.resolution
-# print(f"\nSource frequency: {frequency/1e3:.1f} kHz")
-# print(f"Wavelength: {wavelength*1e3:.2f} mm")
-# print(f"Cells per wavelength: {cells_per_wavelength:.1f}")
-# print(f"(Recommended: at least 10-15 cells per wavelength)")
-
-print(f"\nEstimated runtime: ~{solver.estimate_runtime():.0f} seconds")
-print(f"Memory usage: ~{solver.estimate_memory()/1e6:.0f} MB")
+print(f"Number of steps: {num_steps}")
+print(f"CFL number: {cfl_number:.3f} (3D stability limit: {1.0 / np.sqrt(3.0):.3f})")
+print(f"Source frequency: {frequency / 1e3:.1f} kHz ({cells_per_wavelength:.1f} cells/wavelength)")
+print(f"Native C++ backend active: {solver.using_native}")
 print("=" * 60)
-print()
 
-# =============================================================================
-# EXPECTED RESULTS
-# =============================================================================
+solver.run(duration=duration, output_file="results.h5")
 
-# Document what the user should observe in the results
-# Example:
-"""
-Expected results:
-- Probe 1 should show [expected behavior]
-- Pressure field should exhibit [expected pattern]
-- [Any other observable phenomena]
-
-Analysis suggestions:
-- Plot probe data as time series
-- Compute FFT to observe frequency content
-- Visualize pressure field at different time steps
-- [Other analysis approaches]
-"""
-
-# =============================================================================
-# EXECUTION
-# =============================================================================
-
-# Note: This script is designed to be executed by fdtd-compute CLI
-# The CLI will automatically run the solver and save results
-#
-# To run this example:
-#   fdtd-compute template.py
-#
-# To customize:
-#   cp template.py my-simulation.py
-#   # Edit my-simulation.py with your parameters
-#   fdtd-compute my-simulation.py
+inc_peak = float(np.max(np.abs(solver.get_probe_data("incident")["incident"])))
+tx_peak = float(np.max(np.abs(solver.get_probe_data("transmitted")["transmitted"])))
+print(f"Complete -> results.h5 (incident peak: {inc_peak:.2f} Pa, transmitted peak: {tx_peak:.2f} Pa)")
