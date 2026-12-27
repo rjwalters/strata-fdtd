@@ -12,6 +12,7 @@ Main exports:
 - ParametricEQ: Frequency response shaping
 - PML: Absorbing boundary
 - Materials: Acoustic material library
+- em: Electromagnetic Yee-grid solver (``strata_fdtd.em``) for 1D, 2D and 3D
 """
 
 # Prevent macOS duplicate libomp abort when both native OpenMP _kernels and PyTorch are installed
@@ -78,7 +79,7 @@ from strata_fdtd.geometry import (
 )
 
 # Submodules for more specific imports
-from . import analysis, drivers, dsp, geometry, io, manufacturing, materials
+from . import analysis, drivers, dsp, em, geometry, io, manufacturing, materials
 from .drivers import CoupledDriver, DriverParameters, FarFieldSurface, gaussian_voltage
 
 __version__ = "0.1.0"
@@ -146,4 +147,5 @@ __all__ = [
     "analysis",
     "drivers",
     "dsp",
+    "em",
 ]
