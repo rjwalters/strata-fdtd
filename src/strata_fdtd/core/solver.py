@@ -2727,6 +2727,8 @@ class FDTDSolver:
         """
         import time as time_module
 
+        if duration is not None and steps is not None:
+            raise ValueError("Specify either duration or steps, not both")
         if duration is not None:
             n_steps = int(np.ceil(duration / self.dt))
         elif steps is not None:

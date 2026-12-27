@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import struct
+import warnings
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -65,6 +66,16 @@ def _parse_stl_bytes(data: bytes) -> tuple[NDArray[np.float64], NDArray[np.int32
     verts, inverse = np.unique(raw_verts, axis=0, return_inverse=True)
     tris = inverse.reshape(-1, 3).astype(np.int32)
     return verts, tris
+
+
+def _count_open_edges(tris: NDArray[np.integer], n_verts: int) -> int:
+    """Edges not matched by the same edge in the opposite direction (0 if watertight)."""
+    edges = np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]).astype(np.int64)
+    edges = edges[edges[:, 0] != edges[:, 1]]  # degenerate triangles
+    lo, hi = edges.min(axis=1), edges.max(axis=1)
+    _, edge = np.unique(lo * n_verts + hi, return_inverse=True)
+    balance = np.bincount(edge.ravel(), weights=np.where(edges[:, 0] == lo, 1, -1))
+    return int(np.count_nonzero(balance))
 
 
 def _closest_point_on_triangles_sq(
@@ -168,6 +179,15 @@ class TriangleMesh(SDFPrimitive):
             raise ValueError(f"triangles must have shape (T, 3) with T >= 1, got {tris.shape}")
         if np.any(tris < 0) or np.any(tris >= len(verts)):
             raise ValueError("Triangle vertex indices out of range")
+        if not np.all(np.isfinite(verts)):
+            raise ValueError("Mesh has non-finite vertex coordinates")
+        n_open = _count_open_edges(tris, len(verts))
+        if n_open:
+            warnings.warn(
+                f"Mesh is not watertight: {n_open} edges are not shared by two consistently "
+                "oriented triangles, so inside and outside may be wrong. Repair the mesh.",
+                stacklevel=2,
+            )
 
         self.vertices = verts * float(scale)
         self.triangles = tris
@@ -286,6 +306,13 @@ class TriangleMesh(SDFPrimitive):
         pts = np.asarray(points, dtype=np.float64)
         if pts.ndim != 2 or pts.shape[1] != 3:
             raise ValueError(f"points must have shape (N, 3), got {pts.shape}")
+
+        # Bound memory, which grows with points times triangles
+        p_chunk = 2048
+        if len(pts) > p_chunk:
+            return np.concatenate(
+                [self.contains(pts[p : p + p_chunk]) for p in range(0, len(pts), p_chunk)]
+            )
 
         in_aabb = np.all((pts >= self._bbox_min) & (pts <= self._bbox_max), axis=1)
         inside = np.zeros(len(pts), dtype=bool)

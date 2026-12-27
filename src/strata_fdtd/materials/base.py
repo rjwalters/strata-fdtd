@@ -232,6 +232,11 @@ class AcousticMaterial(ABC):
         ...
 
     @property
+    def fdtd_poles(self) -> list[Pole]:
+        """Poles used in velocity and pressure corrections by the time stepper."""
+        return self.poles
+
+    @property
     def density_poles(self) -> list[Pole]:
         """Poles that affect density."""
         return [p for p in self.poles if p.target == "density"]

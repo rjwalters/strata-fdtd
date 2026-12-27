@@ -218,6 +218,25 @@ class TestPorousMaterial:
         # Imaginary part (losses) should be non-zero
         assert np.abs(np.imag(rho_low)) > 0
 
+    def test_thermal_limits_and_fitted_response(self):
+        mat = FIBERGLASS_48
+        normalized = mat.jca_modulus(np.array([1e-9, 1e20])) / mat.K_inf
+        np.testing.assert_allclose(normalized, [1 / mat.gamma, 1], atol=1e-7)
+        omega = 2 * np.pi * np.geomspace(100, 20000, 128)
+        fit = mat.validate_pole_fit(omega)
+        assert fit["density_max_error"] < 0.05
+        assert fit["modulus_max_error"] < 0.05
+        assert np.all(mat.effective_modulus(omega).imag > 0)
+
+    def test_velocity_poles_reproduce_reciprocal_density(self):
+        mat = FIBERGLASS_48
+        omega = 2 * np.pi * np.geomspace(1, 100000, 128)
+        poles = [p for p in mat.fdtd_poles if p.target == "density"]
+        inverse = 1 + sum(p.susceptibility(omega) for p in poles)
+        np.testing.assert_allclose(inverse, mat.rho_inf / mat.effective_density(omega), atol=1e-12)
+        assert np.all(inverse.real > 0)
+        assert np.all(inverse.imag > 0)
+
     def test_frequency_dependent_modulus(self):
         """Effective modulus should vary with frequency."""
         mat = FIBERGLASS_48
