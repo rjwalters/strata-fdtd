@@ -1,92 +1,70 @@
 """
 Nonuniform Grid Example
-========================
+=======================
 
-This example demonstrates variable resolution grids:
-- Fine resolution near source and probe
-- Coarse resolution in propagation region
-- Memory and computation savings
-- Maintaining accuracy where needed
-
-Estimated runtime: ~2 minutes on modern laptop
-Output size: ~60 MB (reduced due to adaptive grid)
+This example demonstrates variable-resolution FDTD grids in strata_fdtd v0.2:
+- Fine resolution near the source region at the center of the domain
+- Geometric cell stretching along the propagation axis
+- Significant cell-count and memory reduction vs. an equivalent uniform grid
+- CFL timestep calculation governed by the finest cell spacing
 """
 
-from strata_fdtd import NonuniformGrid, Scene, GaussianPulse, FDTDSolver
 import numpy as np
 
-# Create nonuniform grid using geometric stretch
-# Fine resolution (0.5 mm) at center, grows to ~2.5 mm at edges
-# This reduces cell count while maintaining accuracy near source/probe
+from strata_fdtd import FDTDSolver, GaussianPulse, NonuniformGrid, PML
+
+# Create a nonuniform grid using geometric stretch along z:
+# Fine 0.5 mm cells near the center, growing by 2% per cell toward the z-edges.
 grid = NonuniformGrid.from_stretch(
     shape=(100, 100, 200),
     base_resolution=0.5e-3,  # 0.5 mm finest cells
-    stretch_x=1.0,           # Uniform in x
-    stretch_y=1.0,           # Uniform in y
-    stretch_z=1.05,          # 5% growth per cell in z
-    center_fine=True         # Finest cells at center
+    stretch_x=1.0,           # Uniform in x (50 mm extent)
+    stretch_y=1.0,           # Uniform in y (50 mm extent)
+    stretch_z=1.02,          # 2% geometric growth per cell in z (~319 mm extent)
+    center_fine=True,        # Finest cells at center
 )
 
-# Print grid statistics
+extent = grid.physical_extent()
 print(f"Grid shape: {grid.shape}")
-print(f"Min cell spacing: {grid.min_spacing*1e3:.3f} mm")
-print(f"Max cell spacing: {grid.max_spacing*1e3:.3f} mm")
+print(f"Min cell spacing: {grid.min_spacing * 1e3:.3f} mm")
+print(f"Max cell spacing: {grid.max_spacing * 1e3:.3f} mm")
 print(f"Stretch ratio (z): {grid.stretch_ratio[2]:.2f}")
-print(f"Physical extent: {grid.physical_extent()}")
-print(f"Memory saved vs uniform: ~{(1 - grid.cell_count_ratio)*100:.0f}%")
+print(f"Physical extent: ({extent[0]*1e3:.1f}, {extent[1]*1e3:.1f}, {extent[2]*1e3:.1f}) mm")
+
+# Compare cell count against a uniform 0.5 mm grid spanning the same physical volume
+equiv_uniform_z = int(np.ceil(extent[2] / grid.min_spacing))
+equiv_uniform_cells = grid.shape[0] * grid.shape[1] * equiv_uniform_z
+nonuniform_cells = int(np.prod(grid.shape))
+savings_pct = (1.0 - nonuniform_cells / equiv_uniform_cells) * 100.0
+print(f"Equivalent uniform 0.5 mm cells: {equiv_uniform_cells:,}")
+print(f"Nonuniform grid cells: {nonuniform_cells:,} ({savings_pct:.1f}% fewer cells)")
 print()
 
-# Create scene
-scene = Scene(grid)
+# Create solver and PML absorbing boundaries
+solver = FDTDSolver(grid=grid)
+solver.add_boundary(PML(depth=10))
 
-# Add Gaussian pulse source at center (fine resolution region)
-# Frequency: 50 kHz
+# Place a 50 kHz Gaussian pulse in the fine-resolution center region
 source = GaussianPulse(
-    frequency=50e3,  # 50 kHz
-    position=(0.05, 0.05, 0.05),  # Center of domain
-    amplitude=1000  # 1000 Pa
+    position=(0.025, 0.025, 0.159),
+    frequency=50e3,
+    amplitude=1000.0,
 )
-scene.add_source(source)
+solver.add_source(source)
 
-# Add probes at various positions
-# Near source (fine resolution)
-scene.add_probe(position=(0.05, 0.05, 0.052))  # 2 mm from source
+# Add probes spanning the fine, transition, and coarse z-regions
+solver.add_probe("near_fine", position=(0.025, 0.025, 0.163))
+solver.add_probe("mid_transition", position=(0.025, 0.025, 0.185))
+solver.add_probe("far_coarse", position=(0.025, 0.025, 0.225))
 
-# Intermediate distance (medium resolution)
-scene.add_probe(position=(0.05, 0.05, 0.07))   # 2 cm from source
+duration = 2.5e-4  # 250 microseconds
+num_steps = int(np.ceil(duration / solver.dt))
 
-# Far field (coarse resolution)
-scene.add_probe(position=(0.05, 0.05, 0.09))   # 4 cm from source
-
-# Create solver
-# The CFL condition uses the minimum cell spacing
-solver = FDTDSolver(
-    grid=grid,
-    scene=scene,
-    duration=1.5e-4,  # 150 microseconds
-    pml_thickness=10  # 10-cell PML boundary
-)
-
-# Compare with equivalent uniform grid
-uniform_cell_count = 100 * 100 * 200
-nonuniform_cell_count = solver.grid.total_cells
-memory_ratio = nonuniform_cell_count / uniform_cell_count
-
-# Print simulation info
 print(f"Timestep: {solver.dt:.2e} s (set by min spacing)")
-print(f"Number of steps: {solver.num_steps}")
-print(f"Uniform grid cells: {uniform_cell_count:,}")
-print(f"Nonuniform grid cells (effective): {nonuniform_cell_count:,}")
-print(f"Cell count ratio: {memory_ratio:.2%}")
-print(f"Expected runtime: ~{solver.estimate_runtime():.0f} seconds")
-print()
-
-# Demonstrate grid spacing variation
+print(f"Number of steps: {num_steps}")
 print("Grid spacing along z-axis (selected cells):")
-z_indices = [0, 25, 50, 75, 100, 125, 150, 175, 199]
-for i in z_indices:
-    print(f"  Cell {i:3d}: dz = {grid.dz[i]*1e3:.3f} mm")
+for idx in [0, 25, 50, 75, 100, 125, 150, 175, 199]:
+    print(f"  Cell {idx:3d}: dz = {grid.dz[idx] * 1e3:.3f} mm")
 
-# Note: This script is designed to be executed by fdtd-compute CLI
-# Example: fdtd-compute nonuniform-grid.py
-# Compare results with uniform grid to verify accuracy
+solver.run(duration=duration, output_file="results.h5")
+print("Simulation complete -> results.h5")

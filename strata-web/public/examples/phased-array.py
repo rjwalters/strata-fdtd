@@ -1,116 +1,102 @@
 """
 Phased Array Beam Steering
-===========================
+==========================
 
-This example demonstrates ultrasound phased array imaging:
-- Array of transducer elements
-- Electronic beam steering via time delays
-- Focused beam formation
-- Angle-dependent directivity
-
-Estimated runtime: ~4 minutes on modern laptop
-Output size: ~180 MB
+This example demonstrates electronic ultrasound beam steering in strata_fdtd v0.2:
+- 16-element linear transducer array in water
+- Per-element electronic time delays using DelayedWaveform
+- CircularMembraneSource aperture elements focused at 4.5 cm, +20 degrees
+- Angular fan of probes at the focal distance measuring the beam direction
 """
 
-from strata_fdtd import UniformGrid, Scene, SinusoidalSource, FDTDSolver
 import numpy as np
 
-# Create uniform grid
-# Shape: 200 x 150 x 200 cells
-# Resolution: 0.5 mm per cell
-# Total domain: 10 cm x 7.5 cm x 10 cm
+from strata_fdtd import (
+    CircularMembraneSource,
+    DelayedWaveform,
+    FDTDSolver,
+    GaussianPulse,
+    PML,
+    UniformGrid,
+)
+
+# Uniform grid: 200 x 150 x 200 cells @ 0.5 mm -> 10 cm x 7.5 cm x 10 cm
 grid = UniformGrid(
     shape=(200, 150, 200),
-    resolution=0.5e-3  # 0.5 mm
+    resolution=0.5e-3,  # 0.5 mm
 )
 
-# Create scene
-scene = Scene(grid)
+# Water medium (c = 1500 m/s, rho = 1000 kg/m^3)
+c_water = 1500.0
+solver = FDTDSolver(grid=grid, c=c_water, rho=1000.0)
+solver.add_boundary(PML(depth=12))
 
-# Define phased array parameters
-# 16-element linear array
-# Element spacing: 0.5 mm (pitch)
-# Frequency: 5 MHz (medical ultrasound)
+# 16-element linear array at 300 kHz (lambda = 5.0 mm = 10 cells, half-wavelength pitch = 2.5 mm)
 n_elements = 16
-element_pitch = 0.5e-3  # 0.5 mm spacing
-frequency = 5e6  # 5 MHz
-wavelength = 1500 / frequency  # ~0.3 mm in water (assuming water medium)
+element_pitch = 2.5e-3  # 2.5 mm (lambda / 2 -> avoids grating lobes)
+frequency = 300e3       # 300 kHz
+wavelength = c_water / frequency
+steering_angle_deg = 20.0
+steering_angle = np.deg2rad(steering_angle_deg)
 
-# Steering angle: 20 degrees
-steering_angle = 20 * np.pi / 180  # radians
-c = 1500  # Speed of sound in water (m/s)
+# The probes sit inside the 40 mm array's near field (up to about 80 mm), so steering
+# alone gives no single beam there. Focus on the target: the nearest element fires last.
+focal_distance = 0.045
+element_offsets = (np.arange(n_elements) - (n_elements - 1) / 2.0) * element_pitch
+target_x = focal_distance * np.sin(steering_angle)
+target_z = focal_distance * np.cos(steering_angle)
+path_lengths = np.hypot(target_x - element_offsets, target_z)
+delays = (path_lengths.max() - path_lengths) / c_water
 
-# Calculate time delays for beam steering
-# Delay for element n: τ_n = n * d * sin(θ) / c
-# where d is element pitch, θ is steering angle
-delays = np.zeros(n_elements)
-for n in range(n_elements):
-    # Relative delay compared to center element
-    n_centered = n - n_elements / 2
-    delays[n] = n_centered * element_pitch * np.sin(steering_angle) / c
-
-# Normalize delays (make all positive)
-delays = delays - delays.min()
-
-# Array center position
-array_center = np.array([0.05, 0.0375, 0.02])
-
-# Add sources for each array element
-for n in range(n_elements):
-    # Element position
-    x_offset = (n - n_elements / 2) * element_pitch
-    element_pos = array_center + np.array([x_offset, 0, 0])
-
-    # Add source with appropriate phase delay
-    # Phase = -2π * f * τ
-    phase = -2 * np.pi * frequency * delays[n]
-
-    source = SinusoidalSource(
-        frequency=frequency,
-        position=tuple(element_pos),
-        amplitude=5000,  # 5 kPa per element
-        phase=phase  # Time delay implemented as phase shift
-    )
-    scene.add_source(source)
-
-# Add probe array to measure beam pattern
-# Probes in a fan pattern in front of array
-focal_distance = 0.03  # 3 cm from array
-n_angles = 11
-angles = np.linspace(-30, 30, n_angles) * np.pi / 180
-
-for angle in angles:
-    # Position at focal distance and angle
-    x = array_center[0] + focal_distance * np.sin(angle)
-    z = array_center[2] + focal_distance * np.cos(angle)
-    scene.add_probe(position=(x, array_center[1], z))
-
-# Also add probes along beam axis
-for z_offset in [0.01, 0.02, 0.03, 0.04, 0.05]:
-    # Calculate x position for steering angle
-    x = array_center[0] + z_offset * np.tan(steering_angle)
-    scene.add_probe(position=(x, array_center[1], array_center[2] + z_offset))
-
-# Create solver
-solver = FDTDSolver(
-    grid=grid,
-    scene=scene,
-    duration=2e-5,  # 20 microseconds (100 cycles)
-    pml_thickness=15  # 15-cell PML boundary
+base_waveform = GaussianPulse(
+    position=(0, 0, 0),
+    frequency=frequency,
+    bandwidth=0.35 * frequency,
+    amplitude=5000.0,
 )
 
-# Print simulation info
-print(f"Grid: {solver.grid.shape}")
-print(f"Array: {n_elements} elements, pitch = {element_pitch*1e3:.2f} mm")
-print(f"Frequency: {frequency/1e6:.1f} MHz")
-print(f"Wavelength in water: {wavelength*1e3:.3f} mm")
-print(f"Steering angle: {steering_angle*180/np.pi:.1f}°")
-print(f"Max delay: {delays.max()*1e9:.2f} ns")
-print(f"Focal distance: {focal_distance*1e2:.1f} cm")
-print(f"Timestep: {solver.dt:.2e} s")
-print(f"Number of steps: {solver.num_steps}")
-print(f"Expected runtime: ~{solver.estimate_runtime():.0f} seconds")
+array_center = np.array([0.050, 0.0375, 0.02025])
+for n in range(n_elements):
+    elem_center = (
+        float(array_center[0] + element_offsets[n]),
+        float(array_center[1]),
+        float(array_center[2]),
+    )
+    delayed_wf = DelayedWaveform(
+        source=base_waveform,
+        delay_seconds=float(delays[n]),
+    )
+    solver.add_source(
+        CircularMembraneSource(
+            center=elem_center,
+            radius=0.001,
+            normal_axis="z",
+            waveform=delayed_wf,
+        )
+    )
 
-# Note: This script is designed to be executed by fdtd-compute CLI
-# Example: fdtd-compute phased-array.py
-# Visualize to see focused, steered beam
+# Angular probe arc at 4.5 cm range (-30 deg to +30 deg)
+angles_deg = [-30, -20, -10, 0, 10, 20, 30]
+for deg in angles_deg:
+    rad = np.deg2rad(deg)
+    px = float(array_center[0] + focal_distance * np.sin(rad))
+    pz = float(array_center[2] + focal_distance * np.cos(rad))
+    solver.add_probe(f"arc_{deg:+d}deg", position=(px, float(array_center[1]), pz))
+
+duration = 6e-5  # 60 microseconds (90 mm travel in water)
+num_steps = int(np.ceil(duration / solver.dt))
+
+print(f"Grid: {solver.grid.shape}")
+print(f"Array: {n_elements} elements, pitch = {element_pitch * 1e3:.2f} mm")
+print(f"Frequency: {frequency / 1e3:.0f} kHz (wavelength: {wavelength * 1e3:.2f} mm)")
+print(f"Target steering angle: +{steering_angle_deg:.1f} deg (max delay: {delays.max() * 1e6:.2f} us)")
+print(f"Timestep: {solver.dt:.2e} s ({num_steps} steps)")
+
+solver.run(duration=duration, output_file="results.h5")
+
+peaks = {
+    deg: float(np.max(np.abs(solver.get_probe_data(f"arc_{deg:+d}deg")[f"arc_{deg:+d}deg"])))
+    for deg in angles_deg
+}
+best_deg = max(peaks, key=lambda d: peaks[d])
+print(f"Measured peak beam direction on 4.5 cm arc: {best_deg:+d} deg ({peaks[best_deg]:.1f} Pa)")

@@ -1,108 +1,91 @@
 """
 Acoustic Lens Focusing
-=======================
+======================
 
-This example demonstrates acoustic strata_fdtd lens design:
-- Graded index strata_fdtd lens
-- Plane wave to focused beam conversion
-- Focal point analysis
-- Beam width measurement
-
-Estimated runtime: ~3 minutes on modern laptop
-Output size: ~150 MB
+This example demonstrates a concentric stepped-index (GRIN) acoustic
+metamaterial lens in strata_fdtd v0.2:
+- Three concentric Cylindrical refractive zones built with CSG Difference
+  and MaterializedGeometry (slower phase speed on-axis delays the central
+  wavefront so a planar wave converges to a downstream focus)
+- Planar GaussianPulse incident wave (source_type="plane")
+- Axial and transverse probe arrays measuring focal gain and beam width
 """
 
-from strata_fdtd import UniformGrid, Scene, PlaneWaveSource, FDTDSolver, GradedMaterial
 import numpy as np
 
-# Create uniform grid
-# Shape: 200 x 200 x 150 cells
-# Resolution: 0.5 mm per cell
-# Total domain: 10 cm x 10 cm x 7.5 cm
+from strata_fdtd import (
+    Box,
+    Cylinder,
+    Difference,
+    FDTDSolver,
+    GaussianPulse,
+    PML,
+    UniformGrid,
+)
+from strata_fdtd.geometry import MaterializedGeometry
+from strata_fdtd.materials import SimpleMaterial
+
+# Uniform grid: 200 x 200 x 150 cells @ 0.5 mm -> 10 cm x 10 cm x 7.5 cm
 grid = UniformGrid(
     shape=(200, 200, 150),
-    resolution=0.5e-3  # 0.5 mm
+    resolution=0.5e-3,  # 0.5 mm
 )
 
-# Create scene
-scene = Scene(grid)
+# Concentric 3-zone stepped-index GRIN lens centered at (50, 50, 30) mm, thickness 12 mm
+domain = Box(center=(0.05, 0.05, 0.0375), size=(0.10, 0.10, 0.075))
+z_p1 = (0.05, 0.05, 0.024)
+z_p2 = (0.05, 0.05, 0.036)
 
-# Define graded-index lens
-# Lens diameter: 4 cm
-# Lens thickness: 2 cm
-# Speed of sound varies from 343 m/s (edge) to 500 m/s (center)
-# This creates focusing effect
+cyl_outer = Cylinder(p1=z_p1, p2=z_p2, radius=0.024)
+cyl_mid = Cylinder(p1=z_p1, p2=z_p2, radius=0.016)
+cyl_core = Cylinder(p1=z_p1, p2=z_p2, radius=0.008)
 
-lens_center = np.array([0.05, 0.05, 0.0375])  # Center of domain
-lens_radius = 0.02  # 2 cm radius
-lens_thickness = 0.01  # 1 cm half-thickness
+# Matched-impedance effective metamaterial rings (n_eff > 1 toward axis)
+mat_outer = SimpleMaterial(name="grin_outer", _rho=1.35, _c=305.0)
+mat_mid = SimpleMaterial(name="grin_mid", _rho=1.55, _c=265.0)
+mat_core = SimpleMaterial(name="grin_core", _rho=1.80, _c=230.0)
 
-def lens_region(x, y, z):
-    """Define lens region with graded index"""
-    r = np.sqrt((x - lens_center[0])**2 + (y - lens_center[1])**2)
-    z_dist = abs(z - lens_center[2])
-    return (r <= lens_radius) and (z_dist <= lens_thickness)
+lens_geometry = MaterializedGeometry(domain)
+lens_geometry.set_material(Difference(cyl_outer, cyl_mid), mat_outer)
+lens_geometry.set_material(Difference(cyl_mid, cyl_core), mat_mid)
+lens_geometry.set_material(cyl_core, mat_core)
 
-def sound_speed_profile(x, y, z):
-    """Graded sound speed - slower at edges for focusing"""
-    r = np.sqrt((x - lens_center[0])**2 + (y - lens_center[1])**2)
-    # Parabolic profile: faster in center
-    r_normalized = r / lens_radius
-    c = 343 + 157 * (1 - r_normalized**2)  # 343 to 500 m/s
-    return c
+solver = FDTDSolver(grid=grid)
+solver.set_geometry(lens_geometry)
+solver.add_boundary(PML(depth=12))
 
-# Add graded material
-lens_material = GradedMaterial(
-    sound_speed_func=sound_speed_profile,
-    density=1.2  # Air density
+# Planar 40 kHz incident wave launched at z-index 20 (z = 10 mm, before the lens)
+frequency = 40e3
+source = GaussianPulse(
+    position={"axis": 2, "index": 20},
+    frequency=frequency,
+    bandwidth=0.4 * frequency,
+    amplitude=1000.0,
+    source_type="plane",
 )
-scene.add_material(
-    material=lens_material,
-    region=lens_region
-)
+solver.add_source(source)
 
-# Add plane wave source from left
-# Frequency: 40 kHz
-source = PlaneWaveSource(
-    frequency=40e3,  # 40 kHz
-    direction=(0, 0, 1),  # Propagating in +z direction
-    amplitude=1000,  # 1000 Pa
-    position=(0.05, 0.05, 0.01)  # Starts before lens
-)
-scene.add_source(source)
+# Axial probes downstream of the lens
+solver.add_probe("axial_42mm", position=(0.050, 0.050, 0.042))
+solver.add_probe("axial_50mm_focus", position=(0.050, 0.050, 0.050))
+solver.add_probe("axial_58mm", position=(0.050, 0.050, 0.058))
 
-# Add probe array to measure focal region
-# Probes along beam axis past the lens
-probe_positions = [
-    (0.05, 0.05, 0.045),  # Just after lens
-    (0.05, 0.05, 0.050),  # Expected focal point
-    (0.05, 0.05, 0.055),  # Past focal point
-    (0.05, 0.05, 0.060),  # Far field
-]
+# Transverse probes across the focal plane (z = 50 mm)
+solver.add_probe("transverse_minus_15mm", position=(0.035, 0.050, 0.050))
+solver.add_probe("transverse_minus_8mm", position=(0.042, 0.050, 0.050))
+solver.add_probe("transverse_plus_8mm", position=(0.058, 0.050, 0.050))
+solver.add_probe("transverse_plus_15mm", position=(0.065, 0.050, 0.050))
 
-# Also add transverse probes at focal plane
-for offset in [-0.01, -0.005, 0, 0.005, 0.01]:
-    scene.add_probe(position=(0.05 + offset, 0.05, 0.050))
+duration = 2.6e-4  # 260 microseconds (~89 mm travel in air)
+num_steps = int(np.ceil(duration / solver.dt))
 
-for pos in probe_positions:
-    scene.add_probe(position=pos)
-
-# Create solver
-solver = FDTDSolver(
-    grid=grid,
-    scene=scene,
-    duration=1.5e-4,  # 150 microseconds
-    pml_thickness=15  # 15-cell PML boundary
-)
-
-# Print simulation info
 print(f"Grid: {solver.grid.shape}")
-print(f"Lens diameter: {lens_radius*2*1000:.1f} mm")
-print(f"Source frequency: {source.frequency/1e3:.1f} kHz")
-print(f"Wavelength in air: {343/source.frequency*1000:.2f} mm")
-print(f"Timestep: {solver.dt:.2e} s")
-print(f"Number of steps: {solver.num_steps}")
-print(f"Expected runtime: ~{solver.estimate_runtime():.0f} seconds")
+print("Lens outer diameter: 48.0 mm (3 concentric GRIN zones)")
+print(f"Source frequency: {frequency / 1e3:.1f} kHz (wavelength in air: {solver.c / frequency * 1e3:.2f} mm)")
+print(f"Timestep: {solver.dt:.2e} s ({num_steps} steps)")
 
-# Note: This script is designed to be executed by fdtd-compute CLI
-# Example: fdtd-compute acoustic-lens.py
+solver.run(duration=duration, output_file="results.h5")
+
+focus_peak = float(np.max(np.abs(solver.get_probe_data("axial_50mm_focus")["axial_50mm_focus"])))
+wing_peak = float(np.max(np.abs(solver.get_probe_data("transverse_plus_15mm")["transverse_plus_15mm"])))
+print(f"Focal peak @ z=50 mm: {focus_peak:.1f} Pa (off-axis +/-15 mm: {wing_peak:.1f} Pa)")
