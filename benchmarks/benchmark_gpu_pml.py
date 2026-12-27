@@ -29,19 +29,15 @@ import json
 import sys
 import time
 from dataclasses import dataclass, asdict
-from pathlib import Path
 
 import numpy as np
 
-# Add src to path
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
-
-from strata_fdtd.fdtd_gpu import (
-    GPUFDTDSolver,
+from strata_fdtd import (
     BatchedGPUFDTDSolver,
+    GPUFDTDSolver,
     has_gpu_support,
-    get_gpu_info,
 )
+from strata_fdtd.core.solver_gpu import get_gpu_info
 
 
 @dataclass
@@ -100,11 +96,6 @@ def run_single_band_benchmark(
     Returns:
         SingleBandResult with timing and throughput data
     """
-    try:
-        import torch
-    except ImportError:
-        raise ImportError("PyTorch required for GPU benchmarks")
-
     solver = GPUFDTDSolver(
         shape=shape,
         resolution=1e-3,
@@ -119,8 +110,7 @@ def run_single_band_benchmark(
         solver.step()
 
     # Ensure GPU synchronization
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     # Benchmark
     start = time.perf_counter()
@@ -128,8 +118,7 @@ def run_single_band_benchmark(
         solver.step()
 
     # Synchronize before stopping timer
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     elapsed = time.perf_counter() - start
 
@@ -172,11 +161,6 @@ def run_batched_benchmark(
     Returns:
         BatchedResult with timing and throughput data
     """
-    try:
-        import torch
-    except ImportError:
-        raise ImportError("PyTorch required for GPU benchmarks")
-
     # Create bands with different frequencies
     bands = []
     for i in range(n_bands):
@@ -196,8 +180,7 @@ def run_batched_benchmark(
         solver.step()
 
     # Ensure GPU synchronization
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     # Benchmark
     start = time.perf_counter()
@@ -205,8 +188,7 @@ def run_batched_benchmark(
         solver.step()
 
     # Synchronize before stopping timer
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     elapsed = time.perf_counter() - start
 
@@ -553,8 +535,8 @@ def main():
 
     # Check GPU support
     if not has_gpu_support():
-        print("\nERROR: GPU (MPS) support not available")
-        print("This benchmark requires PyTorch with MPS backend (Apple Silicon)")
+        print("\nERROR: GPU (MPS or CUDA) support not available")
+        print("Requires PyTorch with an MPS (Apple Silicon) or CUDA (NVIDIA) backend")
         return 1
 
     gpu_info = get_gpu_info()

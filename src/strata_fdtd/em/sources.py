@@ -25,6 +25,13 @@ if TYPE_CHECKING:
 _COMPONENTS = {"x": 0, "y": 1, "z": 2}
 
 
+def _off_conductor(solver: EMFDTDSolver, component: int) -> NDArray[np.bool_]:
+    """Where an E component is free, i.e. not tangential on a conducting face."""
+    free = np.zeros(solver.shape, bool)
+    free[solver._e_interior[component]] = True
+    return free
+
+
 @dataclass(frozen=True)
 class GaussianPulse:
     """Gaussian-modulated sine, the pulse the acoustic solver uses.
@@ -84,9 +91,11 @@ class ElectricDipole:
     def bind(self, solver: EMFDTDSolver) -> None:
         self._component = _COMPONENTS[self.component]
         self._cell = solver.cell(self.position)
+        self._driven = bool(_off_conductor(solver, self._component)[self._cell])
 
     def inject(self, solver: EMFDTDSolver, value: float) -> None:
-        solver.D[self._component][self._cell] -= value
+        if self._driven:
+            solver.D[self._component][self._cell] -= value
 
 
 @dataclass
@@ -110,7 +119,9 @@ class CurrentSheet:
             raise ValueError("A sheet's current must flow across its normal")
         self._component = _COMPONENTS[self.component]
         a = _COMPONENTS[self.axis]
-        i = solver.cell((self.position,))[a]
+        point = [0.0, 0.0, 0.0]
+        point[a] = self.position
+        i = solver.cell(tuple(point))[a]
         self._sheet = tuple(i if b == a else slice(None) for b in range(3))
         self._profile = np.ones(solver.shape)
         if self.width is not None:
@@ -119,9 +130,9 @@ class CurrentSheet:
                 if b != a:
                     along = (np.arange(solver.shape[b]) + 0.5) * solver.dx
                     offset = along - along[solver.shape[b] // 2]
-                    distance += offset**2
+                    distance += (offset**2).reshape([-1 if d == b else 1 for d in range(3)])
             self._profile = np.exp(-distance / self.width**2)
-        self._profile = self._profile[self._sheet]
+        self._profile = (self._profile * _off_conductor(solver, self._component))[self._sheet]
 
     def inject(self, solver: EMFDTDSolver, value: float) -> None:
         solver.D[self._component][self._sheet] -= value * self._profile

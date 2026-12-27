@@ -100,8 +100,80 @@ def test_faster_medium_lowers_the_timestep_and_only_before_use():
     solver.set_material(Dielectric("fast", eps_r=eps_r), np.ones(solver.shape, bool))
     assert solver.dt == pytest.approx(0.95 * 1e-3 * np.sqrt(eps_r) / C_0)
     solver.step()
-    with pytest.raises(RuntimeError, match="smaller timestep"):
+    with pytest.raises(RuntimeError, match="before stepping"):
         solver.set_material(Dielectric("faster", eps_r=0.2), np.ones(solver.shape, bool))
+
+
+def test_interface_of_equal_speed_media_is_stable():
+    """eps of one side pairs with mu of the other across the interface."""
+    solver = EMFDTDSolver(
+        shape=(64, 1, 1), resolution=1e-3, background=Dielectric("e", eps_r=4.0)
+    )
+    mask = np.zeros(solver.shape, bool)
+    mask[32:] = True
+    solver.set_material(Dielectric("m", mu_r=4.0), mask)
+    assert solver.dt == pytest.approx(0.95 * 1e-3 / C_0)
+    solver.add_source(ElectricDipole("z", (32e-3,), lambda t: float(t < solver.dt)))
+    solver.step()
+    initial = np.abs(solver.E).max()
+    for _ in range(3000):
+        solver.step()
+        assert np.abs(solver.E).max() < 3 * initial
+
+
+def test_refused_material_leaves_the_solver_unchanged():
+    solver = EMFDTDSolver(shape=(100, 1, 1), resolution=1e-3)
+    solver.add_boundary(EMPML())
+    everywhere = np.ones(solver.shape, bool)
+    eps, ids, dt = solver.eps.copy(), solver._material_id.copy(), solver.dt
+    with pytest.raises(RuntimeError, match="smaller timestep"):
+        solver.set_material(Dielectric("fast", eps_r=0.5), everywhere)
+    np.testing.assert_array_equal(solver.eps, eps)
+    np.testing.assert_array_equal(solver._material_id, ids)
+    assert solver.dt == dt
+    solver.step()
+    with pytest.raises(RuntimeError, match="before stepping"):
+        solver.set_material(VACUUM, ~everywhere)
+    solver.reset()
+    solver.set_material(Dielectric("glass", eps_r=2.0), everywhere)
+
+
+@pytest.mark.parametrize(
+    "material",
+    [
+        Dielectric("conductor", sigma=1.0),
+        Dielectric("debye", poles=(DebyePole(2.0, 1e-11),)),
+    ],
+)
+def test_dispersive_background_matches_filling_the_grid(material):
+    def run(**kwargs):
+        solver = EMFDTDSolver(shape=(32, 1, 1), resolution=1e-3, **kwargs)
+        if not kwargs:
+            solver.set_material(material, np.ones(solver.shape, bool))
+        solver.add_source(ElectricDipole("x", (16e-3,), lambda t: float(t < solver.dt)))
+        solver.run(steps=21)
+        return solver.E
+
+    filled = run()
+    np.testing.assert_allclose(run(background=material), filled, rtol=1e-12)
+    assert np.abs(filled).max() > 0
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: DebyePole(1.0, -1e-11),
+        lambda: DebyePole(1.0, 0.0),
+        lambda: DebyePole(np.nan, 1e-11),
+        lambda: LorentzPole(1.0, 1e11, -1e10),
+        lambda: LorentzPole(1.0, -1e11, 1e10),
+        lambda: LorentzPole(1.0, np.inf, 1e10),
+        lambda: Dielectric(sigma=np.nan),
+    ],
+)
+def test_unphysical_parameters_are_refused(make):
+    with pytest.raises(ValueError):
+        make()
 
 
 def test_cell_lookup_puts_exact_positions_in_their_cell():
@@ -116,6 +188,8 @@ def test_invalid_setup_is_refused():
         EMFDTDSolver(shape=(0, 1, 1), resolution=1e-3)
     with pytest.raises(ValueError):
         EMFDTDSolver(shape=(10, 10, 10), resolution=1e-3, courant=1.2)
+    with pytest.raises(ValueError, match="at least one axis"):
+        EMFDTDSolver(shape=(1, 1, 1), resolution=1e-3)
     with pytest.raises(ValueError, match="amplify"):
         Dielectric("gain", poles=(LorentzPole(-0.5, 2e9, 1e8),))
     with pytest.raises(ValueError, match="across"):
@@ -163,6 +237,20 @@ def test_plane_wave_impedance_is_that_of_vacuum():
     )
     assert np.abs(probe.E[:, :2]).max() == 0
     assert np.abs(probe.H[:, [0, 2]]).max() == 0
+
+
+def test_h_at_t_lines_up_with_the_earlier_samples():
+    dx = C_0 / F0 / 20
+    solver = EMFDTDSolver(shape=(400, 1, 1), resolution=dx)
+    solver.add_boundary(EMPML(depth=10))
+    solver.add_source(CurrentSheet("z", "x", 50 * dx, GaussianPulse(F0, bandwidth=F0)))
+    left = solver.add_probe("left", (250 * dx,))
+    right = solver.add_probe("right", (251 * dx,))
+    solver.run(duration=10e-9)
+    # Hy sits half a cell beyond Ez, so bring E to the same point
+    E = 0.5 * (left.E[:, 2] + right.E[:, 2])
+    H = -ETA_0 * left.H_at_t[:, 1]
+    assert np.abs(H - E[:-1]).max() < 0.1 * np.abs(H - E[1:]).max()
 
 
 def test_pml_absorbs_a_pulse():
@@ -404,11 +492,14 @@ def test_closed_lossless_box_keeps_its_energy():
     dx = C_0 / F0 / 20
     shape = (40, 32, 24)
     solver = EMFDTDSolver(shape=shape, resolution=dx)
-    axes = [np.arange(n) + 0.5 for n in shape]
-    mode = np.sin(np.pi * axes[0][:, None, None] / shape[0])
-    mode = mode * np.sin(np.pi * axes[1][None, :, None] / shape[1])
-    mode = mode * np.sin(np.pi * axes[2][None, None, :] / shape[2])
+    # TM110: Ez sits on integer nodes in x and y, zero on the conducting faces
+    mode = np.sin(np.pi * np.arange(shape[0]) / shape[0])[:, None, None]
+    mode = mode * np.sin(np.pi * np.arange(shape[1]) / shape[1])[None, :, None]
     solver.E[2] = mode
+    solver.D[:] = solver.eps * solver.E
+    initial = solver.compute_energy()
+    solver.step()
+    assert solver.compute_energy() == pytest.approx(initial, rel=0.05)
     energies = []
     for _ in range(300):
         for _ in range(10):
@@ -417,7 +508,7 @@ def test_closed_lossless_box_keeps_its_energy():
     energies = np.array(energies)
     first, last = energies[:150].mean(), energies[-150:].mean()
     assert last == pytest.approx(first, rel=0.005)
-    assert energies.max() < 1.1 * first
+    np.testing.assert_allclose(energies, initial, rtol=0.05)
 
 
 def test_materials_never_add_energy():
@@ -430,7 +521,10 @@ def test_materials_never_add_energy():
     solver.set_material(
         Dielectric("l", poles=(LorentzPole(1.0, 2e10, 1e9),)), rng.random(shape) < 0.5
     )
-    solver.E[:] = rng.standard_normal(solver.E.shape)
+    for c in range(3):
+        inside = solver._e_interior[c]
+        solver.E[c][inside] = rng.standard_normal(solver.E[c][inside].shape)
+    solver.D[:] = solver.eps * solver.E
     energies = []
     for _ in range(3000):
         solver.step()
@@ -456,6 +550,81 @@ def test_line_source_in_2d_spreads_cylindrically(component):
     assert np.sqrt(near_energy / far_energy) == pytest.approx(np.sqrt(2), rel=0.05)
     others = [0, 1] if component == "z" else [2]
     assert np.abs(solver.E[others]).max() == 0
+
+
+def test_current_sheet_lies_on_its_own_axis():
+    shape = (9, 8, 7)
+    for a, axis in enumerate("xyz"):
+        solver = EMFDTDSolver(shape=shape, resolution=1e-3)
+        component = "xyz"[(a + 1) % 3]
+        solver.add_source(CurrentSheet(component, axis, 4e-3, lambda t: 1.0, width=3e-3))
+        solver.step()
+        driven = np.nonzero(solver.D[(a + 1) % 3])
+        assert set(driven[a]) == {4}
+        # the beam falls off along both transverse axes
+        plane = np.abs(np.take(solver.D[(a + 1) % 3], 4, axis=a))
+        centre = tuple(n // 2 for n in plane.shape)
+        for b in range(2):
+            off = list(centre)
+            off[b] += 2
+            assert 0 < plane[tuple(off)] < plane[centre]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        CurrentSheet("z", "x", 4e-3, lambda t: 1.0),
+        CurrentSheet("z", "x", 4e-3, lambda t: 1.0, width=3e-3),
+        CurrentSheet("z", "y", 0.0, lambda t: 1.0),
+        ElectricDipole("z", (4e-3, 0.0), lambda t: 1.0),
+    ],
+)
+def test_sources_do_not_drive_the_conducting_wall(source):
+    solver = EMFDTDSolver(shape=(9, 8, 1), resolution=1e-3)
+    solver.add_source(source)
+    solver.run(steps=3)
+    assert np.abs(solver.E[2][0]).max() == 0
+    assert np.abs(solver.E[2][:, 0]).max() == 0
+
+
+def test_solvers_sharing_a_boundary_and_a_source_stay_independent():
+    layer = EMPML(depth=5)
+    sheet = CurrentSheet("z", "x", 30e-3, GaussianPulse(F0))
+
+    def build(dx):
+        solver = EMFDTDSolver(shape=(64, 1, 1), resolution=dx)
+        solver.add_boundary(layer)
+        solver.add_source(sheet)
+        return solver
+
+    first = build(1e-3)
+    second = build(2e-3)
+    first.run(steps=200)
+    alone = EMFDTDSolver(shape=(64, 1, 1), resolution=1e-3)
+    alone.add_boundary(EMPML(depth=5))
+    alone.add_source(CurrentSheet("z", "x", 30e-3, GaussianPulse(F0)))
+    alone.run(steps=200)
+    np.testing.assert_array_equal(first.E, alone.E)
+    assert second._boundaries[0] is not first._boundaries[0]
+    assert all(not psi.any() for psi in second._boundaries[0]._layers[0]["e"]["psi"])
+
+
+def test_measurement_in_a_glass_background():
+    """Identical probes measured against themselves: no reflection, unit transmission."""
+    glass = Dielectric("glass", eps_r=4.0)
+    dx = C_0 / F0 / 40
+    solver = EMFDTDSolver(shape=(600, 1, 1), resolution=dx, background=glass)
+    solver.add_boundary(EMPML())
+    solver.add_source(CurrentSheet("z", "x", 20 * dx, GaussianPulse(F0, bandwidth=F0)))
+    probes = [solver.add_probe(name, (i * dx,)) for name, i in (("a", 100), ("b", 300))]
+    solver.run(duration=4e-9)
+    index = np.full(len(probes[0].t) // 2, 2.0)
+    freqs, r, t = measure_slab(
+        solver, *probes, *probes, front=200 * dx, thickness=None, index=index
+    )
+    band = in_band(freqs)
+    np.testing.assert_allclose(r[band], 0, atol=1e-12)
+    np.testing.assert_allclose(t[band], 1, atol=1e-9)
 
 
 def test_snapshots_and_reset():

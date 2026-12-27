@@ -41,12 +41,28 @@ class Pole(Protocol):
     def blocks(self) -> tuple[NDArray[np.float64], list[float], list[float]]: ...
 
 
+def _check_pole(pole, positive: tuple[str, ...], nonnegative: tuple[str, ...]) -> None:
+    """Raise ValueError for a pole that is not finite or would add energy."""
+    for name in positive + nonnegative:
+        value = getattr(pole, name)
+        strict = name in positive
+        if not (np.isfinite(value) and (value > 0 if strict else value >= 0)):
+            raise ValueError(
+                f"{type(pole).__name__}: {name} must be finite and "
+                f"{'> 0' if strict else '>= 0'}, got {value:g}; "
+                "otherwise the pole could amplify the field"
+            )
+
+
 @dataclass(frozen=True)
 class DebyePole:
     """Relaxation pole, chi(w) = delta_chi / (1 + i w tau), as in polar liquids."""
 
     delta_chi: float
     tau: float
+
+    def __post_init__(self) -> None:
+        _check_pole(self, positive=("tau",), nonnegative=("delta_chi",))
 
     def susceptibility(self, omega) -> NDArray[np.complexfloating]:
         return self.delta_chi / (1 + 1j * np.asarray(omega) * self.tau)
@@ -62,6 +78,9 @@ class LorentzPole:
     delta_chi: float
     omega_0: float
     gamma: float
+
+    def __post_init__(self) -> None:
+        _check_pole(self, positive=("omega_0",), nonnegative=("delta_chi", "gamma"))
 
     def susceptibility(self, omega) -> NDArray[np.complexfloating]:
         omega = np.asarray(omega)
@@ -104,6 +123,8 @@ class Dielectric:
     poles: tuple[Pole, ...] = ()
 
     def __post_init__(self) -> None:
+        if not np.isfinite([self.eps_r, self.mu_r, self.sigma]).all():
+            raise ValueError(f"Medium '{self.name}': eps_r, mu_r and sigma must be finite")
         if self.eps_r <= 0 or self.mu_r <= 0:
             raise ValueError(f"Medium '{self.name}': eps_r and mu_r must be positive")
         if self.sigma < 0:

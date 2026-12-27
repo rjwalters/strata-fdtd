@@ -11,7 +11,7 @@ Example:
     >>> from strata_fdtd.em import EMFDTDSolver, EMPML, CurrentSheet, GaussianPulse
     >>> solver = EMFDTDSolver(shape=(200, 1, 1), resolution=1e-3)
     >>> solver.add_boundary(EMPML())
-    >>> solver.add_source(CurrentSheet("z", 100e-3, GaussianPulse(10e9)))
+    >>> solver.add_source(CurrentSheet("z", "x", 100e-3, GaussianPulse(10e9)))
 """
 
 from strata_fdtd.em.analytic import fresnel_coefficients, numerical_wavenumber, slab_coefficients

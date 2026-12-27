@@ -20,7 +20,10 @@ Leapfrog update, with D the electric displacement:
 
 where P sums the pole responses of the medium, see ``materials.py``.
 
-Stability: dt <= 1 / (c_max sqrt(sum over axes wider than one cell of 1/dx^2)).
+Stability: dt <= sqrt(eps_min mu_min / sum over axes wider than one cell of
+1/dx^2), with the smallest permittivity and the smallest permeability on the
+grid taken separately: E and H are staggered, so the update at an interface
+pairs the permittivity of one cell with the permeability of its neighbour.
 
 Example:
     >>> from strata_fdtd.em import EMFDTDSolver, CurrentSheet, GaussianPulse, EMPML
@@ -34,6 +37,8 @@ Example:
 """
 
 from __future__ import annotations
+
+import copy
 
 import numpy as np
 from numpy.typing import NDArray
@@ -60,7 +65,7 @@ class Probe:
 
     The Yee scheme keeps E at integer steps and H at half steps, so ``E`` is
     sampled at ``t`` and ``H`` at ``t - dt / 2``; ``H_at_t`` averages adjacent
-    H samples onto ``t[1:]``.
+    H samples onto ``t[:-1]``.
 
     Example:
         >>> probe = solver.add_probe("after the slab", (20e-3,))
@@ -86,7 +91,7 @@ class Probe:
 
     @property
     def H_at_t(self) -> NDArray[np.float64]:
-        """Magnetic field averaged onto the integer steps, shape (steps - 1, 3), at ``t[1:]``."""
+        """Magnetic field averaged onto the integer steps, shape (steps - 1, 3), at ``t[:-1]``."""
         H = self.H
         return 0.5 * (H[:-1] + H[1:])
 
@@ -157,6 +162,8 @@ class EMFDTDSolver:
     ):
         if len(shape) != 3 or any(int(n) < 1 for n in shape):
             raise ValueError(f"shape must be three positive integers, got {shape}")
+        if all(int(n) == 1 for n in shape):
+            raise ValueError("shape needs at least one axis wider than one cell")
         if resolution <= 0:
             raise ValueError("resolution must be positive")
         if not 0 < courant <= 1:
@@ -209,9 +216,15 @@ class EMFDTDSolver:
         self._dt = self._stable_timestep()
         self._set_coefficients()
 
-    def _stable_timestep(self) -> float:
-        """Largest stable timestep from the fastest medium and the live axes."""
-        c_max = 1.0 / np.sqrt((self.eps * self.mu).min())
+    def _stable_timestep(self, eps=None, mu=None) -> float:
+        """Largest stable timestep for the media and the live axes.
+
+        The minima are independent: a cell's permittivity couples to the
+        neighbouring cell's permeability.
+        """
+        eps = self.eps if eps is None else eps
+        mu = self.mu if mu is None else mu
+        c_max = 1.0 / np.sqrt(eps.min() * mu.min())
         live = sum(1.0 / self.dx**2 for n in self.shape if n > 1)
         return self.courant / (c_max * np.sqrt(live))
 
@@ -278,37 +291,46 @@ class EMFDTDSolver:
     def set_material(self, material: Dielectric, mask: NDArray[np.bool_]) -> None:
         """Fill the cells of a boolean ``mask`` with a ``Dielectric``.
 
-        Materials faster than the background reduce the timestep, so set
-        them before adding boundaries or stepping, as for acoustic materials.
+        Set material regions before stepping (or after ``reset()``): the fields
+        and pole states belong to the media they were computed in. Materials
+        that need a smaller timestep must also come before any boundary. A
+        refused call leaves the solver unchanged.
         """
         mask = np.asarray(mask, dtype=bool)
         if mask.shape != self.shape:
             raise ValueError(f"Mask shape {mask.shape} doesn't match solver shape {self.shape}")
-        material_id = self._ids.get(material)
-        if material_id is None:
-            material_id = len(self._materials)
-            if material_id > 255:
-                raise ValueError("Maximum of 255 materials reached")
-            self._materials[material_id] = material
-            self._ids[material] = material_id
+        if self._step_count:
+            raise RuntimeError("Set material regions before stepping, or call reset() first")
+        material_id = self._ids.get(material, len(self._materials))
+        if material_id > 255:
+            raise ValueError("Maximum of 256 materials reached")
+        eps, mu = self.eps.copy(), self.mu.copy()
+        eps[mask] = material.eps_inf
+        mu[mask] = material.mu
+        limit = self._stable_timestep(eps, mu)
+        if limit < self._dt and self._boundaries:
+            raise RuntimeError(
+                "This material needs a smaller timestep. Set material regions before "
+                "adding boundaries."
+            )
+
+        self._materials[material_id] = material
+        self._ids[material] = material_id
         self._material_id[mask] = material_id
-        self.eps[mask] = material.eps_inf
-        self.mu[mask] = material.mu
+        self.eps, self.mu = eps, mu
         self._ade = None
-        limit = self._stable_timestep()
-        if limit < self._dt:
-            if self._step_count or self._boundaries:
-                raise RuntimeError(
-                    "This material needs a smaller timestep. Set material regions before "
-                    "adding boundaries and before stepping."
-                )
-            self._dt = limit
+        self._dt = min(self._dt, limit)
         self._set_coefficients()
 
     def add_source(self, source: ElectricDipole | CurrentSheet) -> None:
-        """Add an electric current density source."""
-        source.bind(self)
-        self._sources.append(source)
+        """Add an electric current density source.
+
+        The solver keeps its own bound copy, so one source may drive several
+        solvers. Current impressed on the conducting outer faces is shorted out.
+        """
+        bound = copy.copy(source)
+        bound.bind(self)
+        self._sources.append(bound)
 
     def add_probe(self, name: str, position: tuple[float, ...]) -> Probe:
         """Record E and H in the cell at ``position`` (metres); returns the ``Probe``."""
@@ -317,10 +339,12 @@ class EMFDTDSolver:
         return probe
 
     def add_boundary(self, boundary: EMPML) -> None:
-        """Add an absorbing layer. Add it after any medium faster than the background,
-        which lowers the timestep the layer is fitted to."""
-        boundary.initialize(self)
-        self._boundaries.append(boundary)
+        """Add an absorbing layer. Add it after any medium that lowers the timestep,
+        which the layer is fitted to. The solver keeps its own copy of the layer,
+        with its own memory variables."""
+        layer = copy.copy(boundary)
+        layer.initialize(self)
+        self._boundaries.append(layer)
 
     def enable_snapshots(self, interval: int) -> None:
         """Keep a copy of E every ``interval`` steps in ``get_snapshots()``."""
@@ -330,9 +354,11 @@ class EMFDTDSolver:
         if self._ade is None:
             self._ade = []
             for material_id, material in self._materials.items():
-                if material_id == 0 or not material.is_dispersive:
+                if not material.is_dispersive:
                     continue
                 index = np.flatnonzero(self._material_id == material_id)
+                if not index.size:
+                    continue
                 for c in range(3):
                     self._ade.append(_ADEGroup(material, c, index, self._dt))
         return self._ade

@@ -29,6 +29,15 @@ solver.run(duration=4.5e-9)
 print(probe.E[:, 2])
 ```
 
+## Timestep
+
+The stability limit is `dt <= sqrt(eps_min mu_min / sum 1/dx^2)`, summed over
+the axes wider than one cell, with the smallest permittivity and permeability
+on the grid taken separately: at an interface the staggered update pairs one
+cell's permittivity with its neighbour's permeability. A grid that is a single
+cell on every axis is refused. Set material regions before stepping (or after
+`reset()`).
+
 ## Sources
 
 A source adds an electric current density `J` to the displacement update, so
@@ -38,7 +47,8 @@ it. `CurrentSheet(component, axis, position, waveform)` covers the plane
 `ElectricDipole(component, position, waveform)` sits in one Yee cell and is a
 point dipole in 3D, a line current in 2D and a sheet in 1D. The waveform is
 any callable of time: `GaussianPulse(frequency, bandwidth)` or
-`RampedSine(frequency, ramp)`.
+`RampedSine(frequency, ramp)`. Current impressed on the conducting outer faces,
+tangential to them, is shorted out.
 
 ## Materials
 
@@ -60,7 +70,8 @@ poles of the acoustic materials (`chi = dchi / (1 + i w tau)` for Debye,
 convention so a passive medium has a negative imaginary index. The solver
 keeps `D = eps_inf E + P` and integrates the poles with the trapezoidal rule,
 which keeps a passive pole passive: the timestep depends on `eps_inf` and `mu`
-alone. `Dielectric.refractive_index(w)` gives the analytic index for
+alone. Poles need finite parameters with `delta_chi >= 0`, `tau > 0`,
+`omega_0 > 0` and `gamma >= 0`. `Dielectric.refractive_index(w)` gives the analytic index for
 comparisons.
 
 ## Measuring against theory
@@ -72,7 +83,8 @@ slab's faces. The interface of the scheme sits half a cell before the first
 cell of a medium. `fresnel_coefficients`, `slab_coefficients` and
 `numerical_wavenumber` provide the analytic side; for two non-dispersive media
 `discrete_fresnel_coefficients` gives what the leapfrog scheme itself
-reflects, to a few 1e-4.
+reflects, to a few 1e-4. These three formulas are written in refractive
+indices or wavenumbers and hold only between media of equal permeability.
 
 ## Checks in the test suite
 

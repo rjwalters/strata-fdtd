@@ -16,6 +16,8 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
+from .materials import C_0
+
 
 def numerical_wavenumber(
     omega: float | NDArray[np.floating], dx: float, dt: float, c: float
@@ -36,7 +38,7 @@ def discrete_fresnel_coefficients(k1, k2):
     """Normal-incidence coefficients of the leapfrog scheme itself.
 
     With ``k1`` and ``k2`` the numerical wavenumbers of two non-dispersive
-    media times ``dx``, a plane wave meeting their interface reflects and
+    media of equal permeability times ``dx``, a plane wave meeting their interface reflects and
     transmits exactly these fractions (they tend to the Fresnel coefficients as
     ``dx`` tends to zero). The interface sits half a cell before the first
     node with the second medium.
@@ -52,7 +54,8 @@ def fresnel_coefficients(n1, n2):
     """Normal-incidence reflection and transmission of E from medium 1 into 2.
 
     ``r = (n1 - n2) / (n1 + n2)``, ``t = 2 n1 / (n1 + n2)``, with complex
-    refractive indices allowed.
+    refractive indices allowed. The two media must have the same permeability:
+    in general the coefficients depend on the wave impedances, not the indices.
     """
     n1, n2 = np.asarray(n1, dtype=complex), np.asarray(n2, dtype=complex)
     return (n1 - n2) / (n1 + n2), 2.0 * n1 / (n1 + n2)
@@ -63,7 +66,8 @@ def slab_coefficients(n0, n1, n2, phase):
 
     ``phase`` is ``exp(-i k1 d)`` for the propagation through the slab's
     thickness d; ``n0`` and ``n2`` are the media on either side. The result
-    is the two-interface sum of the Fresnel coefficients.
+    is the two-interface sum of the Fresnel coefficients, so it too assumes
+    the same permeability in all three media.
     """
     r01, t01 = fresnel_coefficients(n0, n1)
     r12, t12 = fresnel_coefficients(n1, n2)
@@ -101,8 +105,10 @@ def measure_slab(
     before its first cell, where the scheme puts the interface. With
     ``thickness`` the slab ends that far behind the front and the wave beyond
     travels in the reference medium; with ``thickness=None`` the medium fills
-    the rest of the grid and ``index`` gives its complex refractive index at
-    the returned angular frequencies. Phases the waves gather between probes
+    the rest of the grid and ``index`` gives its absolute complex refractive
+    index (relative to vacuum, as ``Dielectric.refractive_index`` returns) at
+    the returned angular frequencies; the reference medium is the solver's
+    background. Phases the waves gather between probes
     and faces are removed with the scheme's own wavenumber.
 
     Returns ``(frequencies, r, t)``, ``r`` referred to the front face and ``t``
@@ -118,15 +124,18 @@ def measure_slab(
     _, incident_before = spectrum(reference_before.E[:, component], dt)
     _, incident_after = spectrum(reference_after.E[:, component], dt)
     omega = 2 * np.pi * freqs
-    dx, c = solver.dx, solver.background.speed
-    k0 = numerical_wavenumber(omega, dx, dt, c)
+    dx = solver.dx
+
+    def wavenumber(n):
+        return numerical_wavenumber(omega, dx, dt, C_0 / n.real) + 1j * omega * n.imag / C_0
+
+    k0 = wavenumber(solver.background.refractive_index(omega))
     before = probe_before.cell[0] * dx
     after = probe_after.cell[0] * dx
     with np.errstate(divide="ignore", invalid="ignore"):
         r = (total_before - incident_before) / incident_before * np.exp(-2j * k0 * (before - front))
         if thickness is None:
-            index = np.asarray(index)
-            k1 = numerical_wavenumber(omega, dx, dt, c / index.real) + 1j * omega * index.imag / c
+            k1 = wavenumber(np.asarray(index))
             t = total_after / incident_after * np.exp(-1j * (k0 - k1) * (after - front))
         else:
             t = total_after / incident_after * np.exp(-1j * k0 * thickness)

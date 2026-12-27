@@ -545,7 +545,7 @@ solver.run(duration=4.5e-9)
 - **`EMPML(depth, axis, ...)`**: convolutional perfectly matched layer for `E` and `H`.
 - **`Dielectric(name, eps_r, mu_r, sigma, poles)`** with **`DebyePole(delta_chi, tau)`** and **`LorentzPole(delta_chi, omega_0, gamma)`**; `permittivity(omega)`, `refractive_index(omega)`. Library: `VACUUM`, `FUSED_SILICA`, `FR4`, `SILICON`, `WATER`.
 - **`CurrentSheet(component, axis, position, waveform, width)`**, **`ElectricDipole(component, position, waveform)`**, waveforms **`GaussianPulse(frequency, bandwidth)`** and **`RampedSine(frequency, ramp)`**.
-- **`Probe`**: `E` and `H` of shape `(steps, 3)` and times `t`; `H` is sampled at `t - dt / 2`, `H_at_t` is averaged onto `t[1:]`.
+- **`Probe`**: `E` and `H` of shape `(steps, 3)` and times `t`; `H` is sampled at `t - dt / 2`, `H_at_t` is averaged onto `t[:-1]`.
 
 **Helpers (`strata_fdtd.em.analytic`):**
 - **`measure_slab(solver, probe_before, probe_after, reference_before, reference_after, front=, thickness=, index=)`** → `(frequencies, r, t)` from two runs of one pulse.
