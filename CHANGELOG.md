@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
   `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
 - Porous and viscoelastic materials lose energy and match their models; they could amplify sound
+- The `benchmarks/` scripts import and run again: they used module names removed by the reorganization,
+  put `src/` ahead of an installed build's compiled kernels, and `benchmark_ade.py` built pole materials
+  the solver now refuses. A test now imports every script in CI
 
 ## [0.1.0] - 2024-12-14
 
