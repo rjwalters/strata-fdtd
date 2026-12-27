@@ -132,6 +132,12 @@ class UniformGrid:
         """Whether the grid has uniform spacing."""
         return True
 
+    @property
+    def num_cells(self) -> int:
+        """Total number of cells in the grid."""
+        nx, ny, nz = self.shape
+        return nx * ny * nz
+
     def physical_extent(self) -> tuple[float, float, float]:
         """Get physical domain size in meters.
 
@@ -296,6 +302,12 @@ class NonuniformGrid:
     def is_uniform(self) -> bool:
         """Whether the grid has uniform spacing."""
         return False
+
+    @property
+    def num_cells(self) -> int:
+        """Total number of cells in the grid."""
+        nx, ny, nz = self._shape
+        return nx * ny * nz
 
     @property
     def stretch_ratio(self) -> tuple[float, float, float]:

@@ -158,22 +158,35 @@ solver.add_source(GaussianPulse(position=(0.01, 0.01, 0.01), frequency=-500))
       .filter((file) => file.endsWith(".py"))
       .sort();
 
-    it("discovers all 9 bundled Python examples", () => {
+    it("discovers all 14 bundled Python examples", () => {
       expect(exampleFiles).toEqual([
+        "absorber-thickness-sweep.py",
         "acoustic-lens.py",
         "basic-pulse.py",
         "doppler-effect.py",
         "interference.py",
+        "noise-barrier.py",
         "nonuniform-grid.py",
         "phased-array.py",
         "pzt-transducer.py",
         "resonant-cavity.py",
+        "room-acoustics.py",
+        "sonic-crystal.py",
         "template.py",
+        "ultrasound-bscan.py",
       ]);
     });
 
     // These compute some positions, so the preview says what it cannot show.
-    const computesPositions = ["interference.py", "phased-array.py"];
+    const computesPositions = [
+      "absorber-thickness-sweep.py",
+      "interference.py",
+      "noise-barrier.py",
+      "phased-array.py",
+      "room-acoustics.py",
+      "sonic-crystal.py",
+      "ultrasound-bscan.py",
+    ];
 
     for (const filename of exampleFiles) {
       it(`validates and parses ${filename} without any errors or warnings`, async () => {

@@ -160,7 +160,7 @@ export function WaterfallPlot({
     ctx.scale(dpr, dpr);
 
     // Clear canvas
-    ctx.fillStyle = "hsl(var(--background))";
+    ctx.fillStyle = "var(--color-background)";
     ctx.fillRect(0, 0, dimensions.width, dimensions.height);
 
     const { magnitudes, numFrames, numBins, freqPerBin, minDb, maxDb } = waterfallData;
@@ -237,7 +237,7 @@ export function WaterfallPlot({
     }
 
     // Draw axes
-    ctx.fillStyle = "hsl(var(--muted-foreground))";
+    ctx.fillStyle = "var(--color-muted-foreground)";
     ctx.font = "10px sans-serif";
     ctx.textAlign = "center";
 
@@ -246,7 +246,7 @@ export function WaterfallPlot({
       (f) => f >= minFrequency && f <= effectiveMaxFreq
     );
 
-    ctx.strokeStyle = "hsl(var(--border))";
+    ctx.strokeStyle = "var(--color-border)";
     ctx.lineWidth = 1;
 
     for (const freq of freqTicks) {
@@ -267,7 +267,7 @@ export function WaterfallPlot({
 
     // Time indicator
     ctx.textAlign = "left";
-    ctx.fillStyle = "hsl(var(--muted-foreground))";
+    ctx.fillStyle = "var(--color-muted-foreground)";
     ctx.font = "9px sans-serif";
     ctx.fillText("← Time (newest front, oldest back)", MARGIN.left, MARGIN.top - 5);
 
@@ -285,7 +285,7 @@ export function WaterfallPlot({
 
     // Color bar labels
     ctx.textAlign = "left";
-    ctx.fillStyle = "hsl(var(--muted-foreground))";
+    ctx.fillStyle = "var(--color-muted-foreground)";
     ctx.font = "9px sans-serif";
     ctx.fillText(`${Math.round(maxDb)}dB`, colorBarX + colorBarWidth + 3, colorBarY + 4);
     ctx.fillText(
