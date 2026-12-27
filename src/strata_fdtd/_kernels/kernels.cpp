@@ -14,7 +14,7 @@
 #include "boundaries.hpp"
 #include "pml.hpp"
 #include "microphones.hpp"
-#include "ade.hpp"
+#include "material.hpp"
 
 namespace py = pybind11;
 
@@ -577,305 +577,42 @@ PYBIND11_MODULE(_kernels, m) {
     );
 
     // ==========================================================================
-    // ADE (Auxiliary Differential Equation) material kernels (Issue #139)
+    // Materials with their own density and bulk modulus
     // ==========================================================================
 
-    py::class_<fdtd::DebyePoleCoeffs>(m, "DebyePoleCoeffs",
-        "Coefficients for a Debye pole: J^{n+1} = alpha * J^n + beta * source")
-        .def(py::init<>())
-        .def_readwrite("alpha", &fdtd::DebyePoleCoeffs::alpha)
-        .def_readwrite("beta", &fdtd::DebyePoleCoeffs::beta);
-
-    py::class_<fdtd::LorentzPoleCoeffs>(m, "LorentzPoleCoeffs",
-        "Coefficients for a Lorentz pole: J^{n+1} = a*J^n + b*J^{n-1} + d*source")
-        .def(py::init<>())
-        .def_readwrite("a", &fdtd::LorentzPoleCoeffs::a)
-        .def_readwrite("b", &fdtd::LorentzPoleCoeffs::b)
-        .def_readwrite("d", &fdtd::LorentzPoleCoeffs::d);
-
-    py::class_<fdtd::ADEMaterialData::DebyePole>(m, "ADEDebyePole",
-        "Debye pole data for ADE material")
-        .def(py::init<>())
-        .def_readwrite("material_id", &fdtd::ADEMaterialData::DebyePole::material_id)
-        .def_readwrite("target", &fdtd::ADEMaterialData::DebyePole::target)
-        .def_readwrite("coeffs", &fdtd::ADEMaterialData::DebyePole::coeffs)
-        .def_readwrite("field_index", &fdtd::ADEMaterialData::DebyePole::field_index);
-
-    py::class_<fdtd::ADEMaterialData::LorentzPole>(m, "ADELorentzPole",
-        "Lorentz pole data for ADE material")
-        .def(py::init<>())
-        .def_readwrite("material_id", &fdtd::ADEMaterialData::LorentzPole::material_id)
-        .def_readwrite("target", &fdtd::ADEMaterialData::LorentzPole::target)
-        .def_readwrite("coeffs", &fdtd::ADEMaterialData::LorentzPole::coeffs)
-        .def_readwrite("field_index", &fdtd::ADEMaterialData::LorentzPole::field_index);
-
-    py::class_<fdtd::ADEMaterialData>(m, "ADEMaterialData",
-        "Pre-computed material data for native ADE kernels")
-        .def(py::init<>())
-        .def_readwrite("rho_inf", &fdtd::ADEMaterialData::rho_inf)
-        .def_readwrite("K_inf", &fdtd::ADEMaterialData::K_inf)
-        .def_readwrite("debye_poles", &fdtd::ADEMaterialData::debye_poles)
-        .def_readwrite("lorentz_poles", &fdtd::ADEMaterialData::lorentz_poles)
-        .def_readwrite("n_debye_fields", &fdtd::ADEMaterialData::n_debye_fields)
-        .def_readwrite("n_lorentz_fields", &fdtd::ADEMaterialData::n_lorentz_fields)
-        .def("has_materials", &fdtd::ADEMaterialData::has_materials)
-        .def("n_density_debye", &fdtd::ADEMaterialData::n_density_debye)
-        .def("n_modulus_debye", &fdtd::ADEMaterialData::n_modulus_debye)
-        .def("n_density_lorentz", &fdtd::ADEMaterialData::n_density_lorentz)
-        .def("n_modulus_lorentz", &fdtd::ADEMaterialData::n_modulus_lorentz);
-
-    m.def("update_ade_density_debye",
-        [](py::array_t<float, py::array::c_style>& J,
-           const py::array_t<float, py::array::c_style>& pressure,
-           const py::array_t<uint8_t, py::array::c_style>& material_id,
-           const fdtd::ADEMaterialData& material_data) {
-            auto shape = get_shape(pressure);
-            check_shapes_match(shape, get_shape(material_id), "pressure", "material_id");
-
-            float* J_ptr = static_cast<float*>(J.request().ptr);
-            const float* p_ptr = get_float_ptr_const(pressure, "pressure");
-            const uint8_t* mat_ptr = static_cast<const uint8_t*>(material_id.request().ptr);
-
-            fdtd::update_ade_density_debye(J_ptr, p_ptr, mat_ptr, material_data, shape);
+    m.def("material_gather",
+        [](const py::array_t<float, py::array::c_style>& field,
+           const py::array_t<int64_t, py::array::c_style>& index,
+           py::array_t<float, py::array::c_style>& out) {
+            if (index.size() != out.size()) throw std::runtime_error("material_gather: sizes differ");
+            fdtd::material_gather(field.data(), index.data(), out.mutable_data(), index.size());
         },
-        R"doc(
-        Update Debye auxiliary fields for density poles.
-
-        Args:
-            J: Debye auxiliary field array [n_fields * grid_size]
-            pressure: Pressure field (nx, ny, nz)
-            material_id: Per-cell material ID array (nx, ny, nz) uint8
-            material_data: Pre-computed ADEMaterialData
-        )doc",
-        py::arg("J"), py::arg("pressure"), py::arg("material_id"),
-        py::arg("material_data")
+        "Copy the listed values of a field",
+        py::arg("field").noconvert(), py::arg("index").noconvert(), py::arg("out").noconvert()
     );
 
-    m.def("update_ade_modulus_debye",
-        [](py::array_t<float, py::array::c_style>& J,
-           const py::array_t<float, py::array::c_style>& divergence,
-           const py::array_t<uint8_t, py::array::c_style>& material_id,
-           const fdtd::ADEMaterialData& material_data) {
-            auto shape = get_shape(divergence);
-            float* J_ptr = static_cast<float*>(J.request().ptr);
-            const float* div_ptr = get_float_ptr_const(divergence, "divergence");
-            const uint8_t* mat_ptr = static_cast<const uint8_t*>(material_id.request().ptr);
-
-            fdtd::update_ade_modulus_debye(J_ptr, div_ptr, mat_ptr, material_data, shape);
-        },
-        R"doc(
-        Update Debye auxiliary fields for modulus poles.
-
-        Args:
-            J: Debye auxiliary field array [n_fields * grid_size]
-            divergence: Velocity divergence field (nx, ny, nz)
-            material_id: Per-cell material ID array (nx, ny, nz) uint8
-            material_data: Pre-computed ADEMaterialData
-        )doc",
-        py::arg("J"), py::arg("divergence"), py::arg("material_id"),
-        py::arg("material_data")
-    );
-
-    m.def("update_ade_density_lorentz",
-        [](py::array_t<float, py::array::c_style>& J,
-           py::array_t<float, py::array::c_style>& J_prev,
-           const py::array_t<float, py::array::c_style>& pressure,
-           const py::array_t<uint8_t, py::array::c_style>& material_id,
-           const fdtd::ADEMaterialData& material_data) {
-            auto shape = get_shape(pressure);
-            float* J_ptr = static_cast<float*>(J.request().ptr);
-            float* J_prev_ptr = static_cast<float*>(J_prev.request().ptr);
-            const float* p_ptr = get_float_ptr_const(pressure, "pressure");
-            const uint8_t* mat_ptr = static_cast<const uint8_t*>(material_id.request().ptr);
-
-            fdtd::update_ade_density_lorentz(J_ptr, J_prev_ptr, p_ptr, mat_ptr, material_data, shape);
-        },
-        R"doc(
-        Update Lorentz auxiliary fields for density poles.
-
-        Args:
-            J: Current Lorentz auxiliary field array
-            J_prev: Previous Lorentz auxiliary field array
-            pressure: Pressure field (nx, ny, nz)
-            material_id: Per-cell material ID array
-            material_data: Pre-computed ADEMaterialData
-        )doc",
-        py::arg("J"), py::arg("J_prev"), py::arg("pressure"),
-        py::arg("material_id"), py::arg("material_data")
-    );
-
-    m.def("update_ade_modulus_lorentz",
-        [](py::array_t<float, py::array::c_style>& J,
-           py::array_t<float, py::array::c_style>& J_prev,
-           const py::array_t<float, py::array::c_style>& divergence,
-           const py::array_t<uint8_t, py::array::c_style>& material_id,
-           const fdtd::ADEMaterialData& material_data) {
-            auto shape = get_shape(divergence);
-            float* J_ptr = static_cast<float*>(J.request().ptr);
-            float* J_prev_ptr = static_cast<float*>(J_prev.request().ptr);
-            const float* div_ptr = get_float_ptr_const(divergence, "divergence");
-            const uint8_t* mat_ptr = static_cast<const uint8_t*>(material_id.request().ptr);
-
-            fdtd::update_ade_modulus_lorentz(J_ptr, J_prev_ptr, div_ptr, mat_ptr, material_data, shape);
-        },
-        R"doc(
-        Update Lorentz auxiliary fields for modulus poles.
-
-        Args:
-            J: Current Lorentz auxiliary field array
-            J_prev: Previous Lorentz auxiliary field array
-            divergence: Velocity divergence field
-            material_id: Per-cell material ID array
-            material_data: Pre-computed ADEMaterialData
-        )doc",
-        py::arg("J"), py::arg("J_prev"), py::arg("divergence"),
-        py::arg("material_id"), py::arg("material_data")
-    );
-
-    m.def("apply_ade_velocity_correction",
-        [](py::array_t<float, py::array::c_style>& vx,
-           py::array_t<float, py::array::c_style>& vy,
-           py::array_t<float, py::array::c_style>& vz,
-           const py::array_t<float, py::array::c_style>& J_debye,
-           const py::array_t<float, py::array::c_style>& J_lorentz,
-           const py::array_t<uint8_t, py::array::c_style>& material_id,
-           const fdtd::ADEMaterialData& material_data,
-           float dt,
-           float inv_dx) {
-            auto shape = get_shape(vx);
-            float* vx_ptr = get_float_ptr(vx, "vx");
-            float* vy_ptr = get_float_ptr(vy, "vy");
-            float* vz_ptr = get_float_ptr(vz, "vz");
-            const float* J_debye_ptr = static_cast<const float*>(J_debye.request().ptr);
-            const float* J_lorentz_ptr = static_cast<const float*>(J_lorentz.request().ptr);
-            const uint8_t* mat_ptr = static_cast<const uint8_t*>(material_id.request().ptr);
-
-            fdtd::apply_ade_velocity_correction(
-                vx_ptr, vy_ptr, vz_ptr, J_debye_ptr, J_lorentz_ptr,
-                mat_ptr, material_data, shape, dt, inv_dx
-            );
-        },
-        R"doc(
-        Apply ADE velocity corrections from density poles using gradient of J.
-
-        For density dispersion, applies the correction:
-          vx[i] += -dt/ρ_inf * (J[i+1] - J[i]) / dx
-          vy[j] += -dt/ρ_inf * (J[j+1] - J[j]) / dy
-          vz[k] += -dt/ρ_inf * (J[k+1] - J[k]) / dz
-
-        Only applies at faces where BOTH adjacent cells are in the material.
-
-        Args:
-            vx: X-velocity field (modified in place)
-            vy: Y-velocity field (modified in place)
-            vz: Z-velocity field (modified in place)
-            J_debye: Debye auxiliary fields
-            J_lorentz: Lorentz auxiliary fields
-            material_id: Per-cell material ID array
-            material_data: Pre-computed ADEMaterialData
-            dt: Timestep
-            inv_dx: Inverse grid spacing (1/dx)
-        )doc",
-        py::arg("vx"), py::arg("vy"), py::arg("vz"),
-        py::arg("J_debye"), py::arg("J_lorentz"),
-        py::arg("material_id"), py::arg("material_data"), py::arg("dt"),
-        py::arg("inv_dx")
-    );
-
-    m.def("apply_ade_pressure_correction",
-        [](py::array_t<float, py::array::c_style>& p,
-           const py::array_t<float, py::array::c_style>& J_debye,
-           const py::array_t<float, py::array::c_style>& J_lorentz,
-           const py::array_t<uint8_t, py::array::c_style>& material_id,
-           const fdtd::ADEMaterialData& material_data,
-           float dt) {
-            auto shape = get_shape(p);
-            float* p_ptr = get_float_ptr(p, "p");
-            const float* J_debye_ptr = static_cast<const float*>(J_debye.request().ptr);
-            const float* J_lorentz_ptr = static_cast<const float*>(J_lorentz.request().ptr);
-            const uint8_t* mat_ptr = static_cast<const uint8_t*>(material_id.request().ptr);
-
-            fdtd::apply_ade_pressure_correction(
-                p_ptr, J_debye_ptr, J_lorentz_ptr, mat_ptr, material_data, shape, dt
-            );
-        },
-        R"doc(
-        Apply ADE pressure corrections from modulus poles.
-
-        Args:
-            p: Pressure field (modified in place)
-            J_debye: Debye auxiliary fields
-            J_lorentz: Lorentz auxiliary fields
-            material_id: Per-cell material ID array
-            material_data: Pre-computed ADEMaterialData
-            dt: Timestep
-        )doc",
-        py::arg("p"), py::arg("J_debye"), py::arg("J_lorentz"),
-        py::arg("material_id"), py::arg("material_data"), py::arg("dt")
-    );
-
-    m.def("compute_divergence",
-        [](py::array_t<float, py::array::c_style>& divergence,
-           const py::array_t<float, py::array::c_style>& vx,
-           const py::array_t<float, py::array::c_style>& vy,
-           const py::array_t<float, py::array::c_style>& vz,
-           float inv_dx) {
-            auto shape = get_shape(divergence);
-            float* div_ptr = get_float_ptr(divergence, "divergence");
-            const float* vx_ptr = get_float_ptr_const(vx, "vx");
-            const float* vy_ptr = get_float_ptr_const(vy, "vy");
-            const float* vz_ptr = get_float_ptr_const(vz, "vz");
-
-            fdtd::compute_divergence(div_ptr, vx_ptr, vy_ptr, vz_ptr, shape, inv_dx);
-        },
-        R"doc(
-        Compute velocity divergence field.
-
-        Args:
-            divergence: Output divergence field (modified in place)
-            vx: X-velocity field
-            vy: Y-velocity field
-            vz: Z-velocity field
-            inv_dx: Inverse grid spacing (1/dx)
-        )doc",
-        py::arg("divergence"), py::arg("vx"), py::arg("vy"), py::arg("vz"),
-        py::arg("inv_dx")
-    );
-
-    m.def("compute_divergence_nonuniform",
-        [](py::array_t<float, py::array::c_style>& divergence,
-           const py::array_t<float, py::array::c_style>& vx,
-           const py::array_t<float, py::array::c_style>& vy,
-           const py::array_t<float, py::array::c_style>& vz,
-           const fdtd::NonuniformGridData& grid_data) {
-            auto shape = get_shape(divergence);
-
-            if (!grid_data.is_valid(shape)) {
-                throw std::runtime_error(
-                    "NonuniformGridData is not valid for the given array shape"
-                );
+    m.def("material_advance",
+        [](py::array_t<float, py::array::c_style>& field,
+           const py::array_t<int64_t, py::array::c_style>& index,
+           const py::array_t<float, py::array::c_style>& old,
+           py::array_t<float, py::array::c_style>& state,
+           const py::array_t<float, py::array::c_style>& M,
+           const py::array_t<float, py::array::c_style>& N,
+           const py::array_t<float, py::array::c_style>& C,
+           float gain, float drag, bool is_face) {
+            const auto systems = M.size() / 4;
+            if (old.size() != index.size() || state.size() != systems * 2 * index.size()
+                || M.size() != systems * 4 || N.size() != systems * 2 || C.size() != systems * 2) {
+                throw std::runtime_error("material_advance: array sizes do not match");
             }
-
-            float* div_ptr = get_float_ptr(divergence, "divergence");
-            const float* vx_ptr = get_float_ptr_const(vx, "vx");
-            const float* vy_ptr = get_float_ptr_const(vy, "vy");
-            const float* vz_ptr = get_float_ptr_const(vz, "vz");
-
-            fdtd::compute_divergence_nonuniform(
-                div_ptr, vx_ptr, vy_ptr, vz_ptr, shape, grid_data
-            );
+            fdtd::material_advance(
+                field.mutable_data(), index.data(), old.data(), state.mutable_data(),
+                M.data(), N.data(), C.data(), gain, drag, is_face,
+                static_cast<int>(systems), index.size());
         },
-        R"doc(
-        Compute velocity divergence field for nonuniform grids.
-
-        Args:
-            divergence: Output divergence field (modified in place)
-            vx: X-velocity field
-            vy: Y-velocity field
-            vz: Z-velocity field
-            grid_data: Pre-computed NonuniformGridData
-        )doc",
-        py::arg("divergence"), py::arg("vx"), py::arg("vy"), py::arg("vz"),
-        py::arg("grid_data")
+        "Replace the air update of one material's faces or cells by its own",
+        py::arg("field").noconvert(), py::arg("index").noconvert(), py::arg("old").noconvert(),
+        py::arg("state").noconvert(), py::arg("M"), py::arg("N"), py::arg("C"),
+        py::arg("gain"), py::arg("drag"), py::arg("is_face")
     );
 }

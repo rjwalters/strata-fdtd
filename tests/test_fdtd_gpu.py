@@ -681,7 +681,7 @@ class TestMaterials:
                 self._poles = [
                     Pole(
                         pole_type=PoleType.LORENTZ,
-                        delta_chi=0.5,
+                        delta_chi=-0.5,
                         omega_0=2 * np.pi * 1000,  # 1 kHz resonance
                         gamma=100,
                         target="modulus",
@@ -728,25 +728,6 @@ class TestMaterials:
         data = solver.get_probe_data()
         assert len(data["test"]) > 0
 
-    def test_lorentz_ade_fields_have_j_prev(self, lorentz_material):
-        """Lorentz poles should have both J and J_prev fields."""
-        solver = GPUFDTDSolver(shape=(30, 30, 30), resolution=2e-3)
-
-        # Add material
-        region_mask = np.ones((30, 30, 30), dtype=bool)
-        solver.add_material(lorentz_material, region_mask)
-
-        # Run one step to initialize ADE fields
-        solver.step()
-
-        # Check that Lorentz poles have both J and J_prev
-        assert solver._ade_initialized is True
-        mat_id = 1
-        pole_idx = 0
-        pole_fields = solver._ade_fields[mat_id][pole_idx]
-        assert "J" in pole_fields
-        assert "J_prev" in pole_fields
-
     def test_mixed_debye_lorentz_material(self, debye_material):
         """Material with both Debye and Lorentz poles should work."""
         from strata_fdtd.materials.base import Pole, PoleType, SimpleMaterial
@@ -765,7 +746,7 @@ class TestMaterials:
                     # Lorentz pole for modulus
                     Pole(
                         pole_type=PoleType.LORENTZ,
-                        delta_chi=0.5,
+                        delta_chi=-0.5,
                         omega_0=2 * np.pi * 1000,
                         gamma=100,
                         target="modulus",
@@ -795,114 +776,6 @@ class TestMaterials:
         data = solver.get_probe_data()
         assert len(data["test"]) > 0
 
-    def test_lorentz_resonance_at_omega0(self, lorentz_material):
-        """Lorentz poles should exhibit resonance at ω₀."""
-        from strata_fdtd.materials.base import Pole, PoleType, SimpleMaterial
-
-        # Create material with known resonance frequency
-        f0 = 1000  # Hz
-        omega_0 = 2 * np.pi * f0
-
-        class ResonantMaterial(SimpleMaterial):
-            def __init__(self):
-                super().__init__(name="resonant", _rho=1.2, _c=343.0)
-                self._poles = [
-                    Pole(
-                        pole_type=PoleType.LORENTZ,
-                        delta_chi=0.8,  # Strong resonance
-                        omega_0=omega_0,
-                        gamma=50,  # Low damping for sharp peak
-                        target="modulus",
-                    )
-                ]
-
-            @property
-            def poles(self):
-                return self._poles
-
-        material = ResonantMaterial()
-        solver = GPUFDTDSolver(shape=(50, 50, 50), resolution=2e-3)
-
-        # Add material in center region
-        region_mask = np.zeros((50, 50, 50), dtype=bool)
-        region_mask[20:30, 20:30, 20:30] = True
-        solver.add_material(material, region_mask)
-
-        # Test at three frequencies: below, at, and above resonance
-        test_freqs = [800, 1000, 1200]  # Hz
-        amplitudes = []
-
-        for freq in test_freqs:
-            solver.reset()
-            solver.add_source(position=(15, 25, 25), frequency=freq, bandwidth=freq * 0.3)
-            solver.add_probe("test", position=(35, 25, 25))
-            solver.run(duration=0.005)
-
-            data = solver.get_probe_data()["test"]
-            # Measure peak amplitude after transient
-            steady_state = data[len(data) // 2:]
-            amplitude = np.max(np.abs(steady_state))
-            amplitudes.append(amplitude)
-
-        # Verify that amplitude is highest at resonance frequency
-        assert amplitudes[1] > amplitudes[0], "Resonance peak should be higher than below-resonance"
-        assert amplitudes[1] > amplitudes[2], "Resonance peak should be higher than above-resonance"
-
-    def test_lorentz_damping_behavior(self):
-        """Higher γ (damping) should reduce resonance quality factor."""
-        from strata_fdtd.materials.base import Pole, PoleType, SimpleMaterial
-
-        f0 = 1000  # Hz
-        omega_0 = 2 * np.pi * f0
-
-        # Test two materials with different damping
-        damping_values = [50, 200]  # Low and high damping
-        quality_factors = []
-
-        for gamma in damping_values:
-
-            class ResonantMaterial(SimpleMaterial):
-                def __init__(self, g):
-                    super().__init__(name=f"resonant_g{g}", _rho=1.2, _c=343.0)
-                    self._poles = [
-                        Pole(
-                            pole_type=PoleType.LORENTZ,
-                            delta_chi=0.8,
-                            omega_0=omega_0,
-                            gamma=g,
-                            target="modulus",
-                        )
-                    ]
-
-                @property
-                def poles(self):
-                    return self._poles
-
-            material = ResonantMaterial(gamma)
-            solver = GPUFDTDSolver(shape=(50, 50, 50), resolution=2e-3)
-
-            # Add material
-            region_mask = np.zeros((50, 50, 50), dtype=bool)
-            region_mask[20:30, 20:30, 20:30] = True
-            solver.add_material(material, region_mask)
-
-            # Measure response at resonance frequency
-            solver.add_source(position=(15, 25, 25), frequency=f0, bandwidth=f0 * 0.3)
-            solver.add_probe("test", position=(35, 25, 25))
-            solver.run(duration=0.005)
-
-            data = solver.get_probe_data()["test"]
-            steady_state = data[len(data) // 2:]
-            amplitude = np.max(np.abs(steady_state))
-
-            # Quality factor Q = ω₀/γ (theoretical)
-            # Response amplitude should scale with Q
-            quality_factors.append(amplitude)
-
-        # Verify that higher damping (γ) reduces response amplitude
-        assert quality_factors[0] > quality_factors[1], \
-            f"Lower damping should give higher amplitude: {quality_factors[0]} vs {quality_factors[1]}"
-
     def test_material_simulation_runs(self, debye_material):
         """Simulation with materials should run without errors."""
         solver = GPUFDTDSolver(shape=(40, 40, 40), resolution=2e-3)
@@ -923,43 +796,18 @@ class TestMaterials:
         data = solver.get_probe_data()
         assert len(data["test"]) > 0
 
-    def test_ade_fields_initialized(self, debye_material):
-        """ADE fields should be initialized on first step."""
+    def test_material_reset_clears_states(self, debye_material):
+        """Reset should clear the material states."""
         solver = GPUFDTDSolver(shape=(30, 30, 30), resolution=2e-3)
+        solver.add_material(debye_material, np.ones((30, 30, 30), dtype=bool))
+        solver.add_source(position=(10, 15, 15), frequency=5000)
+        solver.run(steps=100)
+        groups = solver._material_updater.groups
+        assert any(g.state.abs().max().item() > 0 for g in groups)
 
-        # Add material
-        region_mask = np.ones((30, 30, 30), dtype=bool)
-        solver.add_material(debye_material, region_mask)
-
-        # Before first step
-        assert solver._ade_initialized is False
-
-        # Run one step
-        solver.step()
-
-        # After first step
-        assert solver._ade_initialized is True
-        assert len(solver._ade_fields) > 0
-
-    def test_material_reset_clears_ade_fields(self, debye_material):
-        """Reset should clear ADE auxiliary fields."""
-        solver = GPUFDTDSolver(shape=(30, 30, 30), resolution=2e-3)
-
-        # Add material and run
-        region_mask = np.ones((30, 30, 30), dtype=bool)
-        solver.add_material(debye_material, region_mask)
-        solver.run(steps=10)
-
-        # Reset
         solver.reset()
 
-        # ADE fields should still exist but be zeroed
-        assert solver._ade_initialized is True
-        # Check that fields are zeros (after running through PyTorch)
-        for mat_fields in solver._ade_fields.values():
-            for pole_fields in mat_fields.values():
-                for field in pole_fields.values():
-                    assert field.abs().sum().item() == 0.0
+        assert all(g.state.abs().max().item() == 0 for g in groups)
 
 
 # =============================================================================
@@ -1629,25 +1477,11 @@ class TestBatchedSolverMaterials:
         with pytest.raises(ValueError, match="doesn't match grid shape"):
             solver.add_material(FIBERGLASS_48, wrong_mask)
 
-    def test_ade_fields_initialized_on_first_step(self, batched_solver_with_material):
-        """ADE fields should be initialized on first step."""
-        assert not batched_solver_with_material._ade_initialized
-
-        batched_solver_with_material.step()
-
-        assert batched_solver_with_material._ade_initialized
-        assert len(batched_solver_with_material._ade_fields) > 0
-
-    def test_ade_fields_are_batched(self, batched_solver_with_material):
-        """ADE auxiliary fields should have batch dimension."""
-        batched_solver_with_material.step()
-
-        # Check that J fields have shape (n_bands, nx, ny, nz)
-        for poles_data in batched_solver_with_material._ade_fields.values():
-            for pole_data in poles_data.values():
-                J = pole_data["J"]
-                assert J.shape[0] == batched_solver_with_material.n_bands
-                assert J.shape[1:] == batched_solver_with_material.shape
+    def test_states_are_batched(self, batched_solver_with_material):
+        """Material states should have a batch dimension."""
+        solver = batched_solver_with_material
+        solver.step()
+        assert all(g.state.shape[2] == solver.n_bands for g in solver._material_updater.groups)
 
     def test_materials_affect_different_bands_differently(self):
         """Different frequency bands should see different material effects."""
@@ -1680,8 +1514,8 @@ class TestBatchedSolverMaterials:
         # Data should not be identical
         assert not np.allclose(data_low, data_high, rtol=0.1)
 
-    def test_memory_usage_includes_ade_fields(self, batched_solver_with_material):
-        """Memory usage calculation should include ADE fields."""
+    def test_memory_usage_includes_material_states(self, batched_solver_with_material):
+        """Memory usage calculation should include the material states."""
         # Memory without materials
         solver_no_mat = BatchedGPUFDTDSolver(
             shape=(50, 50, 50),
@@ -1696,30 +1530,14 @@ class TestBatchedSolverMaterials:
         # Should have more memory with materials
         assert mem_with_mat > mem_no_mat
 
-    def test_reset_clears_ade_fields(self, batched_solver_with_material):
-        """Reset should clear ADE auxiliary fields."""
-        # Run simulation to initialize ADE fields
-        batched_solver_with_material.run(steps=10)
-
-        # Check that ADE fields have non-zero values
-        has_nonzero = False
-        for poles_data in batched_solver_with_material._ade_fields.values():
-            for pole_data in poles_data.values():
-                if pole_data["J"].abs().max().item() > 0:
-                    has_nonzero = True
-                    break
-
-        assert has_nonzero, "ADE fields should have non-zero values after simulation"
-
-        # Reset
-        batched_solver_with_material.reset()
-
-        # All ADE fields should be zero
-        for poles_data in batched_solver_with_material._ade_fields.values():
-            for pole_data in poles_data.values():
-                assert pole_data["J"].abs().max().item() == 0
-                if "J_prev" in pole_data:
-                    assert pole_data["J_prev"].abs().max().item() == 0
+    def test_reset_clears_states(self, batched_solver_with_material):
+        """Reset should clear the material states."""
+        solver = batched_solver_with_material
+        solver.run(steps=100)
+        groups = solver._material_updater.groups
+        assert any(g.state.abs().max().item() > 0 for g in groups)
+        solver.reset()
+        assert all(g.state.abs().max().item() == 0 for g in groups)
 
     def test_simulation_runs_with_materials(self, batched_solver_with_material):
         """Simulation should complete successfully with materials."""

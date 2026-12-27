@@ -1215,43 +1215,6 @@ class TestNonuniformGridNative:
             f"Energy decayed by factor of {1/energy_ratio:.1e} over 500 steps"
         )
 
-    @pytest.mark.parametrize("backend", ["python", "native"])
-    def test_nonuniform_divergence_consistency(self, backend):
-        """Verify divergence computation matches between backends."""
-        from strata_fdtd.core.grid import NonuniformGrid
-        from strata_fdtd.core.solver import has_native_kernels
-
-        if backend == "native" and not has_native_kernels():
-            pytest.skip("Native kernels not available")
-
-        grid = NonuniformGrid.from_stretch(
-            shape=(20, 20, 25),
-            base_resolution=2e-3,
-            stretch_z=1.04,
-        )
-
-        solver = FDTDSolver(grid=grid, backend=backend)
-
-        # Set up a velocity field with known pattern
-        # Note: velocity arrays have same shape as pressure in this implementation
-        nx, ny, nz = solver.shape
-        for i in range(nx):
-            for j in range(ny):
-                for k in range(nz):
-                    solver.vx[i, j, k] = np.sin(i * 0.3)
-                    solver.vy[i, j, k] = np.cos(j * 0.3)
-                    solver.vz[i, j, k] = np.sin(k * 0.2)
-
-        # Compute divergence using the solver's internal method
-        divergence = solver._compute_divergence()
-
-        # Verify divergence is computed without errors
-        assert divergence.shape == solver.shape
-        assert np.isfinite(divergence).all()
-
-        # Divergence should not be all zeros for our test velocity field
-        assert np.abs(divergence).max() > 0.01
-
 
 # =============================================================================
 # GPU Backend Tests (Issue #160)

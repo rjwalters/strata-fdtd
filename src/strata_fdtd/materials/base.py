@@ -1,10 +1,9 @@
 """Base classes for frequency-dependent acoustic materials.
 
-This module provides the foundation for the ADE (Auxiliary Differential
-Equation) material system, enabling frequency-dependent density and
+This module provides the foundation for the material system, enabling frequency-dependent density and
 bulk modulus in FDTD simulations.
 
-The ADE approach decomposes frequency-dependent material properties into
+It decomposes frequency-dependent material properties into
 a sum of poles (Debye for relaxation, Lorentz for resonances), each of
 which adds an auxiliary differential equation to the FDTD update.
 
@@ -13,12 +12,11 @@ Example:
     >>> # Create a Debye pole for viscous losses
     >>> pole = Pole(
     ...     pole_type=PoleType.DEBYE,
-    ...     delta_chi=0.5,
-    ...     tau=1e-6,
+    ...     delta_chi=-0.2,
+    ...     tau=1e-4,
     ...     target="modulus",
     ... )
-    >>> # Get FDTD update coefficients
-    >>> a, b = pole.fdtd_coefficients(dt=1e-7)
+    >>> pole.susceptibility(omega=2 * np.pi * 1000)
 """
 
 from __future__ import annotations
@@ -53,7 +51,7 @@ class PoleType(Enum):
 
 @dataclass
 class Pole:
-    """A single dispersion pole for ADE material modeling.
+    """A single dispersion pole for material modeling.
 
     Each pole represents one term in the expansion of a frequency-dependent
     material property. Poles can target either the density ρ(ω) or the
@@ -62,15 +60,11 @@ class Pole:
     For Debye poles (first-order relaxation):
         χ(ω) = Δχ / (1 + iωτ)
 
-        FDTD update:
-        J^{n+1} = (τ/Δt · J^n + Δχ · f^{n+1}) / (1 + τ/Δt)
-
     For Lorentz poles (second-order resonance):
         χ(ω) = Δχ·ω₀² / (ω₀² - ω² + iγω)
 
-        FDTD update:
-        J^{n+1} = (a·J^n - b·J^{n-1} + Δχ·ω₀²·Δt²·f^n) / c
-        where a = 2 - ω₀²Δt², b = 1 - γΔt/2, c = 1 + γΔt/2
+    A material can only absorb sound if its density poles have a positive
+    delta_chi and its modulus poles a negative one. The solvers refuse others.
 
     Args:
         pole_type: Type of pole (DEBYE or LORENTZ)
@@ -99,7 +93,7 @@ class Pole:
         >>> # Lorentz pole for resonance in modulus
         >>> lorentz = Pole(
         ...     pole_type=PoleType.LORENTZ,
-        ...     delta_chi=0.5,
+        ...     delta_chi=-0.5,
         ...     omega_0=2*np.pi*1000,  # 1 kHz resonance
         ...     gamma=100,
         ...     target="modulus",
@@ -153,39 +147,6 @@ class Pole:
                 self.delta_chi * self.omega_0**2
                 / (self.omega_0**2 - omega**2 + 1j * self.gamma * omega)
             )
-
-    def fdtd_coefficients(self, dt: float) -> tuple[float, ...]:
-        """Compute FDTD update coefficients for this pole.
-
-        Args:
-            dt: Timestep in seconds
-
-        Returns:
-            For Debye: (alpha, beta) where
-                J^{n+1} = alpha * J^n + beta * f^{n+1}
-
-            For Lorentz: (a, b, c, d) where
-                J^{n+1} = a*J^n + b*J^{n-1} + d*f^n
-                (c is the normalization factor, pre-applied to a, b, d)
-        """
-        if self.pole_type == PoleType.DEBYE:
-            tau_dt = self.tau / dt
-            denom = 1 + tau_dt
-            alpha = tau_dt / denom
-            beta = self.delta_chi / denom
-            return (alpha, beta)
-
-        else:  # LORENTZ
-            w0 = self.omega_0
-            g = self.gamma
-            dt2 = dt * dt
-
-            c = 1 + g * dt / 2
-            a = (2 - w0**2 * dt2) / c
-            b = -(1 - g * dt / 2) / c
-            d = self.delta_chi * w0**2 * dt2 / c
-
-            return (a, b, d)
 
     @property
     def is_debye(self) -> bool:

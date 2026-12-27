@@ -41,8 +41,8 @@ Backend Selection:
     >>> solver = FDTDSolver(shape=(100,)*3, resolution=1e-3, backend="auto")
     >>> print(f"Using native: {solver.using_native}, GPU: {solver.using_gpu}")
 
-    Note: GPU backend currently has limited feature support (no PML, geometry,
-    or ADE materials). For full feature support, use "native" or "python".
+    Note: The GPU backend does not support coupled drivers or far-field surfaces.
+    For those, use "native" or "python".
 
 Frequency Weighting:
     Microphones support A-weighting and C-weighting per IEC 61672-1:
@@ -65,6 +65,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.special import j0, jn_zeros, jv
 
+from .dispersion import MaterialUpdater, check_passive, stable_timestep
 from .grid import NonuniformGrid, UniformGrid
 
 if TYPE_CHECKING:
@@ -1571,16 +1572,11 @@ class FDTDSolver:
         min_spacing = self._grid.min_spacing
         dt_max = min_spacing / (self.c * np.sqrt(3))
         self.dt = courant * dt_max
+        self._courant = courant
 
-        # For uniform grids, precompute scalar update coefficients
-        # For nonuniform grids, these are computed per-cell in _step_python
-        if self._grid.is_uniform:
-            self._coeff_p = -self.rho * self.c**2 * self.dt / self.dx
-            self._coeff_v = -self.dt / (self.rho * self.dx)
-        else:
-            # Base coefficients (without the 1/dx factor)
-            self._coeff_p_base = -self.rho * self.c**2 * self.dt
-            self._coeff_v_base = -self.dt / self.rho
+        # Update coefficients: scalars on uniform grids, per cell otherwise
+        self._set_coefficients()
+        if not self._grid.is_uniform:
             # Precompute spacing arrays for stencil operations
             self._spacing_arrays = self._grid.get_spacing_arrays_for_stencil()
 
@@ -1644,11 +1640,20 @@ class FDTDSolver:
         self._track_energy = False
         self._energy_sample_interval = 1
 
-        # ADE Material system
+        # Materials with their own density and bulk modulus
         self._materials: dict = {}  # material_id -> AcousticMaterial
         self._material_id = np.zeros(self.shape, dtype=np.uint8)  # Per-cell material ID
-        self._ade_fields: dict = {}  # material_id -> {pole_idx -> auxiliary field(s)}
-        self._ade_initialized = False
+        self._material_updater: MaterialUpdater | None = None  # built on the first step
+
+    def _set_coefficients(self) -> None:
+        """Compute the update coefficients for the current timestep."""
+        if self._grid.is_uniform:
+            self._coeff_p = -self.rho * self.c**2 * self.dt / self.dx
+            self._coeff_v = -self.dt / (self.rho * self.dx)
+        else:
+            # Base coefficients (without the 1/dx factor)
+            self._coeff_p_base = -self.rho * self.c**2 * self.dt
+            self._coeff_v_base = -self.dt / self.rho
 
     @property
     def time(self) -> float:
@@ -1748,9 +1753,6 @@ class FDTDSolver:
                     if np.any(material_mask):
                         self.set_material_region(material_mask, material_id=mat_id)
 
-            # Mark ADE as needing initialization
-            self._ade_initialized = False
-
         elif isinstance(geometry, SDFPrimitive):
             # Voxelize SDF primitive (air only, no special materials)
             geometry_mask = geometry.voxelize(self.grid)
@@ -1766,6 +1768,7 @@ class FDTDSolver:
 
             # Reset materials (air only)
             self._material_id.fill(0)
+            self._material_updater = None
 
         else:
             # Legacy: direct boolean array
@@ -2081,19 +2084,10 @@ class FDTDSolver:
         - vx[i,j,k] at face (i+1/2, j, k) - right face of cell i
         - vy[i,j,k] at face (i, j+1/2, k) - top face of cell j
         - vz[i,j,k] at face (i, j, k+1/2) - front face of cell k
-
-        ADE Material Update Sequence:
-        When materials are registered, the step sequence becomes:
-        1. Update density auxiliary fields
-        2. Update velocities (standard + ADE density correction)
-        3. Apply rigid boundaries
-        4. Update modulus auxiliary fields
-        5. Update pressure (standard + ADE modulus correction)
-        6. Zero pressure in solids
         """
-        # Initialize ADE fields on first step with materials
-        if self.has_materials and not self._ade_initialized:
-            self._initialize_ade_fields()
+        # Prepare the material update on the first step
+        if self.has_materials and self._material_updater is None:
+            self._build_material_updater()
 
         for boundary in self._boundaries:
             if hasattr(boundary, "before_step"):
@@ -2154,11 +2148,11 @@ class FDTDSolver:
         """Native C++ implementation of FDTD step.
 
         Uses separate velocity and pressure updates to allow rigid boundary
-        application and native ADE pole updates between phases, matching the
+        application and material updates between phases, matching the
         Python implementation's order of operations.
         """
         if self.has_materials:
-            self._update_ade_density_poles()
+            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
 
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity(
@@ -2166,7 +2160,7 @@ class FDTDSolver:
         )
 
         if self.has_materials:
-            self._apply_ade_velocity_correction()
+            self._material_updater.end_velocity(self.vx, self.vy, self.vz)
 
         # Phase 2: Apply rigid boundaries (must come AFTER velocity update,
         # BEFORE pressure update to prevent boundary velocities from
@@ -2178,7 +2172,7 @@ class FDTDSolver:
         self._apply_drivers()
 
         if self.has_materials:
-            self._update_ade_modulus_poles()
+            self._material_updater.begin_pressure(self.p)
 
         # Phase 3: Update pressure from velocity divergence
         _kernels.update_pressure(
@@ -2186,7 +2180,7 @@ class FDTDSolver:
         )
 
         if self.has_materials:
-            self._apply_ade_pressure_correction()
+            self._material_updater.end_pressure(self.p)
             self.p[~self.geometry] = 0.0
 
     def _step_native_nonuniform(self) -> None:
@@ -2196,7 +2190,7 @@ class FDTDSolver:
         arrays for variable cell sizes.
         """
         if self.has_materials:
-            self._update_ade_density_poles()
+            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
 
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity_nonuniform(
@@ -2205,7 +2199,7 @@ class FDTDSolver:
         )
 
         if self.has_materials:
-            self._apply_ade_velocity_correction()
+            self._material_updater.end_velocity(self.vx, self.vy, self.vz)
 
         # Phase 2: Apply rigid boundaries
         if self._boundary_cells is not None:
@@ -2215,7 +2209,7 @@ class FDTDSolver:
         self._apply_drivers()
 
         if self.has_materials:
-            self._update_ade_modulus_poles()
+            self._material_updater.begin_pressure(self.p)
 
         # Phase 3: Update pressure from velocity divergence
         _kernels.update_pressure_nonuniform(
@@ -2224,7 +2218,7 @@ class FDTDSolver:
         )
 
         if self.has_materials:
-            self._apply_ade_pressure_correction()
+            self._material_updater.end_pressure(self.p)
             self.p[~self.geometry] = 0.0
 
     def _step_python(self) -> None:
@@ -2236,9 +2230,8 @@ class FDTDSolver:
 
     def _step_python_uniform(self) -> None:
         """FDTD step for uniform grids (original efficient implementation)."""
-        # === ADE Phase 1: Update density auxiliary fields ===
         if self.has_materials:
-            self._update_ade_density_poles()
+            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
 
         # Update velocity components from pressure gradient
         # vx[i,j,k] at right face of cell i, driven by p[i+1] - p[i]
@@ -2246,17 +2239,15 @@ class FDTDSolver:
         self.vy[:, :-1, :] += self._coeff_v * (self.p[:, 1:, :] - self.p[:, :-1, :])
         self.vz[:, :, :-1] += self._coeff_v * (self.p[:, :, 1:] - self.p[:, :, :-1])
 
-        # === ADE Phase 2: Apply density ADE correction to velocities ===
         if self.has_materials:
-            self._apply_ade_velocity_correction()
+            self._material_updater.end_velocity(self.vx, self.vy, self.vz)
 
         # Apply rigid boundary conditions (zero normal velocity at solids)
         self._apply_rigid_boundaries()
         self._apply_drivers()
 
-        # === ADE Phase 3: Update modulus auxiliary fields ===
         if self.has_materials:
-            self._update_ade_modulus_poles()
+            self._material_updater.begin_pressure(self.p)
 
         # Update pressure from velocity divergence
         # With vx[i] at face (i+1/2), the divergence for cell i is:
@@ -2288,9 +2279,8 @@ class FDTDSolver:
 
         self.p += self._coeff_p * div
 
-        # === ADE Phase 4: Apply modulus ADE correction to pressure ===
         if self.has_materials:
-            self._apply_ade_pressure_correction()
+            self._material_updater.end_pressure(self.p)
 
         # Zero pressure in solid regions
         self.p[~self.geometry] = 0.0
@@ -2303,9 +2293,8 @@ class FDTDSolver:
         - Velocity: v[i] += coeff_v_base * inv_dx_face[i] * (p[i+1] - p[i])
         - Pressure: p[i] += coeff_p_base * inv_dx_cell[i] * (v[i] - v[i-1])
         """
-        # === ADE Phase 1: Update density auxiliary fields ===
         if self.has_materials:
-            self._update_ade_density_poles()
+            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
 
         nx, ny, nz = self.shape
         sa = self._spacing_arrays  # Precomputed spacing arrays
@@ -2338,17 +2327,15 @@ class FDTDSolver:
             * dp_z
         )
 
-        # === ADE Phase 2: Apply density ADE correction to velocities ===
         if self.has_materials:
-            self._apply_ade_velocity_correction()
+            self._material_updater.end_velocity(self.vx, self.vy, self.vz)
 
         # Apply rigid boundary conditions (zero normal velocity at solids)
         self._apply_rigid_boundaries()
         self._apply_drivers()
 
-        # === ADE Phase 3: Update modulus auxiliary fields ===
         if self.has_materials:
-            self._update_ade_modulus_poles()
+            self._material_updater.begin_pressure(self.p)
 
         # Update pressure from velocity divergence with variable cell sizes
         # For nonuniform grids, each cell has its own size for the divergence
@@ -2382,9 +2369,8 @@ class FDTDSolver:
         # Pressure update (coeff_p_base already includes -ρc²dt)
         self.p += self._coeff_p_base * div
 
-        # === ADE Phase 4: Apply modulus ADE correction to pressure ===
         if self.has_materials:
-            self._apply_ade_pressure_correction()
+            self._material_updater.end_pressure(self.p)
 
         # Zero pressure in solid regions
         self.p[~self.geometry] = 0.0
@@ -2422,8 +2408,8 @@ class FDTDSolver:
         }
 
         if self._grid.is_uniform:
-            self._gpu_tensors["coeff_v"] = float(-self.dt / (self.rho * self.dx))
-            self._gpu_tensors["coeff_p"] = float(-self.rho * self.c**2 * self.dt / self.dx)
+            self._gpu_tensors["coeff_v"] = float(self._coeff_v)
+            self._gpu_tensors["coeff_p"] = float(self._coeff_p)
         else:
             sa = self._spacing_arrays
             self._gpu_tensors["coeff_v_base"] = float(self._coeff_v_base)
@@ -2472,7 +2458,7 @@ class FDTDSolver:
         self._gpu_geometry_dirty = False
 
     def _step_gpu(self) -> None:
-        """GPU-accelerated FDTD step (MPS/CUDA) supporting geometry masks, nonuniform grids, and ADE."""
+        """GPU-accelerated FDTD step (MPS/CUDA) supporting geometry masks, nonuniform grids, and materials."""
         if self._gpu_tensors is None:
             raise RuntimeError("GPU tensors not initialized")
 
@@ -2484,9 +2470,9 @@ class FDTDSolver:
         div = self._gpu_tensors["div"]
         has_solids = self._gpu_tensors["has_solids"]
 
-        # ADE Phase 1: Update density auxiliary fields
-        if self.has_materials:
-            self._update_ade_density_poles()
+        materials = self._material_updater if self.has_materials else None
+        if materials:
+            materials.begin_velocity(vx, vy, vz)
 
         # Phase 1: Velocity update from pressure gradient
         if self._grid.is_uniform:
@@ -2500,15 +2486,8 @@ class FDTDSolver:
             vy[:, :-1, :] += cvb * self._gpu_tensors["inv_dy_face"] * (p[:, 1:, :] - p[:, :-1, :])
             vz[:, :, :-1] += cvb * self._gpu_tensors["inv_dz_face"] * (p[:, :, 1:] - p[:, :, :-1])
 
-        if self.has_materials:
-            self.vx[:] = vx.cpu().numpy()
-            self.vy[:] = vy.cpu().numpy()
-            self.vz[:] = vz.cpu().numpy()
-            self._apply_ade_velocity_correction()
-            torch = self._gpu_tensors["torch"]
-            vx.copy_(torch.from_numpy(self.vx))
-            vy.copy_(torch.from_numpy(self.vy))
-            vz.copy_(torch.from_numpy(self.vz))
+        if materials:
+            materials.end_velocity(vx, vy, vz)
 
         # Phase 2: Rigid boundary conditions (zero normal velocity across solid faces)
         if has_solids:
@@ -2516,12 +2495,8 @@ class FDTDSolver:
             vy[:, :-1, :][self._gpu_tensors["solid_vy"]] = 0.0
             vz[:, :, :-1][self._gpu_tensors["solid_vz"]] = 0.0
 
-        # ADE Phase 3: Update modulus auxiliary fields
-        if self.has_materials:
-            self.vx[:] = vx.cpu().numpy()
-            self.vy[:] = vy.cpu().numpy()
-            self.vz[:] = vz.cpu().numpy()
-            self._update_ade_modulus_poles()
+        if materials:
+            materials.begin_pressure(p)
 
         # Phase 3: Pressure update from velocity divergence (including i=0, j=0, k=0 boundary cells)
         div.zero_()
@@ -2545,13 +2520,8 @@ class FDTDSolver:
             div[:, :, 1:] += (vz[:, :, 1:] - vz[:, :, :-1]) * idz_c[:, :, 1:]
             p += self._gpu_tensors["coeff_p_base"] * div
 
-        if self.has_materials:
-            self.p[:] = p.cpu().numpy()
-            self._apply_ade_pressure_correction()
-            if has_solids:
-                self.p[~self.geometry] = 0.0
-            self._gpu_tensors["p"].copy_(self._gpu_tensors["torch"].from_numpy(self.p))
-            return
+        if materials:
+            materials.end_pressure(p)
 
         if has_solids:
             p[self._gpu_tensors["solid"]] = 0.0
@@ -3017,9 +2987,8 @@ class FDTDSolver:
             boundary.reset()
         for item in (*self._drivers.values(), *self._far_fields):
             item.reset()
-        # Reset ADE auxiliary fields
-        if self._ade_initialized:
-            self._reset_ade_fields()
+        if self._material_updater is not None:
+            self._material_updater.reset()
 
     def get_sample_rate(self) -> float:
         """Get effective sample rate for probe recordings.
@@ -3052,7 +3021,7 @@ class FDTDSolver:
         return freqs, magnitude
 
     # =========================================================================
-    # ADE Material System
+    # Material System
     # =========================================================================
 
     def register_material(self, material, material_id: int | None = None) -> int:
@@ -3092,8 +3061,8 @@ class FDTDSolver:
         if material_id in self._materials:
             raise ValueError(f"Material ID {material_id} is already registered")
 
+        check_passive(material)
         self._materials[material_id] = material
-        self._ade_initialized = False  # Need to reinitialize ADE fields
 
         return material_id
 
@@ -3118,7 +3087,27 @@ class FDTDSolver:
             raise ValueError(f"Material ID {material_id} not registered. Use register_material() first.")
 
         self._material_id[mask] = material_id
-        self._ade_initialized = False
+        self._material_updater = None
+        limit = self._stable_timestep()
+        if self.dt > limit:
+            if self._step_count or self._boundaries or self._drivers or self._far_fields:
+                raise RuntimeError(
+                    "This material needs a smaller timestep. Set material regions before "
+                    "adding boundaries, drivers or far-field surfaces, and before stepping."
+                )
+            dt = self.dt
+            self.dt = self._courant * limit
+            self._set_coefficients()
+            if self._gpu_tensors is not None:
+                for name in ("_coeff_v", "_coeff_p", "_coeff_v_base", "_coeff_p_base"):
+                    if hasattr(self, name):
+                        self._gpu_tensors[name[1:]] = float(getattr(self, name))
+            warnings.warn(
+                f"Timestep reduced from {dt:.3g} s to {self.dt:.3g} s: sound travels faster in "
+                "one of the materials than in air. For walls that can be treated as rigid, mark "
+                "the cells as solid in the geometry instead.",
+                stacklevel=2,
+            )
 
     def set_material_box(
         self,
@@ -3163,506 +3152,22 @@ class FDTDSolver:
         """Number of registered materials."""
         return len(self._materials)
 
-    def _initialize_ade_fields(self) -> None:
-        """Initialize auxiliary fields for all registered materials.
-
-        Called automatically before first step if materials are registered.
-        Creates storage for Debye and Lorentz auxiliary variables.
-        """
-        if self._ade_initialized:
-            return
-
-        self._ade_fields.clear()
-
-        for mat_id, material in self._materials.items():
-            self._ade_fields[mat_id] = {}
-
-            for pole_idx, pole in enumerate(material.poles):
-                # Get mask for cells with this material
-                mask = self._material_id == mat_id
-                n_cells = np.sum(mask)
-
-                if n_cells == 0:
-                    continue
-
-                if pole.is_debye:
-                    # Debye: single auxiliary field J
-                    self._ade_fields[mat_id][pole_idx] = {
-                        "J": np.zeros(self.shape, dtype=np.float32),
-                        "type": "debye",
-                        "target": pole.target,
-                        "coeffs": pole.fdtd_coefficients(self.dt),
-                    }
-                else:
-                    # Lorentz: two auxiliary fields (J and J_prev)
-                    self._ade_fields[mat_id][pole_idx] = {
-                        "J": np.zeros(self.shape, dtype=np.float32),
-                        "J_prev": np.zeros(self.shape, dtype=np.float32),
-                        "type": "lorentz",
-                        "target": pole.target,
-                        "coeffs": pole.fdtd_coefficients(self.dt),
-                    }
-
-        # Initialize native ADE data if native kernels are available
-        self._ade_native_data = None
-        self._ade_J_debye = None
-        self._ade_J_lorentz = None
-        self._ade_J_lorentz_prev = None
-        self._ade_divergence = None
-
-        if self._use_native and _kernels is not None:
-            self._initialize_ade_native()
-
-        self._ade_initialized = True
-
-    def _initialize_ade_native(self) -> None:
-        """Initialize native ADE data structures.
-
-        Creates ADEMaterialData structure and flat auxiliary arrays
-        for efficient native kernel execution.
-        """
-        if _kernels is None:
-            return
-
-        # Create ADEMaterialData structure
-        ade_data = _kernels.ADEMaterialData()
-
-        # Get max material ID
-        max_mat_id = max(self._materials.keys()) if self._materials else 0
-
-        # Build Python lists first (pybind11 std::vector properties return copies on attribute access!)
-        rho_inf_list = [0.0] * (max_mat_id + 1)
-        k_inf_list = [0.0] * (max_mat_id + 1)
-        for mat_id, material in self._materials.items():
-            rho_inf_list[mat_id] = float(material.rho_inf)
-            k_inf_list[mat_id] = float(material.K_inf)
-        ade_data.rho_inf = rho_inf_list
-        ade_data.K_inf = k_inf_list
-
-        # Count poles and assign field indices
-        debye_field_idx = 0
-        lorentz_field_idx = 0
-        debye_poles_list = []
-        lorentz_poles_list = []
-
-        for mat_id, material in self._materials.items():
-            for pole in material.poles:
-                if pole.is_debye:
-                    debye_pole = _kernels.ADEDebyePole()
-                    debye_pole.material_id = mat_id
-                    debye_pole.target = 0 if pole.target == "density" else 1
-                    debye_pole.field_index = debye_field_idx
-
-                    coeffs = _kernels.DebyePoleCoeffs()
-                    alpha, beta = pole.fdtd_coefficients(self.dt)
-                    coeffs.alpha = float(alpha)
-                    coeffs.beta = float(beta)
-                    debye_pole.coeffs = coeffs
-
-                    debye_poles_list.append(debye_pole)
-                    debye_field_idx += 1
-                else:  # Lorentz
-                    lorentz_pole = _kernels.ADELorentzPole()
-                    lorentz_pole.material_id = mat_id
-                    lorentz_pole.target = 0 if pole.target == "density" else 1
-                    lorentz_pole.field_index = lorentz_field_idx
-
-                    coeffs = _kernels.LorentzPoleCoeffs()
-                    a, b, d = pole.fdtd_coefficients(self.dt)
-                    coeffs.a = float(a)
-                    coeffs.b = float(b)
-                    coeffs.d = float(d)
-                    lorentz_pole.coeffs = coeffs
-
-                    lorentz_poles_list.append(lorentz_pole)
-                    lorentz_field_idx += 1
-
-        ade_data.debye_poles = debye_poles_list
-        ade_data.lorentz_poles = lorentz_poles_list
-        ade_data.n_debye_fields = debye_field_idx
-        ade_data.n_lorentz_fields = lorentz_field_idx
-
-        self._ade_native_data = ade_data
-
-        # Allocate flat auxiliary field arrays
-        grid_size = self.shape[0] * self.shape[1] * self.shape[2]
-
-        if debye_field_idx > 0:
-            self._ade_J_debye = np.zeros(
-                debye_field_idx * grid_size, dtype=np.float32
-            )
-        else:
-            self._ade_J_debye = np.zeros(1, dtype=np.float32)  # Dummy
-
-        if lorentz_field_idx > 0:
-            self._ade_J_lorentz = np.zeros(
-                lorentz_field_idx * grid_size, dtype=np.float32
-            )
-            self._ade_J_lorentz_prev = np.zeros(
-                lorentz_field_idx * grid_size, dtype=np.float32
-            )
-        else:
-            self._ade_J_lorentz = np.zeros(1, dtype=np.float32)  # Dummy
-            self._ade_J_lorentz_prev = np.zeros(1, dtype=np.float32)
-
-        # Pre-allocate divergence array
-        self._ade_divergence = np.zeros(self.shape, dtype=np.float32)
-
-    def _update_ade_density_poles(self) -> None:
-        """Update auxiliary fields for density poles.
-
-        Called before velocity update. Density poles add dispersive
-        correction to the velocity update equation.
-        """
-        # Use native kernels if available
-        if (self._ade_native_data is not None and _kernels is not None):
-            # Update Debye density poles
-            if self._ade_native_data.n_density_debye() > 0:
-                _kernels.update_ade_density_debye(
-                    self._ade_J_debye,
-                    self.p,
-                    self._material_id,
-                    self._ade_native_data,
-                )
-            # Update Lorentz density poles
-            if self._ade_native_data.n_density_lorentz() > 0:
-                _kernels.update_ade_density_lorentz(
-                    self._ade_J_lorentz,
-                    self._ade_J_lorentz_prev,
-                    self.p,
-                    self._material_id,
-                    self._ade_native_data,
-                )
-            return
-
-        # Fallback: Python implementation
-        for mat_id, poles_data in self._ade_fields.items():
-            mask = self._material_id == mat_id
-
-            for _pole_idx, pole_data in poles_data.items():
-                if pole_data["target"] != "density":
-                    continue
-
-                # Source term is pressure gradient (computed during velocity update)
-                # For now, use pressure as proxy
-                source = self.p
-
-                if pole_data["type"] == "debye":
-                    alpha, beta = pole_data["coeffs"]
-                    J = pole_data["J"]
-
-                    # J^{n+1} = alpha * J^n + beta * source
-                    J[mask] = alpha * J[mask] + beta * source[mask]
-
-                else:  # lorentz
-                    a, b, d = pole_data["coeffs"]
-                    J = pole_data["J"]
-                    J_prev = pole_data["J_prev"]
-
-                    # J^{n+1} = a*J^n + b*J^{n-1} + d*source
-                    J_new = a * J[mask] + b * J_prev[mask] + d * source[mask]
-
-                    # Shift history
-                    J_prev[mask] = J[mask]
-                    J[mask] = J_new
-
-    def _update_ade_modulus_poles(self) -> None:
-        """Update auxiliary fields for modulus poles.
-
-        Called before pressure update. Modulus poles add dispersive
-        correction to the pressure update equation.
-        """
-        # Use native kernels if available
-        if (self._ade_native_data is not None and _kernels is not None):
-            # Compute divergence using native kernel
-            if self._grid.is_uniform:
-                _kernels.compute_divergence(
-                    self._ade_divergence,
-                    self.vx,
-                    self.vy,
-                    self.vz,
-                    1.0 / self.dx,
-                )
-            else:
-                _kernels.compute_divergence_nonuniform(
-                    self._ade_divergence,
-                    self.vx,
-                    self.vy,
-                    self.vz,
-                    self._native_grid_data,
-                )
-            # Update Debye modulus poles
-            if self._ade_native_data.n_modulus_debye() > 0:
-                _kernels.update_ade_modulus_debye(
-                    self._ade_J_debye,
-                    self._ade_divergence,
-                    self._material_id,
-                    self._ade_native_data,
-                )
-            # Update Lorentz modulus poles
-            if self._ade_native_data.n_modulus_lorentz() > 0:
-                _kernels.update_ade_modulus_lorentz(
-                    self._ade_J_lorentz,
-                    self._ade_J_lorentz_prev,
-                    self._ade_divergence,
-                    self._material_id,
-                    self._ade_native_data,
-                )
-            return
-
-        # Fallback: Python implementation
-        for mat_id, poles_data in self._ade_fields.items():
-            mask = self._material_id == mat_id
-
-            for _pole_idx, pole_data in poles_data.items():
-                if pole_data["target"] != "modulus":
-                    continue
-
-                # Source term is velocity divergence (computed during pressure update)
-                # Use divergence computed in pressure update
-                source = self._compute_divergence()
-
-                if pole_data["type"] == "debye":
-                    alpha, beta = pole_data["coeffs"]
-                    J = pole_data["J"]
-
-                    J[mask] = alpha * J[mask] + beta * source[mask]
-
-                else:  # lorentz
-                    a, b, d = pole_data["coeffs"]
-                    J = pole_data["J"]
-                    J_prev = pole_data["J_prev"]
-
-                    J_new = a * J[mask] + b * J_prev[mask] + d * source[mask]
-                    J_prev[mask] = J[mask]
-                    J[mask] = J_new
-
-    def _compute_divergence(self) -> NDArray[np.floating]:
-        """Compute velocity divergence for ADE pressure update.
-
-        For uniform grids, uses scalar 1/dx for all cells.
-        For nonuniform grids, uses per-cell inverse spacing arrays.
-        """
-        nx, ny, nz = self.shape
-
+    def _stable_timestep(self) -> float:
+        """Largest stable timestep with the current materials."""
         if self._grid.is_uniform:
-            # Uniform grid: use efficient scalar division
-            div = np.zeros(self.shape, dtype=np.float32)
-
-            # x-divergence
-            div[0, :, :] = self.vx[0, :, :]
-            div[1:, :, :] = self.vx[1:nx, :, :] - self.vx[:nx-1, :, :]
-
-            # y-divergence
-            div[:, 0, :] += self.vy[:, 0, :]
-            div[:, 1:, :] += self.vy[:, 1:ny, :] - self.vy[:, :ny-1, :]
-
-            # z-divergence
-            div[:, :, 0] += self.vz[:, :, 0]
-            div[:, :, 1:] += self.vz[:, :, 1:nz] - self.vz[:, :, :nz-1]
-
-            return div / self.dx
+            spacing = [(np.full(n, 1 / self.dx), np.full(n, 1 / self.dx)) for n in self.shape]
         else:
-            # Nonuniform grid: use per-cell spacing
             sa = self._spacing_arrays
+            spacing = [(sa[f"inv_d{a}_cell"], sa[f"inv_d{a}_face"]) for a in "xyz"]
+        return stable_timestep(
+            self._material_id, self._materials, self.geometry, self.rho, self.c, spacing)
 
-            # x-divergence with per-cell spacing
-            div_x = np.zeros(self.shape, dtype=np.float32)
-            div_x[0, :, :] = self.vx[0, :, :] * sa["inv_dx_cell"][0]
-            for i in range(1, nx):
-                div_x[i, :, :] = (
-                    self.vx[i, :, :] - self.vx[i - 1, :, :]
-                ) * sa["inv_dx_cell"][i]
-
-            # y-divergence with per-cell spacing
-            div_y = np.zeros(self.shape, dtype=np.float32)
-            div_y[:, 0, :] = self.vy[:, 0, :] * sa["inv_dy_cell"][0]
-            for j in range(1, ny):
-                div_y[:, j, :] = (
-                    self.vy[:, j, :] - self.vy[:, j - 1, :]
-                ) * sa["inv_dy_cell"][j]
-
-            # z-divergence with per-cell spacing
-            div_z = np.zeros(self.shape, dtype=np.float32)
-            div_z[:, :, 0] = self.vz[:, :, 0] * sa["inv_dz_cell"][0]
-            for k in range(1, nz):
-                div_z[:, :, k] = (
-                    self.vz[:, :, k] - self.vz[:, :, k - 1]
-                ) * sa["inv_dz_cell"][k]
-
-            return div_x + div_y + div_z
-
-    def _apply_ade_velocity_correction(self) -> None:
-        """Apply ADE corrections to velocity fields using gradient of J.
-
-        For density dispersion in acoustic media, the auxiliary field J
-        represents a polarization-like term that modifies the effective
-        density. The velocity correction requires computing the gradient
-        of J at each velocity component location.
-
-        The correction is:
-            vx[i] += -dt/ρ_inf * (J[i+1] - J[i]) / dx  # ∂J/∂x at face i
-            vy[j] += -dt/ρ_inf * (J[j+1] - J[j]) / dy  # ∂J/∂y at face j
-            vz[k] += -dt/ρ_inf * (J[k+1] - J[k]) / dz  # ∂J/∂z at face k
-
-        This is analogous to how pressure gradients drive velocity updates
-        in the standard FDTD update, using the same staggered grid stencil.
-
-        For nonuniform grids, the spacing arrays (inv_dx_face, etc.) provide
-        per-face metric scaling.
-        """
-        # Use native kernels if available
-        if (self._ade_native_data is not None and _kernels is not None):
-            has_density_poles = (
-                self._ade_native_data.n_density_debye() > 0 or
-                self._ade_native_data.n_density_lorentz() > 0
-            )
-            if has_density_poles:
-                _kernels.apply_ade_velocity_correction(
-                    self.vx,
-                    self.vy,
-                    self.vz,
-                    self._ade_J_debye,
-                    self._ade_J_lorentz,
-                    self._material_id,
-                    self._ade_native_data,
-                    self.dt,
-                    1.0 / self.dx,  # inv_dx for gradient computation
-                )
-            return
-
-        # Fallback: Python implementation
-        for mat_id, poles_data in self._ade_fields.items():
-            material = self._materials[mat_id]
-            mask = self._material_id == mat_id
-
-            for pole_data in poles_data.values():
-                if pole_data["target"] != "density":
-                    continue
-
-                J = pole_data["J"]
-
-                # Base correction coefficient (without spatial derivative)
-                # For density dispersion: adds to -∂p/∂x term
-                coeff_base = -self.dt / material.rho_inf
-
-                if self._grid.is_uniform:
-                    # Uniform grid: gradient is (J[i+1] - J[i]) / dx
-                    # Combined coefficient includes 1/dx
-                    coeff = coeff_base / self.dx
-
-                    # Compute gradient of J at velocity face locations
-                    # dJ_dx at face i (between cells i and i+1)
-                    dJ_dx = J[1:, :, :] - J[:-1, :, :]
-                    # dJ_dy at face j
-                    dJ_dy = J[:, 1:, :] - J[:, :-1, :]
-                    # dJ_dz at face k
-                    dJ_dz = J[:, :, 1:] - J[:, :, :-1]
-
-                    # Create masks for velocity face locations
-                    # vx[i] is at face between cells (i, j, k) and (i+1, j, k)
-                    # Apply correction only if both adjacent cells are in material
-                    mask_vx = mask[:-1, :, :] & mask[1:, :, :]
-                    mask_vy = mask[:, :-1, :] & mask[:, 1:, :]
-                    mask_vz = mask[:, :, :-1] & mask[:, :, 1:]
-
-                    # Apply gradient-based correction
-                    self.vx[:-1, :, :][mask_vx] += coeff * dJ_dx[mask_vx]
-                    self.vy[:, :-1, :][mask_vy] += coeff * dJ_dy[mask_vy]
-                    self.vz[:, :, :-1][mask_vz] += coeff * dJ_dz[mask_vz]
-
-                else:
-                    # Nonuniform grid: use per-face spacing arrays
-                    sa = self._spacing_arrays
-
-                    # Compute gradient of J with per-face spacing
-                    dJ_dx = J[1:, :, :] - J[:-1, :, :]
-                    dJ_dy = J[:, 1:, :] - J[:, :-1, :]
-                    dJ_dz = J[:, :, 1:] - J[:, :, :-1]
-
-                    # Create masks for velocity face locations
-                    mask_vx = mask[:-1, :, :] & mask[1:, :, :]
-                    mask_vy = mask[:, :-1, :] & mask[:, 1:, :]
-                    mask_vz = mask[:, :, :-1] & mask[:, :, 1:]
-
-                    # Apply correction with per-face metric scaling
-                    # vx: coeff_base * inv_dx_face[i] * dJ_dx
-                    correction_vx = (
-                        coeff_base
-                        * sa["inv_dx_face"][:, np.newaxis, np.newaxis]
-                        * dJ_dx
-                    )
-                    self.vx[:-1, :, :][mask_vx] += correction_vx[mask_vx]
-
-                    # vy: coeff_base * inv_dy_face[j] * dJ_dy
-                    correction_vy = (
-                        coeff_base
-                        * sa["inv_dy_face"][np.newaxis, :, np.newaxis]
-                        * dJ_dy
-                    )
-                    self.vy[:, :-1, :][mask_vy] += correction_vy[mask_vy]
-
-                    # vz: coeff_base * inv_dz_face[k] * dJ_dz
-                    correction_vz = (
-                        coeff_base
-                        * sa["inv_dz_face"][np.newaxis, np.newaxis, :]
-                        * dJ_dz
-                    )
-                    self.vz[:, :, :-1][mask_vz] += correction_vz[mask_vz]
-
-    def _apply_ade_pressure_correction(self) -> None:
-        """Apply ADE corrections to pressure field.
-
-        Adds dispersive contribution from modulus poles:
-        p += -K_inf * dt * Σ dJ/dt (for modulus poles)
-        """
-        # Use native kernels if available
-        if (self._ade_native_data is not None and _kernels is not None):
-            has_modulus_poles = (
-                self._ade_native_data.n_modulus_debye() > 0 or
-                self._ade_native_data.n_modulus_lorentz() > 0
-            )
-            if has_modulus_poles:
-                _kernels.apply_ade_pressure_correction(
-                    self.p,
-                    self._ade_J_debye,
-                    self._ade_J_lorentz,
-                    self._material_id,
-                    self._ade_native_data,
-                    self.dt,
-                )
-            return
-
-        # Fallback: Python implementation
-        for mat_id, poles_data in self._ade_fields.items():
-            material = self._materials[mat_id]
-            mask = self._material_id == mat_id
-
-            for pole_data in poles_data.values():
-                if pole_data["target"] != "modulus":
-                    continue
-
-                J = pole_data["J"]
-
-                # Correction coefficient
-                coeff = -material.K_inf * self.dt
-
-                # Apply to pressure at material cells
-                self.p[mask] += coeff * J[mask]
-
-    def _reset_ade_fields(self) -> None:
-        """Reset all ADE auxiliary fields to zero."""
-        # Reset native arrays
-        if self._ade_J_debye is not None:
-            self._ade_J_debye.fill(0)
-        if self._ade_J_lorentz is not None:
-            self._ade_J_lorentz.fill(0)
-        if self._ade_J_lorentz_prev is not None:
-            self._ade_J_lorentz_prev.fill(0)
-
-        # Reset Python arrays
-        for poles_data in self._ade_fields.values():
-            for pole_data in poles_data.values():
-                pole_data["J"].fill(0)
-                if "J_prev" in pole_data:
-                    pole_data["J_prev"].fill(0)
+    def _build_material_updater(self) -> None:
+        if self.dt > self._stable_timestep():
+            raise RuntimeError("The geometry changed after the materials were set: set them again")
+        gpu = {}
+        if self._gpu_tensors is not None:
+            gpu = {"torch": self._gpu_tensors["torch"], "device": self._gpu_tensors["device"]}
+        self._material_updater = MaterialUpdater(
+            self._material_id, self._materials, self.geometry, self.rho, self.c, self.dt,
+            native=self._use_native, **gpu)

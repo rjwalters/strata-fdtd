@@ -7,7 +7,7 @@ Key Features:
     - Single-band GPU acceleration (2-6x speedup over CPU)
     - Batched multi-band simulation (N bands with near-linear scaling)
     - Geometry masks for solid obstacles
-    - Frequency-dependent materials (Debye poles via ADE)
+    - Materials with their own density and modulus (Debye and Lorentz poles)
     - PML absorbing boundaries (>40dB reflection reduction)
     - Compatible API with FDTDSolver
 
@@ -65,13 +65,13 @@ Material Example:
 Memory Usage:
     - Base fields: 4 fields × nx × ny × nz × 4 bytes
     - Geometry mask: nx × ny × nz × 4 bytes (shared, not per-band)
-    - ADE materials: Add n_poles auxiliary fields per material region
+    - Materials: a few states per material cell and pole, nothing elsewhere
       Each auxiliary field: nx × ny × nz × 4 bytes
     - Example (100³ grid, 1 material with 2 Debye poles):
       Fields: 4 × 1M × 4B = 16 MB
       Geometry: 1M × 4B = 4 MB
-      ADE (2 poles): 2 × 1M × 4B = 8 MB
-      Total: ~28 MB GPU memory
+      Material, if it filled the grid: up to 4 × 2 × 1M × 4B = 32 MB
+      Total: up to ~52 MB GPU memory
 """
 
 from __future__ import annotations
@@ -81,6 +81,8 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
+
+from .dispersion import MaterialUpdater, check_passive, stable_timestep
 
 # Check for PyTorch and MPS/CUDA availability
 _HAS_TORCH = False
@@ -304,11 +306,11 @@ class GPUFDTDSolver:
 
     Uses PyTorch MPS backend for Apple Silicon GPU acceleration. Supports
     geometry masks for solid boundaries and frequency-dependent materials
-    using the ADE (Auxiliary Differential Equation) formulation.
+    (Debye and Lorentz poles).
 
     Features:
         - Free-space and geometry-constrained propagation
-        - Debye dispersion materials (Lorentz not yet supported)
+        - Debye and Lorentz materials
         - Automatic memory management on GPU
 
     Args:
@@ -457,8 +459,7 @@ class GPUFDTDSolver:
         # Material system
         self._materials: dict = {}  # material_id -> AcousticMaterial
         self._material_id = None  # Will be torch tensor when materials are added
-        self._ade_fields: dict = {}  # Auxiliary fields for ADE poles
-        self._ade_initialized = False
+        self._material_updater: MaterialUpdater | None = None  # built on the first step
 
         # PML damping tensors (if enabled)
         self._pml_enabled = pml_layers > 0
@@ -554,26 +555,37 @@ class GPUFDTDSolver:
                 f"Region mask shape {region_mask.shape} doesn't match grid shape {self.shape}"
             )
 
-        # Assign material ID
+        return self._use_material(material, region_mask)
+
+    def _use_material(self, material, region_mask: NDArray[np.bool_]) -> int:
+        """Register a material, assign its region and keep the timestep stable."""
+        check_passive(material)
         material_id = len(self._materials) + 1
-        self._materials[material_id] = material
-
-        # Initialize material_id tensor if needed
+        if material_id > 255:
+            raise ValueError("Maximum 255 materials supported")
         if self._material_id is None:
-            self._material_id = _torch.zeros(
-                *self.shape, device=self._device, dtype=_torch.uint8
-            )
+            self._material_id = np.zeros(self.shape, dtype=np.uint8)
+        self._materials[material_id] = material
+        self._material_id[region_mask] = material_id
+        self._material_updater = None
 
-        # Set material ID in region
-        region_tensor = _torch.tensor(
-            region_mask, device=self._device, dtype=_torch.bool
-        )
-        self._material_id[region_tensor] = material_id
-
-        # Mark ADE as uninitialized (will reinit on next step)
-        self._ade_initialized = False
-
+        inv = [(np.full(n, 1 / self.resolution),) * 2 for n in self.shape]
+        limit = stable_timestep(
+            self._material_id, self._materials, np.ones(self.shape, bool), self.rho, self.c, inv)
+        if self.dt > limit:
+            if self._step_count:
+                raise RuntimeError("This material needs a smaller timestep: add it before stepping")
+            self.dt = 0.95 * limit
+            self._coeff_v = -self.dt / (self.rho * self.resolution)
+            self._coeff_p = -self.rho * self.c**2 * self.dt / self.resolution
+            if self._pml_enabled:
+                self._init_pml()
         return material_id
+
+    def _build_material_updater(self) -> None:
+        self._material_updater = MaterialUpdater(
+            self._material_id, self._materials, self._geometry.cpu().numpy() > 0,
+            self.rho, self.c, self.dt, torch=_torch, device=self._device, batch=None)
 
     def _init_pml(self) -> None:
         """Initialize PML damping profiles and tensors."""
@@ -659,13 +671,11 @@ class GPUFDTDSolver:
 
     def step(self) -> None:
         """Execute one FDTD timestep with geometry and material support."""
-        # Initialize ADE fields on first step if materials are present
-        if self.has_materials and not self._ade_initialized:
-            self._initialize_ade_fields()
+        if self.has_materials and self._material_updater is None:
+            self._build_material_updater()
 
-        # === ADE Phase 1: Update density auxiliary fields ===
         if self.has_materials:
-            self._update_ade_density_poles()
+            self._material_updater.begin_velocity(self._vx, self._vy, self._vz)
 
         # Velocity update: v += coeff_v * grad(p)
         self._vx[:-1, :, :] += self._coeff_v * (
@@ -678,18 +688,16 @@ class GPUFDTDSolver:
             self._p[:, :, 1:] - self._p[:, :, :-1]
         )
 
-        # === ADE Phase 2: Apply density ADE correction to velocities ===
         if self.has_materials:
-            self._apply_ade_velocity_correction()
+            self._material_updater.end_velocity(self._vx, self._vy, self._vz)
 
         # Apply rigid boundary conditions (zero velocity at solid faces)
         self._vx[:-1, :, :] *= self._rigid_mask_x
         self._vy[:, :-1, :] *= self._rigid_mask_y
         self._vz[:, :, :-1] *= self._rigid_mask_z
 
-        # === ADE Phase 3: Update modulus auxiliary fields ===
         if self.has_materials:
-            self._update_ade_modulus_poles()
+            self._material_updater.begin_pressure(self._p)
 
         # Pressure update: p += coeff_p * div(v) (including i=0, j=0, k=0 boundary cells)
         self._p[0, :, :] += self._coeff_p * self._vx[0, :, :]
@@ -705,9 +713,8 @@ class GPUFDTDSolver:
             self._vz[:, :, 1:] - self._vz[:, :, :-1]
         )
 
-        # === ADE Phase 4: Apply modulus ADE correction to pressure ===
         if self.has_materials:
-            self._apply_ade_pressure_correction()
+            self._material_updater.end_pressure(self._p)
 
         # Apply geometry mask (zero pressure in solid cells)
         self._p *= self._geometry
@@ -768,19 +775,14 @@ class GPUFDTDSolver:
             Total memory usage including:
             - 4 field arrays (p, vx, vy, vz)
             - 1 geometry mask
-            - N ADE auxiliary fields (Debye: 1 field, Lorentz: 2 fields per pole)
-
-        Note:
-            Each Debye pole adds one auxiliary field J.
-            Each Lorentz pole adds two auxiliary fields J and J_prev.
-            Each field has size (nx × ny × nz × 4 bytes).
+            - the states of the material poles, for material cells only
 
         Example:
             >>> solver = GPUFDTDSolver(shape=(100,100,100), resolution=1e-3)
             >>> # Base memory for fields
             >>> print(f"Base: {solver.memory_usage_mb():.1f} MB")
-            >>> # Add material with 3 Debye poles
-            >>> material = DebyeMaterial(eps_inf=2.0, deps=1.0, tau=1e-9)
+            >>> # Add a material
+            >>> material = FIBERGLASS_48
             >>> solver.add_material(material, region_mask)
             >>> print(f"With material: {solver.memory_usage_mb():.1f} MB")
         """
@@ -791,16 +793,11 @@ class GPUFDTDSolver:
         base_fields = 5
         total_bytes = base_fields * bytes_per_field
 
-        # ADE auxiliary fields (Debye: 1 field, Lorentz: 2 fields per pole)
+        # Material states (only for the cells that need them)
         if self.has_materials:
-            total_ade_fields = 0
-            for mat in self._materials.values():
-                for pole in mat.poles:
-                    if pole.is_debye:
-                        total_ade_fields += 1  # J only
-                    elif pole.is_lorentz:
-                        total_ade_fields += 2  # J and J_prev
-            total_bytes += total_ade_fields * bytes_per_field
+            if self._material_updater is None:
+                self._build_material_updater()
+            total_bytes += self._material_updater.memory_bytes()
 
         return total_bytes / (1024 * 1024)
 
@@ -814,173 +811,8 @@ class GPUFDTDSolver:
         self._step_count = 0
         for name in self._probe_data:
             self._probe_data[name] = []
-        if self._ade_initialized:
-            self._reset_ade_fields()
-
-    def _initialize_ade_fields(self) -> None:
-        """Initialize auxiliary fields for ADE materials."""
-        if not self.has_materials:
-            return
-
-        self._ade_fields = {}
-
-        # For each material, create auxiliary fields for each pole
-        for material_id, material in self._materials.items():
-            self._ade_fields[material_id] = {}
-
-            for pole_idx, pole in enumerate(material.poles):
-                # Debye poles need one auxiliary field J
-                if pole.is_debye:
-                    J = _torch.zeros(
-                        *self.shape, device=self._device, dtype=_torch.float32
-                    )
-                    self._ade_fields[material_id][pole_idx] = {"J": J}
-                # Lorentz poles need two auxiliary fields: J and J_prev
-                elif pole.is_lorentz:
-                    J = _torch.zeros(
-                        *self.shape, device=self._device, dtype=_torch.float32
-                    )
-                    J_prev = _torch.zeros(
-                        *self.shape, device=self._device, dtype=_torch.float32
-                    )
-                    self._ade_fields[material_id][pole_idx] = {"J": J, "J_prev": J_prev}
-
-        self._ade_initialized = True
-
-    def _reset_ade_fields(self) -> None:
-        """Reset all ADE auxiliary fields to zero."""
-        for mat_fields in self._ade_fields.values():
-            for pole_fields in mat_fields.values():
-                for field in pole_fields.values():
-                    field.zero_()
-
-    def _update_ade_density_poles(self) -> None:
-        """Update auxiliary fields for density dispersion poles."""
-        if not self.has_materials:
-            return
-
-        for material_id, material in self._materials.items():
-            # Get mask for this material
-            mask = self._material_id == material_id
-
-            for pole_idx, pole in enumerate(material.poles):
-                if pole.target != "density":
-                    continue
-
-                if pole.is_debye:
-                    # Get auxiliary field
-                    J = self._ade_fields[material_id][pole_idx]["J"]
-
-                    # Density poles are driven by pressure (not divergence)
-                    # This matches CPU implementation (fdtd.py:2330)
-                    alpha, beta = pole.fdtd_coefficients(self.dt)
-                    J[mask] = alpha * J[mask] + beta * self._p[mask]
-
-                elif pole.is_lorentz:
-                    # Get auxiliary fields
-                    J = self._ade_fields[material_id][pole_idx]["J"]
-                    J_prev = self._ade_fields[material_id][pole_idx]["J_prev"]
-
-                    # Lorentz update: J^{n+1} = a*J^n + b*J^{n-1} + d*f^n
-                    # For density poles, f = pressure
-                    a, b, d = pole.fdtd_coefficients(self.dt)
-
-                    # Store current J as J_prev for next iteration
-                    J_new = a * J[mask] + b * J_prev[mask] + d * self._p[mask]
-                    J_prev[mask] = J[mask]
-                    J[mask] = J_new
-
-    def _update_ade_modulus_poles(self) -> None:
-        """Update auxiliary fields for modulus dispersion poles."""
-        if not self.has_materials:
-            return
-
-        for material_id, material in self._materials.items():
-            # Get mask for this material
-            mask = self._material_id == material_id
-
-            for pole_idx, pole in enumerate(material.poles):
-                if pole.target != "modulus":
-                    continue
-
-                # Compute velocity divergence (needed for both Debye and Lorentz)
-                inv_dx = 1.0 / self.resolution
-                div_v_full = _torch.zeros_like(self._p)
-                div_v_full[0, :, :] = self._vx[0, :, :] * inv_dx
-                div_v_full[1:, :, :] = (self._vx[1:, :, :] - self._vx[:-1, :, :]) * inv_dx
-                div_v_full[:, 0, :] += self._vy[:, 0, :] * inv_dx
-                div_v_full[:, 1:, :] += (self._vy[:, 1:, :] - self._vy[:, :-1, :]) * inv_dx
-                div_v_full[:, :, 0] += self._vz[:, :, 0] * inv_dx
-                div_v_full[:, :, 1:] += (self._vz[:, :, 1:] - self._vz[:, :, :-1]) * inv_dx
-
-                if pole.is_debye:
-                    # Get auxiliary field
-                    J = self._ade_fields[material_id][pole_idx]["J"]
-
-                    # Debye update
-                    alpha, beta = pole.fdtd_coefficients(self.dt)
-                    J[mask] = alpha * J[mask] + beta * div_v_full[mask]
-
-                elif pole.is_lorentz:
-                    # Get auxiliary fields
-                    J = self._ade_fields[material_id][pole_idx]["J"]
-                    J_prev = self._ade_fields[material_id][pole_idx]["J_prev"]
-
-                    # Lorentz update: J^{n+1} = a*J^n + b*J^{n-1} + d*f^n
-                    # For modulus poles, f = velocity divergence
-                    a, b, d = pole.fdtd_coefficients(self.dt)
-
-                    # Store current J as J_prev for next iteration
-                    J_new = a * J[mask] + b * J_prev[mask] + d * div_v_full[mask]
-                    J_prev[mask] = J[mask]
-                    J[mask] = J_new
-
-    def _apply_ade_velocity_correction(self) -> None:
-        """Apply ADE corrections to velocity from density poles."""
-        if not self.has_materials:
-            return
-
-        for material_id, material in self._materials.items():
-            rho_inf = material.rho_inf
-
-            for pole_idx, pole in enumerate(material.poles):
-                if pole.target != "density":
-                    continue
-
-                J = self._ade_fields[material_id][pole_idx]["J"]
-
-                # Velocity correction: v += -(dt/rho_inf) * grad(J)
-                # Same formula for both Debye and Lorentz poles
-                # vx component
-                grad_J_x = J[1:, :, :] - J[:-1, :, :]
-                self._vx[:-1, :, :] -= (self.dt / rho_inf) * grad_J_x
-
-                # vy component
-                grad_J_y = J[:, 1:, :] - J[:, :-1, :]
-                self._vy[:, :-1, :] -= (self.dt / rho_inf) * grad_J_y
-
-                # vz component
-                grad_J_z = J[:, :, 1:] - J[:, :, :-1]
-                self._vz[:, :, :-1] -= (self.dt / rho_inf) * grad_J_z
-
-    def _apply_ade_pressure_correction(self) -> None:
-        """Apply ADE corrections to pressure from modulus poles."""
-        if not self.has_materials:
-            return
-
-        for material_id, material in self._materials.items():
-            K_inf = material.K_inf
-            mask = self._material_id == material_id
-
-            for pole_idx, pole in enumerate(material.poles):
-                if pole.target != "modulus":
-                    continue
-
-                J = self._ade_fields[material_id][pole_idx]["J"]
-
-                # Pressure correction: p += -K_inf * J
-                # Same formula for both Debye and Lorentz poles
-                self._p[mask] -= K_inf * J[mask]
+        if self._material_updater is not None:
+            self._material_updater.reset()
 
 
 class BatchedGPUFDTDSolver:
@@ -1153,8 +985,7 @@ class BatchedGPUFDTDSolver:
         # Material system (shared across bands)
         self._materials: dict = {}
         self._material_id = None  # (nx, ny, nz) - NOT batched
-        self._ade_fields: dict = {}  # Batched: material_id -> pole_idx -> fields
-        self._ade_initialized = False
+        self._material_updater: MaterialUpdater | None = None  # built on the first step
 
         # Simulation state
         self._time = 0.0
@@ -1260,13 +1091,11 @@ class BatchedGPUFDTDSolver:
 
     def step(self) -> None:
         """Execute one FDTD timestep for all bands with geometry, rigid boundary, and material support."""
-        # Initialize ADE fields on first step with materials
-        if self.has_materials and not self._ade_initialized:
-            self._initialize_ade_fields()
+        if self.has_materials and self._material_updater is None:
+            self._build_material_updater()
 
-        # === ADE Phase 1: Update density auxiliary fields ===
         if self.has_materials:
-            self._update_ade_density_poles()
+            self._material_updater.begin_velocity(self._vx, self._vy, self._vz)
 
         # Velocity update: v += coeff_v * grad(p) - ALL BANDS AT ONCE
         self._vx[:, :-1, :, :] += self._coeff_v * (
@@ -1279,20 +1108,21 @@ class BatchedGPUFDTDSolver:
             self._p[:, :, :, 1:] - self._p[:, :, :, :-1]
         )
 
-        # === ADE Phase 2: Apply density ADE correction to velocities ===
         if self.has_materials:
-            self._apply_ade_velocity_correction()
+            self._material_updater.end_velocity(self._vx, self._vy, self._vz)
 
         # Apply rigid boundary conditions (zero velocity at solid faces, broadcast across bands)
         self._vx[:, :-1, :, :] *= self._rigid_mask_x
         self._vy[:, :, :-1, :] *= self._rigid_mask_y
         self._vz[:, :, :, :-1] *= self._rigid_mask_z
 
-        # === ADE Phase 3: Update modulus auxiliary fields ===
         if self.has_materials:
-            self._update_ade_modulus_poles()
+            self._material_updater.begin_pressure(self._p)
 
         # Pressure update: p += coeff_p * div(v) - ALL BANDS AT ONCE
+        self._p[:, 0, :, :] += self._coeff_p * self._vx[:, 0, :, :]
+        self._p[:, :, 0, :] += self._coeff_p * self._vy[:, :, 0, :]
+        self._p[:, :, :, 0] += self._coeff_p * self._vz[:, :, :, 0]
         self._p[:, 1:, :, :] += self._coeff_p * (
             self._vx[:, 1:, :, :] - self._vx[:, :-1, :, :]
         )
@@ -1303,9 +1133,8 @@ class BatchedGPUFDTDSolver:
             self._vz[:, :, :, 1:] - self._vz[:, :, :, :-1]
         )
 
-        # === ADE Phase 4: Apply modulus ADE correction to pressure ===
         if self.has_materials:
-            self._apply_ade_pressure_correction()
+            self._material_updater.end_pressure(self._p)
 
         # Apply geometry mask (zero pressure in solid cells, broadcast across bands)
         self._p *= self._geometry
@@ -1397,13 +1226,8 @@ class BatchedGPUFDTDSolver:
         self._step_count = 0
         self._probe_data = [[] for _ in range(self.n_bands)]
 
-        # Reset ADE auxiliary fields
-        if self._ade_initialized:
-            for poles_data in self._ade_fields.values():
-                for pole_data in poles_data.values():
-                    pole_data["J"].zero_()
-                    if "J_prev" in pole_data:
-                        pole_data["J_prev"].zero_()
+        if self._material_updater is not None:
+            self._material_updater.reset()
 
     def memory_usage_mb(self) -> float:
         """Estimate GPU memory usage in MB."""
@@ -1412,17 +1236,11 @@ class BatchedGPUFDTDSolver:
         bytes_per_field = self.n_bands * nx * ny * nz * 4
         total_bytes = 4 * bytes_per_field
 
-        # Add ADE field memory if materials are registered
+        # Material states (only for the cells that need them)
         if self.has_materials:
-            # Each pole adds one auxiliary field (two for Lorentz)
-            n_ade_fields = 0
-            for material in self._materials.values():
-                for pole in material.poles:
-                    n_ade_fields += 2 if pole.is_lorentz else 1
-
-            # ADE fields are batched: n_bands × nx × ny × nz per field
-            ade_bytes = n_ade_fields * self.n_bands * nx * ny * nz * 4
-            total_bytes += ade_bytes
+            if self._material_updater is None:
+                self._build_material_updater()
+            total_bytes += self._material_updater.memory_bytes()
 
         return total_bytes / (1024 * 1024)
 
@@ -1451,249 +1269,42 @@ class BatchedGPUFDTDSolver:
             >>> mask[30:70, 30:70, 30:70] = True
             >>> mat_id = solver.add_material(FIBERGLASS_48, mask)
         """
-        # Initialize material_id array on first call
-        if self._material_id is None:
-            self._material_id = np.zeros(self.shape, dtype=np.uint8)
-
-        # Auto-assign next available material ID (1, 2, 3, ...)
-        if len(self._materials) == 0:
-            material_id = 1
-        else:
-            material_id = max(self._materials.keys()) + 1
-
-        if material_id > 255:
-            raise ValueError("Maximum 255 materials supported")
-
-        # Validate mask shape
         if region_mask.shape != self.shape:
             raise ValueError(
                 f"Material mask shape {region_mask.shape} doesn't match "
                 f"grid shape {self.shape}"
             )
+        return self._use_material(material, region_mask)
 
-        # Register material and assign to region
+    def _use_material(self, material, region_mask: NDArray[np.bool_]) -> int:
+        """Register a material, assign its region and keep the timestep stable."""
+        check_passive(material)
+        material_id = len(self._materials) + 1
+        if material_id > 255:
+            raise ValueError("Maximum 255 materials supported")
+        if self._material_id is None:
+            self._material_id = np.zeros(self.shape, dtype=np.uint8)
         self._materials[material_id] = material
         self._material_id[region_mask] = material_id
-        self._ade_initialized = False  # Need to reinitialize ADE fields
+        self._material_updater = None
 
+        inv = [(np.full(n, 1 / self.resolution),) * 2 for n in self.shape]
+        limit = stable_timestep(
+            self._material_id, self._materials, np.ones(self.shape, bool), self.rho, self.c, inv)
+        if self.dt > limit:
+            if self._step_count:
+                raise RuntimeError("This material needs a smaller timestep: add it before stepping")
+            self.dt = 0.95 * limit
+            self._coeff_v = -self.dt / (self.rho * self.resolution)
+            self._coeff_p = -self.rho * self.c**2 * self.dt / self.resolution
+            if self._pml_enabled:
+                self._init_pml()
         return material_id
 
-    def _initialize_ade_fields(self) -> None:
-        """Initialize BATCHED auxiliary fields for all registered materials.
-
-        Creates storage for Debye and Lorentz auxiliary variables with
-        shape (n_bands, nx, ny, nz) on the compute device.
-
-        Called automatically before first step if materials are registered.
-        """
-        if self._ade_initialized:
-            return
-
-        self._ade_fields.clear()
-
-        for mat_id, material in self._materials.items():
-            self._ade_fields[mat_id] = {}
-
-            for pole_idx, pole in enumerate(material.poles):
-                # Compute FDTD coefficients for this pole
-                coeffs = pole.fdtd_coefficients(self.dt)
-
-                if pole.is_debye:
-                    # Debye: single batched auxiliary field J
-                    # Shape: (n_bands, nx, ny, nz)
-                    self._ade_fields[mat_id][pole_idx] = {
-                        "J": _torch.zeros(
-                            self.n_bands, *self.shape,
-                            device=self._device, dtype=_torch.float32
-                        ),
-                        "type": "debye",
-                        "target": pole.target,
-                        "coeffs": coeffs,  # (alpha, beta)
-                    }
-                else:
-                    # Lorentz: two batched auxiliary fields (J and J_prev)
-                    # Shape: (n_bands, nx, ny, nz) each
-                    self._ade_fields[mat_id][pole_idx] = {
-                        "J": _torch.zeros(
-                            self.n_bands, *self.shape,
-                            device=self._device, dtype=_torch.float32
-                        ),
-                        "J_prev": _torch.zeros(
-                            self.n_bands, *self.shape,
-                            device=self._device, dtype=_torch.float32
-                        ),
-                        "type": "lorentz",
-                        "target": pole.target,
-                        "coeffs": coeffs,  # (a, b, d)
-                    }
-
-        self._ade_initialized = True
-
-    def _update_ade_density_poles(self) -> None:
-        """Update auxiliary fields for density poles (all bands).
-
-        Called before velocity update. Updates all density poles
-        for all materials across all frequency bands simultaneously.
-        """
-        # Convert material_id to torch tensor once
-        material_id_tensor = _torch.from_numpy(self._material_id).to(self._device)
-
-        for mat_id, poles_data in self._ade_fields.items():
-            # Create mask for cells with this material: (nx, ny, nz)
-            mask = material_id_tensor == mat_id
-
-            for pole_data in poles_data.values():
-                if pole_data["target"] != "density":
-                    continue
-
-                J = pole_data["J"]  # (n_bands, nx, ny, nz)
-
-                if pole_data["type"] == "debye":
-                    # Debye update: J^{n+1} = alpha * J^n + beta * p^{n+1}
-                    alpha, beta = pole_data["coeffs"]
-
-                    # Broadcast mask to all bands: (1, nx, ny, nz) -> (n_bands, nx, ny, nz)
-                    mask_batched = mask.unsqueeze(0).expand_as(J)
-
-                    # Update J at material cells
-                    J_new = alpha * J + beta * self._p
-                    J[mask_batched] = J_new[mask_batched]
-
-                else:  # lorentz
-                    # Lorentz update: J^{n+1} = a*J^n + b*J^{n-1} + d*p^n
-                    a, b, d = pole_data["coeffs"]
-                    J_prev = pole_data["J_prev"]
-
-                    mask_batched = mask.unsqueeze(0).expand_as(J)
-
-                    J_new = a * J + b * J_prev + d * self._p
-                    J_prev[mask_batched] = J[mask_batched]
-                    J[mask_batched] = J_new[mask_batched]
-
-    def _apply_ade_velocity_correction(self) -> None:
-        """Apply ADE corrections to velocity fields from density poles.
-
-        Adds dispersive contribution to velocities:
-        v += -dt/(rho_inf * dx) * grad(J)
-        """
-        material_id_tensor = _torch.from_numpy(self._material_id).to(self._device)
-
-        for mat_id, poles_data in self._ade_fields.items():
-            material = self._materials[mat_id]
-            mask = material_id_tensor == mat_id
-
-            for pole_data in poles_data.values():
-                if pole_data["target"] != "density":
-                    continue
-
-                J = pole_data["J"]  # (n_bands, nx, ny, nz)
-
-                # Compute gradient components with central differences
-                # Note: batch dimension is first, so grad operates on spatial dims
-
-                # vx correction: -dt/(rho_inf*dx) * dJ/dx
-                # vx lives at face (i+1/2), use central diff
-                coeff = -self.dt / (material.rho_inf * self.resolution)
-
-                # dJ/dx at face i+1/2: (J[i+1] - J[i]) / dx
-                # vx shape: (n_bands, nx, ny, nz)
-                grad_J_x = (J[:, 1:, :, :] - J[:, :-1, :, :]) / self.resolution
-                mask_vx = mask[:-1, :, :]  # Shape: (nx-1, ny, nz)
-                mask_vx_batched = mask_vx.unsqueeze(0).expand_as(grad_J_x)
-
-                self._vx[:, :-1, :, :][mask_vx_batched] += (
-                    coeff * grad_J_x[mask_vx_batched]
-                )
-
-                # vy correction
-                grad_J_y = (J[:, :, 1:, :] - J[:, :, :-1, :]) / self.resolution
-                mask_vy = mask[:, :-1, :]
-                mask_vy_batched = mask_vy.unsqueeze(0).expand_as(grad_J_y)
-
-                self._vy[:, :, :-1, :][mask_vy_batched] += (
-                    coeff * grad_J_y[mask_vy_batched]
-                )
-
-                # vz correction
-                grad_J_z = (J[:, :, :, 1:] - J[:, :, :, :-1]) / self.resolution
-                mask_vz = mask[:, :, :-1]
-                mask_vz_batched = mask_vz.unsqueeze(0).expand_as(grad_J_z)
-
-                self._vz[:, :, :, :-1][mask_vz_batched] += (
-                    coeff * grad_J_z[mask_vz_batched]
-                )
-
-    def _update_ade_modulus_poles(self) -> None:
-        """Update auxiliary fields for modulus poles (all bands).
-
-        Called before pressure update. Updates modulus poles based on
-        the velocity divergence.
-        """
-        # Compute divergence for all bands: (n_bands, nx, ny, nz)
-        div = _torch.zeros_like(self._p)
-
-        # div_x = (vx[i] - vx[i-1]) / dx
-        div[:, 1:, :, :] += (self._vx[:, 1:, :, :] - self._vx[:, :-1, :, :]) / self.resolution
-        # div_y = (vy[j] - vy[j-1]) / dy
-        div[:, :, 1:, :] += (self._vy[:, :, 1:, :] - self._vy[:, :, :-1, :]) / self.resolution
-        # div_z = (vz[k] - vz[k-1]) / dz
-        div[:, :, :, 1:] += (self._vz[:, :, :, 1:] - self._vz[:, :, :, :-1]) / self.resolution
-
-        material_id_tensor = _torch.from_numpy(self._material_id).to(self._device)
-
-        for mat_id, poles_data in self._ade_fields.items():
-            mask = material_id_tensor == mat_id
-
-            for pole_data in poles_data.values():
-                if pole_data["target"] != "modulus":
-                    continue
-
-                J = pole_data["J"]  # (n_bands, nx, ny, nz)
-
-                if pole_data["type"] == "debye":
-                    # Debye update: J^{n+1} = alpha * J^n + beta * div(v)^{n+1}
-                    alpha, beta = pole_data["coeffs"]
-
-                    mask_batched = mask.unsqueeze(0).expand_as(J)
-
-                    J_new = alpha * J + beta * div
-                    J[mask_batched] = J_new[mask_batched]
-
-                else:  # lorentz
-                    # Lorentz update: J^{n+1} = a*J^n + b*J^{n-1} + d*div(v)^n
-                    a, b, d = pole_data["coeffs"]
-                    J_prev = pole_data["J_prev"]
-
-                    mask_batched = mask.unsqueeze(0).expand_as(J)
-
-                    J_new = a * J + b * J_prev + d * div
-                    J_prev[mask_batched] = J[mask_batched]
-                    J[mask_batched] = J_new[mask_batched]
-
-    def _apply_ade_pressure_correction(self) -> None:
-        """Apply ADE corrections to pressure field from modulus poles.
-
-        Adds dispersive contribution:
-        p += -K_inf * dt * Σ dJ/dt (for modulus poles)
-        """
-        material_id_tensor = _torch.from_numpy(self._material_id).to(self._device)
-
-        for mat_id, poles_data in self._ade_fields.items():
-            material = self._materials[mat_id]
-            mask = material_id_tensor == mat_id
-            mask_batched = mask.unsqueeze(0).expand_as(self._p)
-
-            for pole_data in poles_data.values():
-                if pole_data["target"] != "modulus":
-                    continue
-
-                J = pole_data["J"]  # (n_bands, nx, ny, nz)
-
-                # Coefficient for pressure correction
-                coeff = -material.K_inf * self.dt
-
-                # Apply to pressure at material cells
-                self._p[mask_batched] += coeff * J[mask_batched]
+    def _build_material_updater(self) -> None:
+        self._material_updater = MaterialUpdater(
+            self._material_id, self._materials, self._geometry.cpu().numpy() > 0,
+            self.rho, self.c, self.dt, torch=_torch, device=self._device, batch=self.n_bands)
 
     def combine_bands(
         self,

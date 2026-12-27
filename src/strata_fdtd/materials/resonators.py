@@ -7,7 +7,7 @@ effective materials in FDTD simulations. These include:
 - Membrane absorbers: Panel absorbers (bass traps)
 - Perforated panels: Distributed resonant absorbers
 
-The resonant behavior is captured using Lorentz poles in the ADE
+The resonant behavior is captured using Lorentz poles in the material
 formulation, enabling efficient FDTD simulation.
 
 References:
