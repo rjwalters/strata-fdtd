@@ -93,7 +93,7 @@ strata-fdtd/
 
 ```bash
 # Clone and install with native kernels
-git clone https://github.com/rjwalters/strata-fdtd.git
+git clone https://github.com/2AMLogic/strata-fdtd.git
 cd strata-fdtd
 
 # macOS

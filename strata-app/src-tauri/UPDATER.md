@@ -31,7 +31,7 @@ Add the public key to `tauri.conf.json`:
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/rjwalters/strata-fdtd/releases/latest/download/latest.json"
+        "https://github.com/2AMLogic/strata-fdtd/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6... YOUR_PUBLIC_KEY_HERE"
     }
