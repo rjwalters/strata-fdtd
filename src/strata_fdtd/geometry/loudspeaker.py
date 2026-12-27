@@ -144,6 +144,8 @@ class LoudspeakerEnclosure:
     wall_thickness: float = 0.019  # 19mm MDF default
     origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
     baffle_rounding: float = 0.0
+    # How far outside its face get_membrane_sources() puts each driver, in meters
+    source_standoff: float = field(default=0.0, kw_only=True)
 
     # Internal lists for components (initialized in __post_init__)
     _drivers: list[dict] = field(default_factory=list, init=False, repr=False)
@@ -201,6 +203,7 @@ class LoudspeakerEnclosure:
             wall_thickness=self.wall_thickness,
             origin=(float(origin[0]), float(origin[1]), float(origin[2])),
             baffle_rounding=self.baffle_rounding,
+            source_standoff=self.source_standoff,
         )
         cloned._drivers = copy.deepcopy(self._drivers)
         cloned._ports = copy.deepcopy(self._ports)
@@ -418,10 +421,11 @@ class LoudspeakerEnclosure:
 
         grid = UniformGrid(shape=(nx, ny, nz), resolution=resolution)
 
-        # Sub-cell -0.25*dx alignment ensures minimum-face baffle membrane sources
-        # resolve unambiguously to the adjacent exterior air plane (margin_cells - 1)
+        # The -0.25*dx alignment keeps cell centers off the cabinet faces. Half a cell
+        # of standoff then puts each membrane in the first air plane outside its face.
         offset = (margin_cells - 0.25) * resolution
         translated_enc = self.with_origin((offset, offset, offset))
+        translated_enc.source_standoff = 0.5 * resolution
         solid = translated_enc.build()
         air_mask = ~solid.voxelize(grid)
 
@@ -490,7 +494,11 @@ class LoudspeakerEnclosure:
                 continue
 
             # Convert 2D baffle position to 3D center
-            center = self._driver_position_to_3d(driver)
+            face_center = self._driver_position_to_3d(driver)
+            outward = self._face_to_outward_vector(driver["face"])
+            center = tuple(
+                c + self.source_standoff * n for c, n in zip(face_center, outward, strict=True)
+            )
             normal = self._face_to_normal_axis(driver["face"])
 
             source = CircularMembraneSource(
@@ -620,7 +628,7 @@ class LoudspeakerEnclosure:
         )
 
     def _make_driver_cutout(self, driver: dict) -> SDFPrimitive:
-        """Create driver mounting cutout."""
+        """Create driver mounting recess, ``mounting_depth`` deep from its own face."""
         pos_2d = driver["position"]
         diameter = driver["diameter"]
         depth = driver["depth"]
@@ -634,23 +642,23 @@ class LoudspeakerEnclosure:
             p2 = (x, depth, z)
         elif face == "back":
             x, z = pos_2d
-            p1 = (x, 0, z)
+            p1 = (x, d - depth, z)
             p2 = (x, d + 0.001, z)
         elif face == "top":
             x, y = pos_2d
-            p1 = (x, y, 0)
+            p1 = (x, y, h - depth)
             p2 = (x, y, h + 0.001)
         elif face == "bottom":
             x, y = pos_2d
             p1 = (x, y, -0.001)
-            p2 = (x, y, h)
+            p2 = (x, y, depth)
         elif face == "left":
             y, z = pos_2d
             p1 = (-0.001, y, z)
-            p2 = (w, y, z)
+            p2 = (depth, y, z)
         elif face == "right":
             y, z = pos_2d
-            p1 = (0, y, z)
+            p1 = (w - depth, y, z)
             p2 = (w + 0.001, y, z)
         else:
             raise ValueError(f"Unknown baffle face: {face}")

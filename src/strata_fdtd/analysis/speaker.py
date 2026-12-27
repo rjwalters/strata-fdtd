@@ -18,6 +18,7 @@ Provides:
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
@@ -58,11 +59,14 @@ def classify_chuffing_risk(mach_number: float) -> ChuffingRisk:
 
 
 def _port_end_correction_factor(mode: EndCorrectionMode) -> float:
-    """Return dimensionless ``Delta_L / r_p`` port end-correction factor."""
+    """Return dimensionless ``Delta_L / r_p`` port end-correction factor.
+
+    One flanged end adds 0.85 radii and one free end 0.613 radii.
+    """
     if mode == "one_flanged":
-        return 0.732 + 0.613
+        return 0.85 + 0.613
     if mode in ("two_flanged", "both_flanged"):
-        return 2.0 * 0.732
+        return 2.0 * 0.85
     if mode == "both_free":
         return 2.0 * 0.613
     raise ValueError(
@@ -589,7 +593,8 @@ def _synthesize_vented_alignment(
     if alignment == "QB3":
         # Exact Small analytical Quasi-Butterworth 3rd-order synthesis for Q_ts <= 0.38268
         if qts <= _QTS_B4_IDEAL:
-            h = float((8.0 * (qts**2) * (1.0 - qts**2)) ** (-0.25))
+            # Zeroes the w^6 and w^4 terms of the lossless |D(jw)|^2.
+            h = float((8.0 * (qts**2) * (1.0 - qts**2)) ** (-0.5))
             alpha = float(0.5 / (qts**2) - 1.0 - (h**2))
             return alpha, h
         # Above B4 boundary, fall back smoothly to generalized B4/C4 locus
@@ -670,7 +675,16 @@ def design_vented_box(
     l_eff = float(((ts.c**2) * s_port) / (4.0 * (np.pi**2) * (fb**2) * vb))
     end_corr_factor = _port_end_correction_factor(end_correction)
     delta_l = float(end_corr_factor * r_port)
-    l_phys = float(max(0.0, l_eff - delta_l))
+    l_phys = float(l_eff - delta_l)
+    if l_phys < 0.0:
+        l_phys = 0.0
+        fb_open = ts.c / (2.0 * np.pi) * np.sqrt(s_port / (vb * delta_l))
+        warnings.warn(
+            f"A {d_port * 1e3:.0f} mm port cannot tune {vb * 1e3:.1f} L to {fb:.1f} Hz: "
+            f"even with zero length it tunes to about {fb_open:.1f} Hz. "
+            "Use a larger port or a lower tuning.",
+            stacklevel=2,
+        )
     f_pipe = float(ts.c / (2.0 * l_eff))
 
     # Construct design with temporary f3, then solve exact -3 dB cutoff from passband plateau
@@ -789,9 +803,31 @@ class DriverTelemetryRecorder:
         self._displacement: list[float] = []
         self._velocity: list[float] = []
         self._synced_trace_len: int = 0
+        self._record_start: int = 0
+
+    def _pulls_from_record(self) -> bool:
+        """True if the driver keeps its own history (``CoupledDriver``) and has no live state."""
+        return callable(getattr(self.driver, "record", None)) and not hasattr(
+            self.driver, "current"
+        )
+
+    def _pull_record(self) -> None:
+        """Copy everything the driver has logged since the last ``reset()``."""
+        rec = self.driver.record()
+        start = self._record_start
+        self._times, self._voltage, self._current, self._displacement, self._velocity = (
+            np.asarray(rec[name], dtype=np.float64).ravel()[start:].tolist()
+            for name in ("time", "voltage", "current", "displacement", "velocity")
+        )
+        if self.dt is None and len(self._times) >= 2:
+            self.dt = float(self._times[1] - self._times[0])
 
     def _sync_builtin_trace(self) -> bool:
         """Ingest native trace samples from ``MovingCoilPiston.trace`` or ``CoupledDriver.record()``."""
+        if self._pulls_from_record():
+            self._pull_record()
+            return True
+
         trace = getattr(self.driver, "trace", None)
         if isinstance(trace, list) and len(trace) > self._synced_trace_len:
             for sample in trace[self._synced_trace_len :]:
@@ -805,28 +841,6 @@ class DriverTelemetryRecorder:
                 self.dt = float(self._times[1] - self._times[0])
             return True
 
-        record_fn = getattr(self.driver, "record", None)
-        if self._synced_trace_len == 0 and not self._times and callable(record_fn):
-            try:
-                rec = record_fn()
-            except TypeError:
-                rec = None
-            if isinstance(rec, dict) and {"time", "voltage", "current", "displacement", "velocity"}.issubset(
-                rec.keys()
-            ):
-                t_arr = np.asarray(rec["time"], dtype=np.float64).ravel()
-                if t_arr.size > 0:
-                    self._times = t_arr.tolist()
-                    self._voltage = np.asarray(rec["voltage"], dtype=np.float64).ravel().tolist()
-                    self._current = np.asarray(rec["current"], dtype=np.float64).ravel().tolist()
-                    self._displacement = (
-                        np.asarray(rec["displacement"], dtype=np.float64).ravel().tolist()
-                    )
-                    self._velocity = np.asarray(rec["velocity"], dtype=np.float64).ravel().tolist()
-                    self._synced_trace_len = int(t_arr.size)
-                    if self.dt is None and t_arr.size >= 2:
-                        self.dt = float(t_arr[1] - t_arr[0])
-                    return True
         return False
 
     @property
@@ -862,6 +876,8 @@ class DriverTelemetryRecorder:
 
     def reset(self) -> None:
         """Clear recorded telemetry history."""
+        if self._pulls_from_record():
+            self._record_start = len(self.driver.record()["time"])
         self._times.clear()
         self._voltage.clear()
         self._current.clear()
@@ -885,6 +901,8 @@ class DriverTelemetryRecorder:
         """Record driver state at physical step time ``t`` (seconds)."""
         if dt is not None and self.dt is None:
             self.dt = float(dt)
+        if self._pulls_from_record():
+            return  # read from the driver's own log on access
         if self._sync_builtin_trace():
             return
         self._times.append(float(t))

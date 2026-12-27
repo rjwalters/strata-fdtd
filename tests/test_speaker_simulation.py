@@ -15,6 +15,7 @@ Covers:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -465,9 +466,9 @@ class TestThieleSmallAndTelemetry:
         assert np.isclose(b4.fb_hz, ts_b4.fs, rtol=1e-6)
         assert np.isclose(b4.f3_hz, ts_b4.fs, rtol=1e-2)
 
-        # End correction verification: one_flanged = (0.732 + 0.613) * r_p; two_flanged = 2 * 0.732 * r_p
+        # End correction verification: one_flanged = (0.85 + 0.613) * r_p; two_flanged = 2 * 0.85 * r_p
         r_p = 0.5 * b4.port_diameter_m
-        assert np.isclose(b4.end_correction_m, (0.732 + 0.613) * r_p, rtol=1e-12)
+        assert np.isclose(b4.end_correction_m, (0.85 + 0.613) * r_p, rtol=1e-12)
         assert np.isclose(
             b4.port_length_m, b4.effective_port_length_m - b4.end_correction_m, rtol=1e-12
         )
@@ -481,7 +482,7 @@ class TestThieleSmallAndTelemetry:
             port_diameter_m=b4.port_diameter_m,
             end_correction="two_flanged",
         )
-        assert np.isclose(b4_two_flanged.end_correction_m, 2.0 * 0.732 * r_p, rtol=1e-12)
+        assert np.isclose(b4_two_flanged.end_correction_m, 2.0 * 0.85 * r_p, rtol=1e-12)
 
         # QB3 (low Qts = 0.25 -> fB > fs, Vb < Vas) & SBB4 (fB == fs, Vb = 4 * Qts^2 * Vas)
         ts_low_q = ThieleSmallParameters(
@@ -717,7 +718,6 @@ class TestThieleSmallAndTelemetry:
 
     def test_piston_trace_and_coupled_driver_duck_typing(self):
         """Verify MovingCoilPiston.trace and CoupledDriver/DriverParameters duck-typing."""
-        from types import SimpleNamespace
 
         # 1. MovingCoilPiston-style wrapper (.driver + .trace of PistonSample)
         piston_drv = SimpleNamespace(
@@ -779,3 +779,79 @@ class TestThieleSmallAndTelemetry:
         assert np.isclose(imp_coupled.magnitude_ohms[0], 8.0, rtol=1e-2)
 
 
+@pytest.mark.parametrize("qts", [0.2, 0.25, 0.3, 0.35])
+def test_qb3_is_third_order_butterworth_like(qts):
+    """QB3 means the w^6 and w^4 terms of the lossless |D(jw)|^2 vanish."""
+    ts = ThieleSmallParameters(fs=45.0, qts=qts, vas=0.022, sd=0.0135, re=6.0)
+    box = design_vented_box(ts, alignment="QB3", port_diameter_m=0.03)
+    a3, a2 = 1 / qts, 1 + box.alpha + box.h**2
+    a1, a0 = box.h**2 / qts, box.h**2
+    assert a3**2 - 2 * a2 == pytest.approx(0, abs=1e-9)
+    assert a2**2 + 2 * a0 - 2 * a1 * a3 == pytest.approx(0, abs=1e-6)
+
+
+def test_port_too_small_for_tuning_warns():
+    ts = ThieleSmallParameters(fs=45.0, qts=0.38, vas=0.022, sd=0.0135, re=6.0)
+    with pytest.warns(UserWarning, match="cannot tune"):
+        design_vented_box(ts, vb_m3=0.1, fb_hz=60.0, port_diameter_m=0.05)
+
+
+@pytest.mark.parametrize(
+    ("face", "axis", "position"),
+    [
+        ("front", 1, (0.1, 0.1)),
+        ("back", 1, (0.1, 0.1)),
+        ("left", 0, (0.1, 0.1)),
+        ("right", 0, (0.1, 0.1)),
+        ("bottom", 2, (0.1, 0.1)),
+        ("top", 2, (0.1, 0.1)),
+    ],
+)
+@pytest.mark.parametrize("size", [0.2, 0.203, 0.207])
+def test_driver_on_any_face_is_a_mirror_of_the_front(face, axis, position, size):
+    """A cube with one driver must look the same, up to a flip, whichever face holds it."""
+
+    def domain(f):
+        enc = LoudspeakerEnclosure(external_size=(size, size, size), wall_thickness=0.02)
+        enc.add_driver(
+            position, 0.08, mounting_depth=0.02, baffle_face=f,
+            waveform=GaussianPulse(position=(0, 0, 0), frequency=500),
+        )
+        d = enc.build_free_field_domain(resolution=0.01, air_margin=0.05)
+        (source,) = d.enclosure_translated.get_membrane_sources()
+        return d.air_mask, source.get_injection_mask(d.grid)
+
+    air, membrane = domain(face)
+    assert membrane.any() and air[membrane].all(), "the source must sit in air"
+
+    # Along the driver axis: the source is outside, one wall is open, the other is closed.
+    iu = [round(np.mean(ix)) for ix in np.nonzero(membrane)]
+    line = [iu[0], iu[1], iu[2]]
+    line[axis] = slice(None)
+    along = air[tuple(line)]
+    solid = np.flatnonzero(~along)
+    outward_is_high = face in ("back", "right", "top")
+    assert solid.size > 0
+    assert (iu[axis] > solid.max()) if outward_is_high else (iu[axis] < solid.min())
+    assert np.ptp(solid) == solid.size - 1, "only the wall opposite the driver is solid"
+
+    if size == 0.2:
+        ref_air, ref_membrane = domain("front")
+        for got, ref in ((air, ref_air), (membrane, ref_membrane)):
+            got = np.moveaxis(got, axis, 1)
+            np.testing.assert_array_equal(np.flip(got, 1) if outward_is_high else got, ref)
+
+
+def test_recorder_as_step_callback_on_a_driver_with_its_own_log():
+    """``CoupledDriver`` keeps a log and has no live ``current``; no sample may be lost."""
+    log = {k: [] for k in ("time", "voltage", "current", "velocity", "displacement")}
+    driver = SimpleNamespace(record=lambda: {k: np.array(v) for k, v in log.items()})
+    recorder = DriverTelemetryRecorder(driver)
+    for n in range(50):
+        for k in log:
+            log[k].append(n * 1e-3 if k == "time" else float(n))
+        recorder.record_step(n * 1e-3, dt=1e-3)
+    np.testing.assert_array_equal(recorder.current, np.arange(50.0))
+    assert recorder.n_samples == 50
+    recorder.reset()
+    assert recorder.n_samples == 0
