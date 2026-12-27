@@ -7,6 +7,7 @@ enclosures from simple components.
 
 Classes:
     LoudspeakerEnclosure: High-level builder for speaker cabinets
+    EnclosureSimulationDomain: Ready-to-run free-field FDTD domain around an enclosure
 
 Factory Functions:
     tower_speaker: 3-way tower speaker enclosure
@@ -29,11 +30,14 @@ Example:
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from numpy.typing import NDArray
 
+from strata_fdtd.core.grid import UniformGrid
 from strata_fdtd.geometry.resonator import HelmholtzResonator, helmholtz_array
 from strata_fdtd.geometry.sdf import (
     Box,
@@ -41,11 +45,78 @@ from strata_fdtd.geometry.sdf import (
     Cylinder,
     Difference,
     SDFPrimitive,
+    Translate,
     Union,
 )
 
 if TYPE_CHECKING:
     from strata_fdtd.core.solver import CircularMembraneSource
+
+
+class _RoundedBox(Box):
+    """Axis-aligned box SDF with rounded edges/corners preserving outer ``size``."""
+
+    def __init__(
+        self,
+        center: tuple[float, float, float],
+        size: tuple[float, float, float],
+        rounding: float,
+    ) -> None:
+        super().__init__(center=center, size=size)
+        max_r = 0.5 * float(np.min(self.size))
+        if rounding < 0 or rounding >= max_r:
+            raise ValueError(
+                f"rounding ({rounding}) must satisfy 0 <= rounding < {max_r:.4f}"
+            )
+        self.rounding = float(rounding)
+
+    def sdf(self, points: NDArray[np.floating]) -> NDArray[np.floating]:
+        points = np.asarray(points, dtype=np.float64)
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError(f"points must be Nx3 array, got shape {points.shape}")
+        r = self.rounding
+        half_core = 0.5 * self.size - r
+        q = np.abs(points - self.center) - half_core
+        outside = np.linalg.norm(np.maximum(q, 0.0), axis=1)
+        inside = np.minimum(np.max(q, axis=1), 0.0)
+        return outside + inside - r
+
+
+def _make_box(
+    center: tuple[float, float, float],
+    size: tuple[float, float, float],
+    rounding: float = 0.0,
+) -> Box:
+    """Create a sharp or edge-rounded :class:`Box` primitive."""
+    if rounding <= 0.0:
+        return Box(center=center, size=size)
+    try:
+        return Box(center=center, size=size, rounding=rounding)  # type: ignore[call-arg]
+    except TypeError:
+        return _RoundedBox(center=center, size=size, rounding=rounding)
+
+
+@dataclass
+class EnclosureSimulationDomain:
+    """Ready-to-run free-field FDTD simulation domain around a :class:`LoudspeakerEnclosure`.
+
+    Attributes:
+        grid: :class:`UniformGrid` enclosing the cabinet, free-air margin, and PML layer.
+        air_mask: Boolean 3D geometry array (``True`` = air, ``False`` = solid cabinet walls),
+            ready for ``solver.set_geometry(domain.air_mask)``.
+        enclosure_translated: Copy of the enclosure translated to its free-field ``origin``.
+        near_field_box_bounds: Inclusive cell-index bounds ``((i0, i1), (j0, j1), (k0, k1))``
+            surrounding the speaker inside the non-PML air region for :class:`NearFieldBox`.
+        acoustic_center: 3D coordinates ``(x, y, z)`` of the primary baffle acoustic center.
+        forward_axis: Outward unit vector ``(fx, fy, fz)`` perpendicular to the primary baffle.
+    """
+
+    grid: UniformGrid
+    air_mask: NDArray[np.bool_]
+    enclosure_translated: LoudspeakerEnclosure
+    near_field_box_bounds: tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+    acoustic_center: tuple[float, float, float]
+    forward_axis: tuple[float, float, float]
 
 
 @dataclass
@@ -58,6 +129,9 @@ class LoudspeakerEnclosure:
     Args:
         external_size: (width, depth, height) in meters
         wall_thickness: Wall thickness in meters (default 19mm MDF)
+        origin: Minimum exterior corner (x0, y0, z0) in meters (default (0, 0, 0))
+        baffle_rounding: Edge rounding radius in meters for cabinet diffraction
+            modeling (default 0.0 for sharp edges)
 
     Example:
         >>> enc = LoudspeakerEnclosure(external_size=(0.2, 0.25, 0.4))
@@ -68,6 +142,10 @@ class LoudspeakerEnclosure:
 
     external_size: tuple[float, float, float]  # (width, depth, height) in meters
     wall_thickness: float = 0.019  # 19mm MDF default
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    baffle_rounding: float = 0.0
+    # How far outside its face get_membrane_sources() puts each driver, in meters
+    source_standoff: float = field(default=0.0, kw_only=True)
 
     # Internal lists for components (initialized in __post_init__)
     _drivers: list[dict] = field(default_factory=list, init=False, repr=False)
@@ -81,8 +159,18 @@ class LoudspeakerEnclosure:
     _shell: SDFPrimitive = field(init=False, repr=False)
     _cavity: SDFPrimitive = field(init=False, repr=False)
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Initialize geometry components."""
+        if self.baffle_rounding < 0:
+            raise ValueError(
+                f"baffle_rounding must be non-negative, got {self.baffle_rounding}"
+            )
+        max_rounding = 0.5 * min(self.external_size)
+        if self.baffle_rounding >= max_rounding:
+            raise ValueError(
+                f"baffle_rounding ({self.baffle_rounding}) must be < {max_rounding:.4f}"
+            )
+
         # Initialize component lists
         self._drivers = []
         self._ports = []
@@ -91,18 +179,39 @@ class LoudspeakerEnclosure:
         self._absorbers = []
         self._resonators = []
 
-        # Build external shell
-        outer = Box(
-            center=tuple(np.array(self.external_size) / 2),
-            size=self.external_size
+        # Build external shell in local [0, W] x [0, D] x [0, H] coordinates
+        box_center = tuple(float(v) for v in np.array(self.external_size) / 2.0)
+        outer = _make_box(
+            center=box_center,  # type: ignore[arg-type]
+            size=self.external_size,
+            rounding=self.baffle_rounding,
         )
         inner_size = tuple(s - 2 * self.wall_thickness for s in self.external_size)
-        inner = Box(
-            center=tuple(np.array(self.external_size) / 2),
-            size=inner_size
+        inner_rounding = max(0.0, self.baffle_rounding - self.wall_thickness)
+        inner = _make_box(
+            center=box_center,  # type: ignore[arg-type]
+            size=inner_size,  # type: ignore[arg-type]
+            rounding=inner_rounding,
         )
         self._shell = Difference(outer, inner)
         self._cavity = inner  # Internal air volume
+
+    def with_origin(self, origin: tuple[float, float, float]) -> LoudspeakerEnclosure:
+        """Return a copy of this enclosure positioned at ``origin``."""
+        cloned = LoudspeakerEnclosure(
+            external_size=self.external_size,
+            wall_thickness=self.wall_thickness,
+            origin=(float(origin[0]), float(origin[1]), float(origin[2])),
+            baffle_rounding=self.baffle_rounding,
+            source_standoff=self.source_standoff,
+        )
+        cloned._drivers = copy.deepcopy(self._drivers)
+        cloned._ports = copy.deepcopy(self._ports)
+        cloned._chambers = copy.deepcopy(self._chambers)
+        cloned._bracing = copy.deepcopy(self._bracing)
+        cloned._absorbers = copy.deepcopy(self._absorbers)
+        cloned._resonators = copy.deepcopy(self._resonators)
+        return cloned
 
     def add_driver(
         self,
@@ -129,18 +238,6 @@ class LoudspeakerEnclosure:
 
         Returns:
             self for method chaining
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_driver((0.1, 0.3), 0.025, name="tweeter")
-            >>> enc.add_driver((0.1, 0.15), 0.065, name="woofer")
-            >>> # With waveform for simulation:
-            >>> from strata_fdtd import GaussianPulse
-            >>> enc.add_driver(
-            ...     (0.1, 0.3), 0.13,
-            ...     name="woofer",
-            ...     waveform=GaussianPulse(position=(0,0,0), frequency=100),
-            ... )
         """
         self._drivers.append({
             "position": position,
@@ -162,23 +259,7 @@ class LoudspeakerEnclosure:
         flare_ratio: float = 1.0,  # mouth/throat ratio
         flare_length: float = 0.0,  # Length of flared section
     ) -> LoudspeakerEnclosure:
-        """Add bass reflex port.
-
-        Args:
-            position: (x, y) position on baffle face
-            diameter: Port internal diameter (at throat if flared)
-            length: Port tube length
-            baffle_face: Which face port opens on
-            flare_ratio: Ratio of mouth to throat diameter
-            flare_length: Length of flared section at mouth
-
-        Returns:
-            self for method chaining
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_port((0.1, 0.1), 0.05, 0.15, baffle_face="front")
-        """
+        """Add bass reflex port."""
         self._ports.append({
             "position": position,
             "diameter": diameter,
@@ -195,20 +276,7 @@ class LoudspeakerEnclosure:
         thickness: float = 0.019,
         hole_positions: list[tuple[float, float, float]] | None = None,  # (x, y, diameter)
     ) -> LoudspeakerEnclosure:
-        """Add horizontal divider creating separate chambers.
-
-        Args:
-            z_position: Height of divider
-            thickness: Divider thickness
-            hole_positions: Optional holes through divider (for ports, wiring)
-
-        Returns:
-            self for method chaining
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_chamber_divider(0.2)  # Divider at 20cm height
-        """
+        """Add horizontal divider creating separate chambers."""
         self._chambers.append({
             "z": z_position,
             "thickness": thickness,
@@ -223,21 +291,7 @@ class LoudspeakerEnclosure:
         width: float,
         height: float,
     ) -> LoudspeakerEnclosure:
-        """Add internal brace beam.
-
-        Args:
-            start: Starting corner (x, y, z)
-            end: Ending corner (x, y, z)
-            width: Brace width
-            height: Brace height
-
-        Returns:
-            self for method chaining
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_brace((0.02, 0.125, 0.2), (0.18, 0.125, 0.2), 0.02, 0.015)
-        """
+        """Add internal brace beam."""
         self._bracing.append({
             "start": start,
             "end": end,
@@ -251,19 +305,7 @@ class LoudspeakerEnclosure:
         bounds: tuple[tuple[float, float, float], tuple[float, float, float]],
         material_id: int = 1,
     ) -> LoudspeakerEnclosure:
-        """Define region filled with absorbing material.
-
-        Args:
-            bounds: ((x0, y0, z0), (x1, y1, z1)) region bounds
-            material_id: ID for material assignment
-
-        Returns:
-            self for method chaining
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_absorber_region(((0.02, 0.02, 0.02), (0.18, 0.23, 0.1)), material_id=1)
-        """
+        """Define region filled with absorbing material."""
         self._absorbers.append({
             "bounds": bounds,
             "material_id": material_id,
@@ -276,24 +318,7 @@ class LoudspeakerEnclosure:
         frequency_range: tuple[float, float],
         n_resonators: int,
     ) -> LoudspeakerEnclosure:
-        """Add array of Helmholtz resonators.
-
-        Args:
-            region_bounds: Bounding box for resonator placement
-            frequency_range: (f_min, f_max) target frequencies
-            n_resonators: Number of resonators
-
-        Returns:
-            self for method chaining
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_helmholtz_array(
-            ...     ((0.02, 0.02, 0.02), (0.18, 0.23, 0.2)),
-            ...     (300, 1200),
-            ...     8
-            ... )
-        """
+        """Add array of Helmholtz resonators."""
         self._resonators.append({
             "bounds": region_bounds,
             "freq_range": frequency_range,
@@ -302,16 +327,7 @@ class LoudspeakerEnclosure:
         return self
 
     def build(self) -> SDFPrimitive:
-        """Construct final CSG geometry.
-
-        Returns:
-            Combined SDF primitive representing complete enclosure
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_driver((0.1, 0.3), 0.025)
-            >>> geometry = enc.build()
-        """
+        """Construct final CSG geometry (translated by ``origin`` when non-zero)."""
         # Start with shell
         parts = [self._shell]
         subtractions = []
@@ -353,46 +369,121 @@ class LoudspeakerEnclosure:
                 # Resonators are air cavities - subtract from solid
                 solid = Difference(solid, resonator)
 
+        if any(coord != 0.0 for coord in self.origin):
+            solid = Translate(solid, self.origin)
+
         return solid
 
-    def get_material_regions(self) -> list[tuple[SDFPrimitive, int]]:
-        """Get absorber regions with material IDs.
+    def build_free_field_domain(
+        self,
+        resolution: float,
+        air_margin: float = 0.06,
+        pml_depth: int = 8,
+    ) -> EnclosureSimulationDomain:
+        """Build a free-field FDTD domain, air mask, and Huygens box around the speaker.
+
+        Positions the enclosure inside ``pml_depth * resolution + air_margin`` of
+        surrounding free air on all 6 sides, voxelizes the solid cabinet walls into
+        an FDTD ``air_mask`` (``True`` = air, ``False`` = solid cabinet walls), and
+        computes ready-to-use :class:`NearFieldBox` cell-index bounds sitting outside
+        the cabinet and safely inside the PML.
+
+        Args:
+            resolution: Uniform grid cell size in meters.
+            air_margin: Minimum free-air buffer between cabinet and PML in meters
+                (default 0.06 m).
+            pml_depth: Absorbing PML thickness in cells (default 8).
 
         Returns:
-            List of (region_primitive, material_id) pairs
-
-        Example:
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_absorber_region(((0.02, 0.02, 0.02), (0.18, 0.23, 0.1)))
-            >>> regions = enc.get_material_regions()
+            :class:`EnclosureSimulationDomain` ready for :class:`FDTDSolver` and
+            :class:`NearFieldBox`.
         """
+        if resolution <= 0:
+            raise ValueError(f"resolution must be positive, got {resolution}")
+        if air_margin <= 0:
+            raise ValueError(f"air_margin must be positive, got {air_margin}")
+        if pml_depth < 1:
+            raise ValueError(f"pml_depth must be >= 1, got {pml_depth}")
+
+        # Guarantee >= 4 air cells between cabinet and PML so NearFieldBox at pml_depth + 2
+        # has >= 2 free-air cells outside the cabinet (and outside baffle-mounted membranes)
+        air_cells = max(4, int(np.ceil(air_margin / resolution)))
+        margin_cells = int(pml_depth) + air_cells
+
+        w, d, h = self.external_size
+        cab_nx = int(np.ceil(w / resolution))
+        cab_ny = int(np.ceil(d / resolution))
+        cab_nz = int(np.ceil(h / resolution))
+
+        nx = cab_nx + 2 * margin_cells
+        ny = cab_ny + 2 * margin_cells
+        nz = cab_nz + 2 * margin_cells
+
+        grid = UniformGrid(shape=(nx, ny, nz), resolution=resolution)
+
+        # The -0.25*dx alignment keeps cell centers off the cabinet faces. Half a cell
+        # of standoff then puts each membrane in the first air plane outside its face.
+        offset = (margin_cells - 0.25) * resolution
+        translated_enc = self.with_origin((offset, offset, offset))
+        translated_enc.source_standoff = 0.5 * resolution
+        solid = translated_enc.build()
+        air_mask = ~solid.voxelize(grid)
+
+        nfb_margin = int(pml_depth) + 2
+        nfb_bounds = (
+            (nfb_margin, nx - 1 - nfb_margin),
+            (nfb_margin, ny - 1 - nfb_margin),
+            (nfb_margin, nz - 1 - nfb_margin),
+        )
+
+        primary_face = self._drivers[0]["face"] if self._drivers else "front"
+        forward_axis = self._face_to_outward_vector(primary_face)
+
+        # Reference acoustic center: tweeter center if present, else driver centroid or front center
+        tweeters = [
+            drv for drv in translated_enc._drivers if "tweeter" in drv["name"].lower()
+        ]
+        if tweeters:
+            acoustic_center = translated_enc._driver_position_to_3d(tweeters[0])
+        elif translated_enc._drivers:
+            pts = np.array(
+                [
+                    translated_enc._driver_position_to_3d(drv)
+                    for drv in translated_enc._drivers
+                    if drv["face"] == primary_face
+                ],
+                dtype=np.float64,
+            )
+            mean_pt = np.mean(pts, axis=0)
+            acoustic_center = (float(mean_pt[0]), float(mean_pt[1]), float(mean_pt[2]))
+        else:
+            ox, oy, oz = translated_enc.origin
+            acoustic_center = (ox + 0.5 * w, oy, oz + 0.5 * h)
+
+        return EnclosureSimulationDomain(
+            grid=grid,
+            air_mask=air_mask,
+            enclosure_translated=translated_enc,
+            near_field_box_bounds=nfb_bounds,
+            acoustic_center=acoustic_center,
+            forward_axis=forward_axis,
+        )
+
+    def get_material_regions(self) -> list[tuple[SDFPrimitive, int]]:
+        """Get absorber regions with material IDs."""
         regions = []
+        ox, oy, oz = self.origin
+        offset = np.array([ox, oy, oz], dtype=np.float64)
         for absorber in self._absorbers:
             min_corner, max_corner = absorber["bounds"]
-            center = tuple(np.mean([min_corner, max_corner], axis=0))
+            center = tuple(np.mean([min_corner, max_corner], axis=0) + offset)
             size = tuple(np.abs(np.array(max_corner) - np.array(min_corner)))
-            box = Box(center=center, size=size)
+            box = Box(center=center, size=size)  # type: ignore[arg-type]
             regions.append((box, absorber["material_id"]))
         return regions
 
     def get_membrane_sources(self) -> list[CircularMembraneSource]:
-        """Generate membrane sources for all drivers with waveforms.
-
-        Returns:
-            List of CircularMembraneSource objects positioned at driver locations.
-            Only drivers with waveforms specified are included.
-
-        Example:
-            >>> from strata_fdtd import GaussianPulse
-            >>> enc = LoudspeakerEnclosure((0.2, 0.25, 0.4))
-            >>> enc.add_driver(
-            ...     (0.1, 0.35), 0.13,
-            ...     waveform=GaussianPulse(position=(0,0,0), frequency=100),
-            ... )
-            >>> sources = enc.get_membrane_sources()
-            >>> len(sources)
-            1
-        """
+        """Generate membrane sources for all drivers with waveforms."""
         # Import here to avoid circular dependency
         from strata_fdtd.core.solver import CircularMembraneSource
 
@@ -403,7 +494,11 @@ class LoudspeakerEnclosure:
                 continue
 
             # Convert 2D baffle position to 3D center
-            center = self._driver_position_to_3d(driver)
+            face_center = self._driver_position_to_3d(driver)
+            outward = self._face_to_outward_vector(driver["face"])
+            center = tuple(
+                c + self.source_standoff * n for c, n in zip(face_center, outward, strict=True)
+            )
             normal = self._face_to_normal_axis(driver["face"])
 
             source = CircularMembraneSource(
@@ -420,48 +515,29 @@ class LoudspeakerEnclosure:
     def _driver_position_to_3d(
         self, driver: dict
     ) -> tuple[float, float, float]:
-        """Convert 2D baffle position to 3D coordinates.
-
-        Args:
-            driver: Driver dictionary with 'position' and 'face' keys
-
-        Returns:
-            3D coordinates (x, y, z) of driver center
-        """
+        """Convert 2D baffle position to 3D coordinates (including ``origin``)."""
         pos_2d = driver["position"]
         face = driver["face"]
         w, d, h = self.external_size
+        ox, oy, oz = self.origin
 
         if face == "front":
-            # Front face at y=0
-            return (pos_2d[0], 0.0, pos_2d[1])
+            return (ox + pos_2d[0], oy + 0.0, oz + pos_2d[1])
         elif face == "back":
-            # Back face at y=d
-            return (pos_2d[0], d, pos_2d[1])
+            return (ox + pos_2d[0], oy + d, oz + pos_2d[1])
         elif face == "top":
-            # Top face at z=h
-            return (pos_2d[0], pos_2d[1], h)
+            return (ox + pos_2d[0], oy + pos_2d[1], oz + h)
         elif face == "bottom":
-            # Bottom face at z=0
-            return (pos_2d[0], pos_2d[1], 0.0)
+            return (ox + pos_2d[0], oy + pos_2d[1], oz + 0.0)
         elif face == "left":
-            # Left face at x=0
-            return (0.0, pos_2d[0], pos_2d[1])
+            return (ox + 0.0, oy + pos_2d[0], oz + pos_2d[1])
         elif face == "right":
-            # Right face at x=w
-            return (w, pos_2d[0], pos_2d[1])
+            return (ox + w, oy + pos_2d[0], oz + pos_2d[1])
         else:
             raise ValueError(f"Unknown face: {face}")
 
     def _face_to_normal_axis(self, face: str) -> Literal["x", "y", "z"]:
-        """Convert face name to normal axis.
-
-        Args:
-            face: Face name ('front', 'back', 'left', 'right', 'top', 'bottom')
-
-        Returns:
-            Axis perpendicular to the face ('x', 'y', or 'z')
-        """
+        """Convert face name to normal axis."""
         axis_map: dict[str, Literal["x", "y", "z"]] = {
             "front": "y",
             "back": "y",
@@ -474,67 +550,65 @@ class LoudspeakerEnclosure:
             raise ValueError(f"Unknown face: {face}")
         return axis_map[face]
 
+    @staticmethod
+    def _face_to_outward_vector(face: str) -> tuple[float, float, float]:
+        """Return outward unit normal vector for a baffle face."""
+        vec_map: dict[str, tuple[float, float, float]] = {
+            "front": (0.0, -1.0, 0.0),
+            "back": (0.0, 1.0, 0.0),
+            "left": (-1.0, 0.0, 0.0),
+            "right": (1.0, 0.0, 0.0),
+            "top": (0.0, 0.0, 1.0),
+            "bottom": (0.0, 0.0, -1.0),
+        }
+        if face not in vec_map:
+            raise ValueError(f"Unknown face: {face}")
+        return vec_map[face]
+
     # === Helper methods for building geometry ===
 
     def _build_helmholtz_array(self, spec: dict) -> list[HelmholtzResonator]:
-        """Build array of detuned Helmholtz resonators.
-
-        Uses helmholtz_array() to compute frequencies and positions, then
-        creates HelmholtzResonator instances.
-
-        Args:
-            spec: Dictionary with keys:
-                - bounds: ((x0, y0, z0), (x1, y1, z1)) region bounds
-                - freq_range: (f_min, f_max) frequency range
-                - n: number of resonators
-
-        Returns:
-            List of positioned HelmholtzResonator SDFs
-        """
-        # Extract parameters from spec
+        """Build array of detuned Helmholtz resonators."""
         bounds = spec["bounds"]
         freq_range = spec["freq_range"]
         n_resonators = spec["n"]
 
-        # Create bounding box for the region
         min_corner, max_corner = bounds
         center = tuple(np.mean([min_corner, max_corner], axis=0))
         size = tuple(np.abs(np.array(max_corner) - np.array(min_corner)))
-        region = Box(center=center, size=size)
+        region = Box(center=center, size=size)  # type: ignore[arg-type]
 
-        # Use helmholtz_array to generate detuned resonators
-        # Default parameters: box cavity, 10mm neck, 3mm radius
         resonators = helmholtz_array(
             region=region,
             frequency_range=freq_range,
             n_resonators=n_resonators,
-            spacing="log",  # Logarithmic spacing for broadband absorption
+            spacing="log",
             cavity_shape="box",
-            neck_length=0.01,  # 10mm neck
-            neck_radius=0.003,  # 3mm radius (6mm diameter)
+            neck_length=0.01,
+            neck_radius=0.003,
         )
 
         return resonators
 
     def _make_divider(self, chamber: dict) -> SDFPrimitive:
         """Create chamber divider box."""
-        w, d, h = self.external_size
+        w, d, _h = self.external_size
         z = chamber["z"]
         t = chamber["thickness"]
 
-        # Divider spans full internal width/depth, positioned at z
         inner_w = w - 2 * self.wall_thickness
         inner_d = d - 2 * self.wall_thickness
 
         return Box(
             center=(w / 2, d / 2, z),
-            size=(inner_w, inner_d, t)
+            size=(inner_w, inner_d, t),
         )
 
-    def _make_divider_hole(self, x: float, y: float, z: float, thickness: float, diameter: float) -> SDFPrimitive:
+    def _make_divider_hole(
+        self, x: float, y: float, z: float, thickness: float, diameter: float
+    ) -> SDFPrimitive:
         """Create hole through chamber divider."""
-        # Cylinder through the divider at (x, y, z)
-        p1 = (x, y, z - thickness / 2 - 0.001)  # Slightly extend
+        p1 = (x, y, z - thickness / 2 - 0.001)
         p2 = (x, y, z + thickness / 2 + 0.001)
         return Cylinder(p1=p1, p2=p2, radius=diameter / 2)
 
@@ -545,57 +619,46 @@ class LoudspeakerEnclosure:
         width = brace["width"]
         height = brace["height"]
 
-        # Brace is a box oriented along start-end direction
         center = (start + end) / 2
-        length = np.linalg.norm(end - start)
+        length = float(np.linalg.norm(end - start))
 
-        # Create box aligned with brace direction
-        # For simplicity, assume brace is axis-aligned
-        # (Full implementation would require rotation)
         return Box(
-            center=tuple(center),
-            size=(width, height, length)
+            center=tuple(center),  # type: ignore[arg-type]
+            size=(width, height, length),
         )
 
     def _make_driver_cutout(self, driver: dict) -> SDFPrimitive:
-        """Create driver mounting cutout."""
+        """Create driver mounting recess, ``mounting_depth`` deep from its own face."""
         pos_2d = driver["position"]
         diameter = driver["diameter"]
         depth = driver["depth"]
         face = driver["face"]
 
-        # Convert 2D position on face to 3D cylinder endpoints
         w, d, h = self.external_size
 
         if face == "front":
-            # Front face is at y=0
             x, z = pos_2d
-            p1 = (x, -0.001, z)  # Slightly outside
+            p1 = (x, -0.001, z)
             p2 = (x, depth, z)
         elif face == "back":
-            # Back face is at y=d
             x, z = pos_2d
-            p1 = (x, 0, z)
+            p1 = (x, d - depth, z)
             p2 = (x, d + 0.001, z)
         elif face == "top":
-            # Top face is at z=h
             x, y = pos_2d
-            p1 = (x, y, 0)
+            p1 = (x, y, h - depth)
             p2 = (x, y, h + 0.001)
         elif face == "bottom":
-            # Bottom face is at z=0
             x, y = pos_2d
             p1 = (x, y, -0.001)
-            p2 = (x, y, h)
+            p2 = (x, y, depth)
         elif face == "left":
-            # Left face is at x=0
             y, z = pos_2d
             p1 = (-0.001, y, z)
-            p2 = (w, y, z)
+            p2 = (depth, y, z)
         elif face == "right":
-            # Right face is at x=w
             y, z = pos_2d
-            p1 = (0, y, z)
+            p1 = (w - depth, y, z)
             p2 = (w + 0.001, y, z)
         else:
             raise ValueError(f"Unknown baffle face: {face}")
@@ -611,14 +674,12 @@ class LoudspeakerEnclosure:
         flare_ratio = port["flare_ratio"]
         flare_length = port["flare_length"]
 
-        # Convert 2D position on face to 3D endpoints
         w, d, h = self.external_size
 
         if face == "front":
             x, z = pos_2d
-            # Port extends inward from front face
-            p1 = (x, -0.001, z)  # Mouth (outside)
-            p2 = (x, length, z)  # Throat (inside)
+            p1 = (x, -0.001, z)
+            p2 = (x, length, z)
         elif face == "back":
             x, z = pos_2d
             p1 = (x, d + 0.001, z)
@@ -642,15 +703,11 @@ class LoudspeakerEnclosure:
         else:
             raise ValueError(f"Unknown baffle face: {face}")
 
-        # If flared, use conical port
         if flare_ratio > 1.0 and flare_length > 0:
-            # Split into straight section + flared section
-            # For simplicity, use a single cone
             mouth_r = diameter / 2 * flare_ratio
             throat_r = diameter / 2
             return Cone(p1=p1, p2=p2, r1=mouth_r, r2=throat_r)
         else:
-            # Simple cylindrical port
             return Cylinder(p1=p1, p2=p2, radius=diameter / 2)
 
 
@@ -662,40 +719,19 @@ def tower_speaker(
     midrange_diameter: float,
     tweeter_diameter: float,
 ) -> LoudspeakerEnclosure:
-    """Create a basic 3-way tower speaker enclosure.
-
-    Standard layout: tweeter at top, midrange below, woofer at bottom.
-    Includes chamber dividers between driver sections.
-
-    Args:
-        width: Cabinet width in meters
-        depth: Cabinet depth in meters
-        height: Cabinet height in meters
-        woofer_diameter: Woofer frame diameter in meters
-        midrange_diameter: Midrange frame diameter in meters
-        tweeter_diameter: Tweeter frame diameter in meters
-
-    Returns:
-        LoudspeakerEnclosure configured as 3-way tower
-
-    Example:
-        >>> enc = tower_speaker(0.2, 0.3, 1.0, 0.2, 0.13, 0.025)
-        >>> geometry = enc.build()
-    """
+    """Create a basic 3-way tower speaker enclosure."""
     enc = LoudspeakerEnclosure(
         external_size=(width, depth, height),
     )
 
-    # Driver positions (centered on front baffle)
     cx = width / 2
 
     enc.add_driver((cx, height * 0.85), tweeter_diameter, baffle_face="front", name="tweeter")
     enc.add_driver((cx, height * 0.6), midrange_diameter, baffle_face="front", name="midrange")
     enc.add_driver((cx, height * 0.25), woofer_diameter, baffle_face="front", name="woofer")
 
-    # Chamber dividers
-    enc.add_chamber_divider(z_position=height * 0.45)  # Above woofer
-    enc.add_chamber_divider(z_position=height * 0.75)  # Above midrange
+    enc.add_chamber_divider(z_position=height * 0.45)
+    enc.add_chamber_divider(z_position=height * 0.75)
 
     return enc
 
@@ -709,26 +745,7 @@ def bookshelf_speaker(
     port_diameter: float = 0.05,
     port_length: float = 0.15,
 ) -> LoudspeakerEnclosure:
-    """Create a basic 2-way bookshelf speaker enclosure.
-
-    Includes rear-firing port for bass reflex alignment.
-
-    Args:
-        width: Cabinet width in meters
-        depth: Cabinet depth in meters
-        height: Cabinet height in meters
-        woofer_diameter: Woofer frame diameter in meters
-        tweeter_diameter: Tweeter frame diameter in meters
-        port_diameter: Port diameter in meters
-        port_length: Port tube length in meters
-
-    Returns:
-        LoudspeakerEnclosure configured as 2-way bookshelf
-
-    Example:
-        >>> enc = bookshelf_speaker(0.2, 0.25, 0.35, 0.13, 0.025)
-        >>> geometry = enc.build()
-    """
+    """Create a basic 2-way bookshelf speaker enclosure."""
     enc = LoudspeakerEnclosure(
         external_size=(width, depth, height),
     )
