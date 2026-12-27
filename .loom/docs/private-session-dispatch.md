@@ -248,6 +248,15 @@ remove the registration of one whose directory is gone (`git worktree remove
 checkout it stopped at. Directories under `work/` that are not Git
 repositories — role scratch — are not worktrees and never affect the listing.
 
+Preparation itself steps over an unlocked registration whose directory is
+confirmed missing (#17940); a lookup that fails any other way refuses, naming
+the path. It never removes the registration. Two cases still refuse: a locked
+record, and a detached HEAD carrying unpublished commits. `session attach` is
+rejected for private seats and `session job` prepares before running, so each
+refusal quotes a `docker exec <container> git ...` command that selects the
+affected clone. Neither removes the registration, whose reflog may be all that
+holds earlier work.
+
 ### An unwritable seat temp directory (`seat_temp_unwritable`)
 
 Preparation refuses with a message starting `seat_temp_unwritable:` when the
