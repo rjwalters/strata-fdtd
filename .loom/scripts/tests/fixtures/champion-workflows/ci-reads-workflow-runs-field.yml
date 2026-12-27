@@ -1,0 +1,26 @@
+# Synthetic reduction (2AMLogic/loom#16412; kicad-tools PR 11392, commit
+# 00fa2530) of a read-only PR workflow that lists past CI runs through the
+# Actions API with `actions: read` / `contents: read`. Its jq expression
+# selects the response's `.workflow_runs[]` field: a plural API field that is
+# not the `workflow_run` event and grants nothing. Subscribes to pull requests,
+# merge groups, a schedule and manual dispatch, never to `workflow_run`.
+name: ci
+on:
+  pull_request:
+  merge_group:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+      - name: Require a recent green main run
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs?per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_branch == \"main\" and .conclusion == \"success\")] | length"

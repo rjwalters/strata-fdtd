@@ -1,0 +1,14 @@
+{
+  "runtime": "freehand",
+  "tier": 2,
+  "tierLabel": "minimalist bash-only harness (arXiv:2612.02442, experimental pilot)",
+  "capabilities": {
+    "mcp": "no",
+    "subagents": "no",
+    "hooks": "yes",
+    "skills": "no",
+    "worktreeIsolation": "partial",
+    "loomControl": "yes"
+  },
+  "note": "Experimental adapter for Microsoft Freehand (`freehand-ai >= 0.1.3`, https://github.com/microsoft/FreeHand, arXiv:2612.02442). Gives frontier models a ~160-word runtime prompt, a single self-timed `bash(command, timeout_s)` tool, an editable session `transcript.json`, and a 1-line turn/token/cost/elapsed meter. Supports ChatGPT Plus/Pro plan OAuth (`auth: chatgpt` via `LOOM_FREEHAND_PROFILE` / `LOOM_FREEHAND_AUTH_HOME` / `FREEHAND_HOME`) and OpenAI-compatible subscription pools (`--provider openai-chat --api-base ... --api-key-env ...`, e.g. Z.ai Coding Plan). Enforces Loom workflow and destructive-command policies via Freehand's user-only fail-closed `pre_bash` hook (`defaults/hooks/guard-freehand-bridge.sh`), scrubs `*KEY*`/`*SECRET*`/`*TOKEN*` from subprocesses via `shell_environment_policy`, and fails closed when `--json` emits `status: error` (which freehand 0.1.3 otherwise exits 0 on). `worktreeIsolation` stays `partial` on bare-metal hosts (mirroring `codex.json` until container seat wiring is promoted)."
+}

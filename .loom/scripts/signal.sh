@@ -21,21 +21,15 @@ YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Find the repository root (works from any subdirectory)
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -f "$dir/.git" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo "Error: Not in a git repository" >&2
-    return 1
+# The project whose signals this command reads and writes, through the shared
+# resolver: $LOOM_PROJECT_ROOT, else the cwd's git root (a linked worktree
+# resolves to itself). Works from any subdirectory.
+# shellcheck source=lib/repo-root.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/repo-root.sh"
+REPO_ROOT="$(_find_repo_root)" || {
+    echo "Error: no project root: not in a git repository and LOOM_PROJECT_ROOT is not set" >&2
+    exit 1
 }
-
-REPO_ROOT=$(find_repo_root)
 SIGNALS_DIR="$REPO_ROOT/.loom/signals"
 
 # Ensure signals directory exists

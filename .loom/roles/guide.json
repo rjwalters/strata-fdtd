@@ -1,9 +1,9 @@
 {
   "name": "Triage",
-  "description": "Continuously prioritizes loom:issue issues by managing loom:urgent labels",
+  "description": "Keeps the backlog healthy: priority labels, orphan verification, unblocking, epic tracking, living docs",
   "suggestedModel": "sonnet",
-  "defaultInterval": 900000,
-  "defaultIntervalPrompt": "Review all loom:issue issues and update loom:urgent labels to reflect current top 3 priorities",
-  "autonomousRecommended": true,
-  "suggestedWorkerType": "claude"
+  "suggestedWorkerType": "claude",
+  "toolPolicy": {
+    "allowedCapabilities": []
+  }
 }

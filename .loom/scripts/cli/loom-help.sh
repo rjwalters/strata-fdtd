@@ -8,30 +8,16 @@
 
 set -euo pipefail
 
-# Find repository root
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
+# Single source of the CLI version string: the help footer below and the
+# --version output, which .loom/bin/loom's version arm delegates to (#13899).
+LOOM_CLI_VERSION="v0.1.0"
 
-REPO_ROOT=$(find_repo_root)
+_LOOM_HELP_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/repo-root.sh
+source "$_LOOM_HELP_SCRIPT_DIR/../lib/repo-root.sh"
+
+# Find repository root
+REPO_ROOT="$(_find_workspace_root_from || true)"
 CLI_DIR=""
 if [[ -n "$REPO_ROOT" ]]; then
     CLI_DIR="$REPO_ROOT/.loom/scripts/cli"
@@ -75,7 +61,6 @@ ${YELLOW}COMMANDS:${NC}
     ${GREEN}stop${NC}      Graceful shutdown (or --force to kill immediately)
     ${GREEN}attach${NC}    Open live tmux session for an agent
     ${GREEN}send${NC}      Send command to agent session
-    ${GREEN}scale${NC}     Dynamic agent scaling
     ${GREEN}logs${NC}      Tail agent output
     ${GREEN}help${NC}      Show this help message
 
@@ -90,30 +75,29 @@ ${YELLOW}QUICK START:${NC}
     ./.loom/bin/loom health
 
     ${GRAY}# View an agent's terminal${NC}
-    ./.loom/bin/loom attach shepherd-1
+    ./.loom/bin/loom attach builder-1
 
     ${GRAY}# Send a command to an agent${NC}
-    ./.loom/bin/loom send shepherd-1 "/shepherd 123"
+    ./.loom/bin/loom send builder-1 "/loom:sweep 123"
 
     ${GRAY}# View logs${NC}
-    ./.loom/bin/loom logs shepherd-1
+    ./.loom/bin/loom logs builder-1
 
     ${GRAY}# Stop everything${NC}
     ./.loom/bin/loom stop
 
 ${YELLOW}EXAMPLES:${NC}
     ./.loom/bin/loom start                  Start all configured agents
-    ./.loom/bin/loom start --only shepherd  Start only shepherd agents
+    ./.loom/bin/loom start --only builder   Start only builder agents
     ./.loom/bin/loom status                 Show current state
     ./.loom/bin/loom status --json          Machine-readable status
     ./.loom/bin/loom health                 Run diagnostic health check
     ./.loom/bin/loom health --json          Machine-readable health report
-    ./.loom/bin/loom attach shepherd-1      Connect to agent terminal
-    ./.loom/bin/loom send shepherd-1 "/shepherd 123"  Send command to agent
+    ./.loom/bin/loom attach builder-1       Connect to agent terminal
+    ./.loom/bin/loom send builder-1 "/loom:sweep 123"  Send command to agent
     ./.loom/bin/loom stop                   Graceful shutdown
     ./.loom/bin/loom stop --force           Force kill all sessions
-    ./.loom/bin/loom stop shepherd-1        Stop single agent
-    ./.loom/bin/loom scale shepherd 3       Scale shepherd pool to 3
+    ./.loom/bin/loom stop builder-1         Stop single agent
     ./.loom/bin/loom logs terminal-1        Tail agent output
     ./.loom/bin/loom logs --all             Tail all agent logs
 
@@ -138,22 +122,22 @@ ${YELLOW}CONFIGURATION:${NC}
 
 ${YELLOW}TMUX SOCKET:${NC}
     Loom uses a dedicated tmux socket named "loom" for isolation.
-    Sessions are named "loom-<agent-id>" (e.g., loom-shepherd-1).
+    Sessions are named "loom-<agent-id>" (e.g., loom-builder-1).
 
     To manually interact with Loom tmux sessions:
     ${GRAY}tmux -L loom list-sessions${NC}
-    ${GRAY}tmux -L loom attach -t loom-shepherd-1${NC}
+    ${GRAY}tmux -L loom attach -t loom-builder-1${NC}
 
 ${YELLOW}FOR MORE HELP:${NC}
     ./.loom/bin/loom <command> --help    Command-specific help
     ./.loom/bin/loom help <command>      Same as above
 
 ${YELLOW}RELATED COMMANDS:${NC}
-    /loom                     Run the daemon (Layer 2 orchestration)
-    /shepherd <issue>         Orchestrate a single issue lifecycle
+    /loom:sweep <issue>       Orchestrate a single issue lifecycle (Curator → Merge)
     /builder, /judge, etc.    Assume specialized agent roles
+    mcp__loom__dispatch_sweep Multi-issue dispatch via loom-daemon (Tier 2)
 
-${GRAY}Loom CLI v0.1.0${NC}
+${GRAY}Loom CLI ${LOOM_CLI_VERSION}${NC}
 EOF
 }
 
@@ -171,21 +155,49 @@ show_command_help() {
             fi
             ;;
         status)
-            if [[ -n "$REPO_ROOT" && -f "$REPO_ROOT/.loom/scripts/loom-status.sh" ]]; then
-                exec "$REPO_ROOT/.loom/scripts/loom-status.sh" --help
+            if [[ -n "$CLI_DIR" && -f "$CLI_DIR/loom-status.sh" ]]; then
+                exec "$CLI_DIR/loom-status.sh" --help
             else
                 echo -e "${RED}Error: status command not installed${NC}"
                 exit 1
             fi
             ;;
         health)
-            local loom_venv="$REPO_ROOT/loom-tools/.venv/bin/loom-daemon-diagnostic"
-            if [[ -n "$REPO_ROOT" && -x "$loom_venv" ]]; then
-                exec "$loom_venv" --help
-            elif command -v loom-daemon-diagnostic &>/dev/null; then
-                exec loom-daemon-diagnostic --help
+            # `loom health` now delegates to native `loom-daemon status` (#4274);
+            # surface that command's help.
+            local loom_daemon_bin=""
+            if command -v loom-daemon &>/dev/null; then
+                loom_daemon_bin="$(command -v loom-daemon)"
+            elif [[ -n "$REPO_ROOT" ]]; then
+                # Reuse lib/locate-daemon-bin.sh's shared repo-local candidate
+                # generator (#6208) instead of only probing the two hardcoded
+                # loom-daemon/target/{release,debug} paths below -- it also
+                # honors a redirected $CARGO_TARGET_DIR / ~/.cargo/config.toml's
+                # build.target-dir (via `cargo metadata`). Falls back to the
+                # original two-candidate probe if the lib is missing (e.g. an
+                # unusually stale/partial checkout) so this help text never
+                # hard-fails on a missing dependency.
+                local _loom_help_locate_bin_lib _loom_help_repo_candidate
+                _loom_help_locate_bin_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" 2>/dev/null && pwd)/locate-daemon-bin.sh"
+                if [[ -r "$_loom_help_locate_bin_lib" ]]; then
+                    # shellcheck source=../lib/locate-daemon-bin.sh
+                    source "$_loom_help_locate_bin_lib"
+                    while IFS= read -r _loom_help_repo_candidate; do
+                        if [[ -n "$_loom_help_repo_candidate" && -x "$_loom_help_repo_candidate" ]]; then
+                            loom_daemon_bin="$_loom_help_repo_candidate"
+                            break
+                        fi
+                    done < <(_loom_daemon_repo_candidates "$REPO_ROOT")
+                elif [[ -x "$REPO_ROOT/loom-daemon/target/release/loom-daemon" ]]; then
+                    loom_daemon_bin="$REPO_ROOT/loom-daemon/target/release/loom-daemon"
+                elif [[ -x "$REPO_ROOT/loom-daemon/target/debug/loom-daemon" ]]; then
+                    loom_daemon_bin="$REPO_ROOT/loom-daemon/target/debug/loom-daemon"
+                fi
+            fi
+            if [[ -n "$loom_daemon_bin" ]]; then
+                exec "$loom_daemon_bin" status --help
             else
-                echo -e "${RED}Error: health command not installed (install loom-tools)${NC}"
+                echo -e "${RED}Error: health command requires the loom-daemon binary${NC}"
                 exit 1
             fi
             ;;
@@ -202,14 +214,6 @@ show_command_help() {
                 exec "$CLI_DIR/loom-attach.sh" --help
             else
                 echo -e "${RED}Error: attach command not installed${NC}"
-                exit 1
-            fi
-            ;;
-        scale)
-            if [[ -n "$CLI_DIR" && -f "$CLI_DIR/loom-scale.sh" ]]; then
-                exec "$CLI_DIR/loom-scale.sh" --help
-            else
-                echo -e "${RED}Error: scale command not installed${NC}"
                 exit 1
             fi
             ;;
@@ -235,7 +239,7 @@ show_command_help() {
         *)
             echo -e "${RED}Error: Unknown command '$command'${NC}"
             echo ""
-            echo "Available commands: start, status, health, stop, attach, send, scale, logs, help"
+            echo "Available commands: start, status, health, stop, attach, send, logs, help"
             exit 1
             ;;
     esac
@@ -246,6 +250,9 @@ main() {
     case "${1:-}" in
         ""|--help|-h)
             show_main_help
+            ;;
+        --version|-v)
+            echo "Loom CLI ${LOOM_CLI_VERSION}"
             ;;
         *)
             show_command_help "$1"

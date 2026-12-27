@@ -10,7 +10,7 @@
 # Examples:
 #   loom stop                     Graceful shutdown of all agents
 #   loom stop --force             Force kill all sessions
-#   loom stop shepherd-1          Stop only shepherd-1
+#   loom stop builder-1           Stop only builder-1
 
 set -euo pipefail
 
@@ -18,31 +18,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../kill-session-tree.sh
 source "$SCRIPT_DIR/../kill-session-tree.sh"
+# shellcheck source=../lib/repo-root.sh
+source "$SCRIPT_DIR/../lib/repo-root.sh"
 
 # Find repository root
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
-
-REPO_ROOT=$(find_repo_root)
+REPO_ROOT="$(_find_workspace_root_from || true)"
 if [[ -z "$REPO_ROOT" ]]; then
     echo "Error: Not in a Loom workspace (.loom directory not found)" >&2
     exit 1
@@ -93,7 +73,7 @@ ${YELLOW}OPTIONS:${NC}
 ${YELLOW}EXAMPLES:${NC}
     loom stop                     Graceful shutdown all agents
     loom stop --force             Force kill all sessions
-    loom stop shepherd-1          Stop only shepherd-1
+    loom stop builder-1           Stop only builder-1
     loom stop --timeout 60        Wait max 60 seconds for graceful shutdown
 
 ${YELLOW}GRACEFUL SHUTDOWN:${NC}

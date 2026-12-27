@@ -55,11 +55,9 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: `Thank you for submitting an issue! 🙏
-
-This issue has been automatically labeled as \`external\` and will be reviewed by the maintainers.
-
-**Note**: External issues require manual triage before being assigned. We appreciate your patience while we review your submission.
-
-For questions or discussions, please use [GitHub Discussions](https://github.com/2AMLogic/strata-fdtd/discussions).`
+              body: [
+                'Thank you for submitting an issue!',
+                '',
+                'It has been labeled `external`, and the maintainers will review it.',
+              ].join('\n')
             });

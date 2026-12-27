@@ -1,0 +1,877 @@
+#!/usr/bin/env bash
+# test-gh-cached.sh — behavioral tests for the gh-cached short-TTL read cache
+# as it is used by the sweep / judge / champion skills (issue #4667).
+#
+# These cover the properties those skills' documented command sequences now
+# depend on (`defaults/docs/gh-cached.md`):
+#
+#   1. Repeated hot discovery reads (`pr list` / `issue list` / `pr view`) are
+#      served from the cache within the TTL window.
+#   2. `--no-cache` bypasses the cache (the explicit-bypass escape hatch).
+#   3. Verdict/merge-gating shapes (`gh pr checks`) and the liveness probe
+#      (`gh repo view`) are NEVER cached — the deliberate carve-outs.
+#   4. A state change is observed once the TTL expires (no indefinite masking).
+#   5. A mutation issued through the wrapper invalidates cached reads of that
+#      resource — including the cached *listing* that contains it.
+#   6. `--clear-cache` drops every entry (the documented remedy after a write
+#      issued as literal `gh`, which is how the skills must issue writes so the
+#      destructive-command guard hooks still see them).
+#   7. Failed reads (non-zero exit) are never cached.
+#
+# The suite pins its gh fixtures with LOOM_GH_BIN and uses a private cache.
+# Requires an executable TMPDIR and python3 (the wrapper's runtime).
+#
+# Usage:
+#   ./defaults/scripts/tests/test-gh-cached.sh
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GH_CACHED="$(cd "$SCRIPT_DIR/.." && pwd)/gh-cached"
+
+# shellcheck source=lib/assert.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/assert.sh"
+
+if [[ ! -x "$GH_CACHED" ]]; then
+    echo "FAIL: gh-cached not found or not executable at $GH_CACHED" >&2
+    exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "SKIP: python3 not available — gh-cached cannot run on this host"
+    exit 0
+fi
+
+TMP_ROOT="$(mktemp -d)" || exit 1
+TMP_ROOT="$(cd -- "$TMP_ROOT" && pwd -P)" || exit 1
+trap 'rm -rf "$TMP_ROOT"' EXIT
+
+# chmod can succeed on a noexec mount. Check each fixture before the wrapper
+# can select it (or look for a real daemon when the daemon mock is unusable).
+prepare_mock() {
+    if ! chmod +x "$1" || [[ ! -x "$1" ]]; then
+        echo "FAIL: cannot execute mock $1. Set TMPDIR to an executable directory." >&2
+        exit 1
+    fi
+}
+
+STUB_DIR="$TMP_ROOT/bin"
+STATE_DIR="$TMP_ROOT/state"
+mkdir -p "$STUB_DIR" "$STATE_DIR"
+
+CALL_LOG="$TMP_ROOT/calls.log"
+: > "$CALL_LOG"
+
+# --- Stub `gh` -------------------------------------------------------------
+# Logs every invocation (so we can count real forge calls) and answers from
+# $STATE_DIR files, which the tests mutate to simulate forge-side changes.
+cat > "$STUB_DIR/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
+
+case "$1 ${2:-}" in
+  "--version "*|"--version")
+    echo "gh version 2.99.0 (stub)"; exit 0 ;;
+esac
+
+case "$1" in
+  repo)   cat "$GH_STUB_STATE/repo.txt"; exit 0 ;;
+esac
+
+case "$1 ${2:-}" in
+  "pr list")     cat "$GH_STUB_STATE/pr-list.json"; exit 0 ;;
+  "pr view")     cat "$GH_STUB_STATE/pr-view.json"; exit 0 ;;
+  "pr checks")   cat "$GH_STUB_STATE/pr-checks.txt"; exit 0 ;;
+  "issue list")  cat "$GH_STUB_STATE/issue-list.json"; exit 0 ;;
+  "pr edit"|"pr comment"|"issue edit")
+    exit 0 ;;
+  "api "*|"api")
+    # A failing read: used to prove non-zero responses are never cached.
+    echo "stub api error" >&2; exit 1 ;;
+esac
+
+echo "stub: unhandled args: $*" >&2
+exit 64
+STUB
+prepare_mock "$STUB_DIR/gh"
+
+export GH_STUB_CALL_LOG="$CALL_LOG"
+export GH_STUB_STATE="$STATE_DIR"
+export LOOM_GH_BIN="$STUB_DIR/gh"
+if ! "$LOOM_GH_BIN" --version >/dev/null; then
+    echo "FAIL: cannot run the gh mock. Set TMPDIR to an executable directory." >&2
+    exit 1
+fi
+# Keep a verified recorder first on PATH in case the wrapper ignores its pin.
+export PATH="$STUB_DIR:$PATH"
+
+echo '{"name":"loom"}'                          > "$STATE_DIR/repo.txt"
+echo '[{"number":4242,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+echo '{"labels":["loom:review-requested"]}'     > "$STATE_DIR/pr-view.json"
+echo 'build  pass  1m0s'                        > "$STATE_DIR/pr-checks.txt"
+echo '[{"number":99,"title":"an issue"}]'       > "$STATE_DIR/issue-list.json"
+
+CACHE_DIR="$TMP_ROOT/cache"
+
+# Run gh-cached with a hermetic environment. Args are passed through verbatim.
+# LOOM_ETAG_LIST_DISABLE=1 pins these to the TTL-cache layer under test — the
+# #5056 ETag/REST routing (which would otherwise front-run `issue/pr list` when
+# a loom-daemon is on PATH) has its own dedicated block at the end of this file.
+ghc() {
+    GH_CACHE_DIR="$CACHE_DIR" \
+    GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
+    LOOM_ETAG_LIST_DISABLE=1 \
+      "$GH_CACHED" "$@"
+}
+
+call_count() { wc -l < "$CALL_LOG" | tr -d ' '; }
+reset_calls() { : > "$CALL_LOG"; }
+reset_cache() { rm -rf "$CACHE_DIR"; reset_calls; }
+
+# An unusable pin must fail even when PATH has a working gh. The fallback
+# here is the harmless recording stub, and the probe only asks for a version.
+reset_calls
+: > "$TMP_ROOT/non-executable-gh"
+if LOOM_GH_BIN="$TMP_ROOT/non-executable-gh" ghc --version >/dev/null 2>&1; then
+    fail "gh-cached accepted a non-executable gh fixture"
+else
+    pass "gh-cached rejects a non-executable gh fixture"
+fi
+assert_eq "0" "$(call_count)" "an unusable LOOM_GH_BIN makes zero calls to gh on PATH"
+
+# --- 1. Hot discovery reads are cached -------------------------------------
+echo "Testing cache hits on hot discovery reads..."
+
+reset_cache
+out1=$(ghc pr list --label "loom:review-requested" --state open --limit 500)
+out2=$(ghc pr list --label "loom:review-requested" --state open --limit 500)
+assert_eq "1" "$(call_count)" "repeated 'pr list' issues ONE real gh call (2nd is a cache hit)"
+assert_eq "$out1" "$out2" "cached 'pr list' returns the identical payload"
+
+reset_cache
+ghc issue list --label "loom:issue" --state open --limit 100 >/dev/null
+ghc issue list --label "loom:issue" --state open --limit 100 >/dev/null
+assert_eq "1" "$(call_count)" "repeated 'issue list' issues ONE real gh call"
+
+reset_cache
+ghc pr view 4242 --json labels >/dev/null
+ghc pr view 4242 --json labels >/dev/null
+assert_eq "1" "$(call_count)" "repeated 'pr view --json labels' issues ONE real gh call"
+
+# Distinct arguments must be distinct cache keys (no cross-query bleed).
+reset_cache
+ghc pr list --label "loom:review-requested" --state open --limit 500 >/dev/null
+ghc pr list --label "loom:pr" --state open --limit 500 >/dev/null
+assert_eq "2" "$(call_count)" "a different --label is a different cache key"
+
+# --- 2. --no-cache bypasses ------------------------------------------------
+echo ""
+echo "Testing the explicit --no-cache bypass..."
+
+reset_cache
+ghc pr view 4242 --json labels >/dev/null
+ghc --no-cache pr view 4242 --json labels >/dev/null
+assert_eq "2" "$(call_count)" "--no-cache bypasses a warm cache entry"
+
+# --- 3. Deliberate carve-outs are never cached -----------------------------
+echo ""
+echo "Testing the uncached carve-outs (verdict/merge gating + liveness probe)..."
+
+reset_cache
+ghc pr checks 4242 >/dev/null 2>&1
+ghc pr checks 4242 >/dev/null 2>&1
+assert_eq "2" "$(call_count)" "'pr checks' (CI gate) is NEVER cached"
+
+reset_cache
+ghc repo view --json name >/dev/null 2>&1
+ghc repo view --json name >/dev/null 2>&1
+assert_eq "2" "$(call_count)" "'repo view' (liveness probe) is NEVER cached"
+
+# --- 4. A state change is observed once the TTL expires --------------------
+echo ""
+echo "Testing TTL expiry (a state change is not masked indefinitely)..."
+
+reset_cache
+TTL_OVERRIDE=1 ghc pr list --state open --limit 500 >/dev/null
+echo '[{"number":4242,"labels":["loom:pr"]}]' > "$STATE_DIR/pr-list.json"
+fresh_within_ttl=$(TTL_OVERRIDE=1 ghc pr list --state open --limit 500)
+assert_eq "1" "$(call_count)" "within the TTL window the changed state is still served from cache"
+case "$fresh_within_ttl" in
+  *loom:review-requested*) within_ok="stale" ;;
+  *) within_ok="fresh" ;;
+esac
+assert_eq "stale" "$within_ok" "…and that cached payload is the pre-change one (as designed)"
+
+sleep 2
+after_ttl=$(TTL_OVERRIDE=1 ghc pr list --state open --limit 500)
+assert_eq "2" "$(call_count)" "after the TTL expires the read hits the forge again"
+case "$after_ttl" in
+  *'"loom:pr"'*) after_ok="fresh" ;;
+  *) after_ok="stale" ;;
+esac
+assert_eq "fresh" "$after_ok" "…and the new state IS observed within one TTL window"
+
+# restore the baseline listing for the remaining tests
+echo '[{"number":4242,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+
+# --- 5. Mutation-triggered invalidation ------------------------------------
+echo ""
+echo "Testing mutation-triggered invalidation (a skill's own write is never masked)..."
+
+reset_cache
+ghc pr view 4242 --json labels >/dev/null           # warm: 1 call
+echo '{"labels":["loom:pr"]}' > "$STATE_DIR/pr-view.json"
+ghc pr edit 4242 --add-label "loom:pr" >/dev/null    # mutation: 2 calls, invalidates
+after_edit=$(ghc pr view 4242 --json labels)         # re-read: 3 calls
+assert_eq "3" "$(call_count)" "a wrapped 'pr edit' invalidates the cached 'pr view' of that PR"
+case "$after_edit" in
+  *'"loom:pr"'*) mut_ok="fresh" ;;
+  *) mut_ok="stale" ;;
+esac
+assert_eq "fresh" "$mut_ok" "…so the re-read observes the skill's own write"
+
+# The cached LISTING containing that PR must be invalidated too (the stdout
+# fallback match) — otherwise a Judge that labels loom:pr could still see the
+# PR in its own loom:review-requested queue.
+reset_cache
+ghc pr list --label "loom:review-requested" --state open --limit 500 >/dev/null
+ghc pr edit 4242 --add-label "loom:pr" >/dev/null
+ghc pr list --label "loom:review-requested" --state open --limit 500 >/dev/null
+assert_eq "3" "$(call_count)" "a wrapped mutation also invalidates a cached listing containing that PR"
+
+reset_cache
+ghc pr view 4242 --json labels >/dev/null
+ghc pr comment 4242 --body "hello" >/dev/null
+ghc pr view 4242 --json labels >/dev/null
+assert_eq "3" "$(call_count)" "'pr comment' invalidates cached reads of that PR too"
+
+# --- 6. --clear-cache (the post-literal-`gh`-write remedy) -----------------
+echo ""
+echo "Testing --clear-cache (the documented remedy after a literal-gh write)..."
+
+reset_cache
+ghc pr list --label "loom:review-requested" --state open --limit 500 >/dev/null
+ghc --clear-cache >/dev/null 2>&1
+ghc pr list --label "loom:review-requested" --state open --limit 500 >/dev/null
+assert_eq "2" "$(call_count)" "--clear-cache drops the warm entry, forcing a fresh read"
+
+# --- 7. Failed reads are never cached --------------------------------------
+echo ""
+echo "Testing that failing reads are not memoized..."
+
+reset_cache
+ghc api "repos/o/r/commits/deadbeef/check-runs" >/dev/null 2>&1
+rc1=$?
+ghc api "repos/o/r/commits/deadbeef/check-runs" >/dev/null 2>&1
+assert_eq "2" "$(call_count)" "a non-zero read is retried, never served from cache"
+assert_eq "1" "$rc1" "the wrapper propagates the underlying gh exit code"
+
+# --- 8. The fallback contract ----------------------------------------------
+# Every skill resolves the wrapper with `"$GH_CACHED" --version` and falls back
+# to plain `gh` when it fails. Assert the probe the skills document works.
+echo ""
+echo "Testing the wrapper-resolution probe used by the skills..."
+
+reset_cache
+if ghc --version >/dev/null 2>&1; then probe_rc=0; else probe_rc=$?; fi
+assert_eq "0" "$probe_rc" "'gh-cached --version' succeeds (the skills' resolution probe)"
+
+# --- 9. ETag/REST routing (#5056) ------------------------------------------
+# `issue list` / `pr list` prefer loom-daemon's ETag-cached REST path when the
+# binary is present (free 304 on repeat, separate REST pool). The pinned daemon
+# mock serves cacheable lists. A declined shape or LOOM_ETAG_LIST_DISABLE=1
+# sends the request to the pinned gh stub.
+echo ""
+echo "Testing the #5056 ETag/REST cached-listing routing..."
+
+FAKE_DAEMON_DIR="$TMP_ROOT/daemon"
+mkdir -p "$FAKE_DAEMON_DIR"
+# A fake loom-daemon: `forge <e> list --cached` with --json succeeds and emits a
+# sentinel; any shape without --json exits 3 (decline), mirroring the real one.
+#
+# Named `loom-daemon-mock`, NOT `loom-daemon` (#5548): gh-cached's
+# locate_loom_daemon() checks $LOOM_DAEMON_BIN (set explicitly below) BEFORE
+# falling back to a bare `which("loom-daemon")` PATH lookup, so this fixture
+# never needs the literal name to be resolved. A distinct name means a leaked
+# fixture can never forge a production `pgrep -f loom-daemon`-style liveness
+# check the way the incident describes.
+cat > "$FAKE_DAEMON_DIR/loom-daemon-mock" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DAEMON_LOG"
+if [[ "$1" == "forge" && "$3" == "view" ]]; then
+    # #9254 view path: --invalidate succeeds silently; a --json shape without
+    # `author` is served; everything else declines (exit 3), like the real one.
+    if [[ "$*" == *--invalidate* ]]; then exit 0; fi
+    if [[ "$*" == *--json* && "$*" != *author* ]]; then
+        echo '{"labels":[{"name":"from-etag-view"}],"state":"OPEN"}'
+        exit 0
+    fi
+    exit 3
+fi
+if [[ "$1" == "forge" && "$3" == "list" ]]; then
+    if printf '%s\n' "$@" | grep -q -- '--json'; then
+        echo '[{"number":777,"title":"from-etag-daemon"}]'
+        exit 0
+    fi
+    exit 3
+fi
+exit 3
+FAKE
+prepare_mock "$FAKE_DAEMON_DIR/loom-daemon-mock"
+
+# Runner with the fake daemon pinned via LOOM_DAEMON_BIN and ETag enabled.
+FAKE_DAEMON_LOG="$TMP_ROOT/daemon-calls.log"
+: > "$FAKE_DAEMON_LOG"
+export FAKE_DAEMON_LOG
+
+ghc_etag() {
+    GH_CACHE_DIR="$CACHE_DIR" \
+    LOOM_DAEMON_BIN="$FAKE_DAEMON_DIR/loom-daemon-mock" \
+      "$GH_CACHED" "$@"
+}
+
+reset_cache
+etag_out=$(ghc_etag issue list --label "loom:issue" --state open --json number,title)
+assert_eq '[{"number":777,"title":"from-etag-daemon"}]' "$etag_out" \
+    "a cacheable 'issue list --json' is served by the ETag daemon path, not stub gh"
+assert_eq "0" "$(call_count)" "…and the stub gh is never called for the ETag-served list"
+
+# A shape the daemon declines (no --json → daemon exits 3) falls through to gh.
+reset_cache
+ghc_etag pr list --label "loom:review-requested" --state open >/dev/null  # no --json → decline
+assert_eq "1" "$(call_count)" "a daemon-declined list shape falls through to a real gh call"
+
+# The kill switch disables the whole ETag layer even with the daemon present.
+reset_cache
+LOOM_ETAG_LIST_DISABLE=1 ghc_etag issue list --label "loom:issue" --state open --json number,title >/dev/null
+assert_eq "1" "$(call_count)" "LOOM_ETAG_LIST_DISABLE=1 bypasses the ETag path (falls to gh)"
+
+# --- 9b. Conditional single-object reads (#9254) ---------------------------
+# `issue view` / `pr view` try `forge … view --cached` before the TTL cache;
+# a decline (exit 3) falls through to exactly the TTL + plain-gh behaviour, and
+# a wrapped mutation drops the daemon's view entries for that number.
+echo ""
+echo "Testing the #9254 ETag/REST single-object view routing..."
+
+reset_cache
+view_out=$(ghc_etag issue view 123 --json labels,state)
+assert_eq '{"labels":[{"name":"from-etag-view"}],"state":"OPEN"}' "$view_out" \
+    "'issue view --json labels,state' is served by the daemon's conditional view path"
+assert_eq "0" "$(call_count)" "…and the stub gh is never called for the ETag-served view"
+case "$(tail -n 1 "$FAKE_DAEMON_LOG")" in
+  "forge issue view --cached 123 --json labels,state") fwd_ok="yes" ;;
+  *) fwd_ok="no: $(tail -n 1 "$FAKE_DAEMON_LOG")" ;;
+esac
+assert_eq "yes" "$fwd_ok" "…with the argv forwarded verbatim after '--cached'"
+
+reset_cache
+declined_out=$(ghc_etag pr view 4242 --json author)
+declined_out2=$(ghc_etag pr view 4242 --json author)
+assert_eq "$(cat "$STATE_DIR/pr-view.json")" "$declined_out" \
+    "a daemon-declined view shape returns exactly plain gh's output"
+assert_eq "1" "$(call_count)" "…through the TTL path (one gh call, the repeat is a TTL hit)"
+assert_eq "$declined_out" "$declined_out2" "…and the TTL hit is identical"
+
+reset_cache
+: > "$FAKE_DAEMON_LOG"
+ghc_etag issue edit 123 --add-label "loom:building" >/dev/null
+assert_eq "1" "$(grep -c -- '--invalidate 123$' "$FAKE_DAEMON_LOG")" \
+    "a wrapped 'issue edit 123' drops the daemon's ETag view entries for #123"
+: > "$FAKE_DAEMON_LOG"
+ghc_etag pr comment 4242 --body hi >/dev/null
+assert_eq "1" "$(grep -c -- '--invalidate 4242$' "$FAKE_DAEMON_LOG")" \
+    "a wrapped 'pr comment 4242' drops the view entries for #4242"
+
+reset_cache
+LOOM_ETAG_VIEW_DISABLE=1 ghc_etag issue view 123 --json labels,state >/dev/null 2>&1
+assert_eq "1" "$(call_count)" "LOOM_ETAG_VIEW_DISABLE=1 bypasses the view path (falls to gh)"
+
+# --- 10. Multi-repo cache isolation (#5224) --------------------------------
+# CACHE_DIR is scoped per-repo so two different repos on the same host never
+# share a cache entry for a textually identical `gh` invocation — the bug
+# reported in #5224 (a leaked PR from an unrelated repo's cached `pr list`).
+echo ""
+echo "Testing multi-repo cache isolation (#5224)..."
+
+# GH_CACHE_REPO_ID is the direct override (used here as the "injected
+# repo-identity override for the test" per the issue's suggested test shape).
+ghc_repo() {
+    local repo_id="$1"; shift
+    GH_CACHE_DIR="$CACHE_DIR" \
+    GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
+    GH_CACHE_REPO_ID="$repo_id" \
+    LOOM_ETAG_LIST_DISABLE=1 \
+      "$GH_CACHED" "$@"
+}
+
+reset_cache
+echo '[{"number":4242,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+repoA_out1=$(ghc_repo repoA pr list --label "loom:review-requested" --state open --limit 500)
+echo '[{"number":9999,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+repoB_out1=$(ghc_repo repoB pr list --label "loom:review-requested" --state open --limit 500)
+assert_eq "2" "$(call_count)" "identical 'gh' args from two different repo identities both hit the real gh (no cross-repo cache hit)"
+case "$repoB_out1" in
+  *4242*) leaked="yes" ;;
+  *) leaked="no" ;;
+esac
+assert_eq "no" "$leaked" "repo B's read does not return repo A's cached PR #4242"
+
+# repoA's own cache is still warm and unaffected by repoB's read.
+repoA_out2=$(ghc_repo repoA pr list --label "loom:review-requested" --state open --limit 500)
+assert_eq "2" "$(call_count)" "repoA's own repeat read is still served from its own cache (unaffected by repoB's read)"
+assert_eq "$repoA_out1" "$repoA_out2" "…and returns repoA's original cached payload, not repoB's"
+
+# restore baseline listing for later blocks
+echo '[{"number":4242,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+
+# Invalidation isolation ("Additional risk" in #5224): a mutation issued
+# under repoA's identity must not invalidate repoB's cached entry for a
+# numerically-identical resource id (both have a "#4242").
+reset_cache
+ghc_repo repoA pr view 4242 --json labels >/dev/null            # warm repoA: 1 call
+ghc_repo repoB pr view 4242 --json labels >/dev/null            # warm repoB: 2 calls
+ghc_repo repoA pr edit 4242 --add-label "loom:pr" >/dev/null    # mutation in repoA: 3 calls
+ghc_repo repoB pr view 4242 --json labels >/dev/null            # repoB re-read: still cached
+assert_eq "3" "$(call_count)" "a mutation issued under repoA's identity does not invalidate repoB's cached entry for the same resource id"
+
+# The real (non-override) resolution path: distinct git toplevels, not just
+# the GH_CACHE_REPO_ID override, must isolate too.
+if command -v git >/dev/null 2>&1; then
+    echo ""
+    echo "Testing multi-repo isolation via real distinct git toplevels..."
+
+    REPO_A_DIR="$TMP_ROOT/repoA"
+    REPO_B_DIR="$TMP_ROOT/repoB"
+    mkdir -p "$REPO_A_DIR" "$REPO_B_DIR"
+    git -C "$REPO_A_DIR" init -q
+    git -C "$REPO_B_DIR" init -q
+
+    ghc_cwd() {
+        local dir="$1"; shift
+        ( cd "$dir" && \
+          GH_CACHE_DIR="$CACHE_DIR" \
+          GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
+          LOOM_ETAG_LIST_DISABLE=1 \
+            "$GH_CACHED" "$@" )
+    }
+
+    reset_cache
+    echo '[{"number":1111,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+    outA=$(ghc_cwd "$REPO_A_DIR" pr list --label "loom:review-requested" --state open --limit 500)
+    echo '[{"number":2222,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+    outB=$(ghc_cwd "$REPO_B_DIR" pr list --label "loom:review-requested" --state open --limit 500)
+    assert_eq "2" "$(call_count)" "two distinct real git toplevels issuing the same 'gh' args both hit the real gh (default git-based resolution, not just the override)"
+    case "$outA" in
+      *1111*) sawA="yes" ;;
+      *) sawA="no" ;;
+    esac
+    assert_eq "yes" "$sawA" "repo A (a distinct real git toplevel) reads its own PR #1111 from the real gh"
+    case "$outB" in
+      *2222*) sawB="yes" ;;
+      *) sawB="no" ;;
+    esac
+    assert_eq "yes" "$sawB" "repo B (a distinct real git toplevel) reads its own PR #2222, not repo A's cached response"
+    case "$outB" in
+      *1111*) leaked2="yes" ;;
+      *) leaked2="no" ;;
+    esac
+    assert_eq "no" "$leaked2" "repo B (a distinct real git toplevel) does not see repo A's cached PR #1111"
+
+    echo '[{"number":4242,"labels":["loom:review-requested"]}]' > "$STATE_DIR/pr-list.json"
+else
+    echo "SKIP: git not available — skipping real-git-toplevel isolation test"
+fi
+
+# --- LOOM_GH_BIN + x-loom-cache outcome field (#9988) -----------------------
+echo ""
+echo "Testing LOOM_GH_BIN and the x-loom-cache outcome record (#9988)..."
+reset_cache
+OUTCOME_LOG="$TMP_ROOT/outcomes.jsonl"
+: > "$OUTCOME_LOG"
+ALT_BIN="$TMP_ROOT/alt-gh"
+cat > "$ALT_BIN" <<'ALT'
+#!/usr/bin/env bash
+echo "ALT-GH-RAN $*"
+ALT
+prepare_mock "$ALT_BIN"
+alt_out="$(LOOM_GH_BIN="$ALT_BIN" GH_CACHE_OUTCOME_LOG="$OUTCOME_LOG" ghc pr view 7 --json labels)"
+case "$alt_out" in
+  *ALT-GH-RAN*) alt_ran="yes" ;;
+  *) alt_ran="no" ;;
+esac
+assert_eq "yes" "$alt_ran" "LOOM_GH_BIN runs the named binary instead of gh from PATH"
+assert_eq "0" "$(call_count)" "…and the PATH stub gh is never called"
+LOOM_GH_BIN="$ALT_BIN" GH_CACHE_OUTCOME_LOG="$OUTCOME_LOG" ghc pr view 7 --json labels >/dev/null
+LOOM_GH_BIN="$ALT_BIN" GH_CACHE_OUTCOME_LOG="$OUTCOME_LOG" ghc --no-cache pr view 7 --json labels >/dev/null
+outcomes="$(python3 -c 'import json,sys; print(",".join(json.loads(l)["x-loom-cache"] for l in open(sys.argv[1])))' "$OUTCOME_LOG")"
+assert_eq "miss,hit,bypass" "$outcomes" "records carry x-loom-cache: miss, then hit, then bypass"
+reset_cache
+
+# --- 11. run_gh timeout + bounded read retry (#13930) ----------------------
+# The real `gh` call inside the wrapper is bounded by LOOM_GH_TIMEOUT_S
+# (default 120). On expiry: a READ is retried once (~2s backoff), a MUTATION
+# never (a timed-out write may have landed); final expiry exits 124
+# (timeout(1) parity) with a distinguishable stderr diagnostic, no partial
+# stdout, and nothing cached. LOOM_GH_TIMEOUT_S=0 restores the unbounded
+# behavior; a non-numeric/negative value falls back to the default.
+echo ""
+echo "Testing the #13930 gh timeout bound + bounded read retry..."
+
+# Resolver edge cases, exercised directly against the wrapper module.
+# -B: SourceFileLoader exec would otherwise drop a __pycache__/ directory
+# next to the wrapper, leaving the repo tree dirty after a test run (#14011).
+python3 -B - "$GH_CACHED" <<'PY'
+import importlib.util, os, sys
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gh_cached", sys.argv[1])
+spec = importlib.util.spec_from_loader("gh_cached", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+cases = [("", 120.0), ("0", None), ("7", 7.0), ("2.5", 2.5),
+         ("banana", 120.0), ("-3", 120.0), (" 5 ", 5.0)]
+bad = []
+for raw, want in cases:
+    if raw:
+        os.environ["LOOM_GH_TIMEOUT_S"] = raw
+    else:
+        os.environ.pop("LOOM_GH_TIMEOUT_S", None)
+    got = mod.resolve_gh_timeout_s()
+    if got != want:
+        bad.append(f"LOOM_GH_TIMEOUT_S={raw!r}: got {got!r}, want {want!r}")
+if bad:
+    print("; ".join(bad))
+    sys.exit(1)
+PY
+assert_eq "0" "$?" "LOOM_GH_TIMEOUT_S resolver: default 120, 0=None (unbounded), numeric honored, non-numeric/negative -> default"
+
+# A stub `gh` that always stalls past the bound.
+SLOW_DIR="$TMP_ROOT/slowbin"
+mkdir -p "$SLOW_DIR"
+cat > "$SLOW_DIR/gh" <<'SLOW'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
+sleep 5
+echo "never-reached"
+SLOW
+prepare_mock "$SLOW_DIR/gh"
+
+ghc_slow() {
+    LOOM_GH_BIN="$SLOW_DIR/gh" \
+    GH_CACHE_DIR="$CACHE_DIR" \
+    LOOM_ETAG_LIST_DISABLE=1 \
+    LOOM_GH_TIMEOUT_S=1 \
+      "$GH_CACHED" "$@"
+}
+
+# A stalled READ: two attempts (one retry), exit 124, diagnostic, no stdout.
+reset_cache
+ghc_slow pr list --label "loom:review-requested" --state open --limit 500 \
+    >"$TMP_ROOT/timeout-read.out" 2>"$TMP_ROOT/timeout-read.err"
+slow_read_rc=$?
+assert_eq "124" "$slow_read_rc" "a stalled read expires with exit 124 (timeout(1) parity), never an unbounded hang"
+assert_eq "2" "$(call_count)" "a stalled READ is retried exactly once (2 attempts total)"
+case "$(cat "$TMP_ROOT/timeout-read.err")" in
+  *"gh-cached: gh timed out after 1s (attempts=2): gh pr list"*) diag="yes" ;;
+  *) diag="no: $(cat "$TMP_ROOT/timeout-read.err")" ;;
+esac
+assert_eq "yes" "$diag" "…surfacing the distinguishable stderr diagnostic naming the subcommand"
+assert_eq "" "$(cat "$TMP_ROOT/timeout-read.out")" "…and returning no partial stdout"
+assert_eq "0" "$(find "$CACHE_DIR" -name '*.json' ! -name '_stats.json' 2>/dev/null | wc -l | tr -d ' ')" "a timed-out read is never cached"
+
+# A stalled MUTATION: exactly one attempt (no double-post risk), still 124.
+reset_cache
+ghc_slow issue comment 99 --body "x" >/dev/null 2>"$TMP_ROOT/timeout-write.err"
+slow_write_rc=$?
+assert_eq "124" "$slow_write_rc" "a stalled mutation also expires (124)"
+assert_eq "1" "$(call_count)" "a stalled MUTATION gets exactly ONE attempt (never retried)"
+case "$(cat "$TMP_ROOT/timeout-write.err")" in
+  *"gh-cached: gh timed out after 1s (attempts=1): gh issue comment"*) wdiag="yes" ;;
+  *) wdiag="no: $(cat "$TMP_ROOT/timeout-write.err")" ;;
+esac
+assert_eq "yes" "$wdiag" "…with the attempts=1 diagnostic"
+
+# A `gh api` POST with typed `-F`/`--field` gets exactly one attempt
+# (#14011), so a timeout cannot double-post it. Typed `-F body=@-`
+# reads the body from stdin. Literal `-f`/`--raw-field` sends the value as written.
+reset_cache
+ghc_slow api repos/o/r/issues/42/comments -F body=x \
+    >"$TMP_ROOT/timeout-api-F.out" 2>"$TMP_ROOT/timeout-api-F.err"
+api_f_rc=$?
+assert_eq "124" "$api_f_rc" "a stalled 'gh api … -F body=x' expires (124)"
+assert_eq "1" "$(call_count)" "…with exactly ONE attempt — a typed-field POST is a write and gets no retry (#14011)"
+assert_eq "" "$(cat "$TMP_ROOT/timeout-api-F.out")" "…and no partial stdout"
+
+# Fail-closed retry policy (#16049): a timed-out invocation is retried only
+# when positively classified as a READ. The shapes the retired deny-list did
+# not know — a joined `--method=POST`, an `--input` body, a subcommand outside
+# the view/list/search/status family — each get exactly ONE attempt, exactly
+# like the `--method POST` control. GH_CACHE_DISABLE=1 takes the direct run_gh
+# path, so these exercise the retry policy alone; LOOM_GH_BIN names the stub.
+stall_expires_once() {  # <label> <args...>
+    local label="$1"; shift
+    reset_calls
+    LOOM_GH_BIN="$SLOW_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" GH_CACHE_DISABLE=1 \
+    LOOM_GH_TIMEOUT_S=0.1 "$GH_CACHED" "$@" >"$TMP_ROOT/stall.out" 2>"$TMP_ROOT/stall.err"
+    local rc=$?
+    assert_eq "124" "$rc" "$label: a stalled invocation expires (124)"
+    assert_eq "1" "$(call_count)" "$label: exactly ONE attempt — not positively a read, so never retried"
+    case "$(cat "$TMP_ROOT/stall.err")" in
+      *"gh-cached: gh timed out after 0.1s (attempts=1)"*) sdiag="yes" ;;
+      *) sdiag="no: $(cat "$TMP_ROOT/stall.err")" ;;
+    esac
+    assert_eq "yes" "$sdiag" "$label: …with the attempts=1 diagnostic"
+    assert_eq "" "$(cat "$TMP_ROOT/stall.out")" "$label: …and no partial stdout"
+}
+stall_expires_once "gh api --method=POST (joined form)" api repos/o/r/releases --method=POST
+stall_expires_once "gh api -XPOST (joined short form)" api repos/o/r/releases -XPOST
+stall_expires_once "gh api --input body.json" api repos/o/r/issues/42/comments --input body.json
+stall_expires_once "gh workflow run build.yml" workflow run build.yml
+stall_expires_once "gh pr ready 42" pr ready 42
+stall_expires_once "gh api --method POST (control)" api repos/o/r/releases --method POST
+# Joined field-flag forms (#16059): gh accepts --field=k=v and -fk=v, and
+# switches to POST when a field is present with no method flag, so each is a
+# write that must get no retry — same as the separated forms above.
+stall_expires_once "gh api --field=body=x (joined form)" api repos/o/r/issues/42/comments --field=body=x
+stall_expires_once "gh api -fbody=x (shorthand-joined form)" api repos/o/r/issues/42/comments -fbody=x
+stall_expires_once "gh api -iXPOST (bundled -i, #16061)" api repos/o/r/releases -iXPOST
+stall_expires_once "gh api -ifbody=x (bundled -i, #16061)" api repos/o/r/issues/42/comments -ifbody=x
+stall_expires_once "gh api -iFbody=@- (bundled -i, #16061)" api repos/o/r/issues/42/comments -iFbody=@-
+
+# A genuine read still gets its one bounded retry.
+stall_retries_once() {  # <label> <args...>
+    local label="$1"; shift
+    reset_calls
+    LOOM_GH_BIN="$SLOW_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" GH_CACHE_DISABLE=1 \
+    LOOM_GH_TIMEOUT_S=0.1 "$GH_CACHED" "$@" >/dev/null 2>&1
+    local rc=$?
+    assert_eq "124" "$rc" "$label: a stalled READ expires (124)"
+    assert_eq "2" "$(call_count)" "$label: still retried exactly once (2 attempts)"
+}
+stall_retries_once "gh issue view" issue view 4242 --json labels
+stall_retries_once "gh api with no method flag" api repos/o/r/issues/42/comments
+stall_retries_once "gh api -iXGET (bundled -i, GET stays a read)" api repos/o/r/issues/42 -iXGET
+
+# Classification (#14011, #16049), asserted directly against the wrapper
+# module. ONE allow-list — is_read_invocation — decides both the retry policy
+# (run_gh) and cacheability (parse_gh_args): what is not positively a read is
+# neither retried nor cached. Field flags (typed -F/--field incl. -F body=@-,
+# literal -f/--raw-field) in every spelling gh accepts — separated, joined
+# (--field=k=v) or shorthand-joined (-fk=v; #16059) — every non-GET method form
+# (separated or joined), --input bodies and subcommands outside the
+# view/list/search/status family are NOT reads; field-less and GET-shaped API
+# calls are, whatever other flags they carry.
+python3 -B - "$GH_CACHED" <<'PY'
+import importlib.util, sys
+from importlib.machinery import SourceFileLoader
+loader = SourceFileLoader("gh_cached", sys.argv[1])
+spec = importlib.util.spec_from_loader("gh_cached", loader)
+mod = importlib.util.module_from_spec(spec)
+loader.exec_module(mod)
+writes = [
+    ["api", "repos/o/r/issues/42/comments", "-F", "body=x"],
+    ["api", "repos/o/r/issues/42/comments", "--raw-field", "body=x"],
+    ["api", "repos/o/r/issues/42/comments", "-F", "body=@-"],
+    ["api", "repos/o/r/issues/42/comments", "-f", "body=x"],
+    ["api", "repos/o/r/issues/42/comments", "--field"],
+    ["api", "repos/o/r/issues/42/comments", "--field=body=x"],
+    ["api", "repos/o/r/issues/42/comments", "--raw-field=body=x"],
+    ["api", "repos/o/r/issues/42/comments", "-fbody=x"],
+    ["api", "repos/o/r/issues/42/comments", "-f=body=x"],
+    ["api", "repos/o/r/issues/42/comments", "-Fbody=@-"],
+    ["api", "repos/o/r/issues/42/comments", "-X", "GET", "--field=k=v"],
+    ["api", "repos/o/r/issues/42/labels", "-X", "POST", "-f", "labels[]=loom:pr"],
+    ["api", "repos/o/r/releases", "--method", "POST"],
+    ["api", "repos/o/r/releases", "--method=POST"],
+    ["api", "repos/o/r/releases", "-XPOST"],
+    ["api", "repos/o/r/releases", "-Xpost"],
+    ["api", "repos/o/r/releases", "--method=DELETE"],
+    ["api", "repos/o/r/releases", "--method"],
+    ["api", "repos/o/r/releases", "-iXPOST"],
+    ["api", "repos/o/r/releases", "-iiXPOST"],
+    ["api", "repos/o/r/releases", "-iX", "POST"],
+    ["api", "repos/o/r/releases", "-i", "--method", "POST"],
+    ["api", "repos/o/r/issues/42/comments", "-ifbody=x"],
+    ["api", "repos/o/r/issues/42/comments", "-iFbody=@-"],
+    ["api", "repos/o/r/issues/42/comments", "--input", "body.json"],
+    ["api", "repos/o/r/issues/42/comments", "--input=body.json"],
+    ["api", "repos/o/r/issues/42/comments", "-X", "GET", "--input", "body.json"],
+    ["api", "graphql", "-f", "query=query{viewer{login}}"],
+    ["issue", "comment", "42", "--body", "x"],
+    ["workflow", "run", "build.yml"],
+    ["run", "rerun", "123"],
+    ["release", "upload", "v1", "dist/f.bin"],
+    ["pr", "ready", "42"],
+    ["pr", "checks", "42"],
+    ["workflow"],
+    [],
+]
+reads = [
+    ["api", "repos/o/r/issues/42/comments"],
+    ["api", "repos/o/r/issues/42", "-X", "GET"],
+    ["api", "repos/o/r/issues/42", "-XGET"],
+    ["api", "repos/o/r/issues/42", "--method", "GET"],
+    ["api", "repos/o/r/issues/42", "--method=GET"],
+    ["api", "repos/o/r/issues/42", "--method", "get"],
+    ["api", "repos/o/r/issues/42/comments?page=2", "--paginate"],
+    ["api", "repos/o/r/issues/42", "-i"],
+    ["api", "repos/o/r/issues/42", "-iXGET"],
+    ["api", "repos/o/r/issues/42", "-iX", "GET"],
+    ["api", "repos/o/r/issues/42", "-i", "--method", "GET"],
+    ["api", "repos/o/r/issues/42", "-HiXPOST"],
+    ["api", "repos/o/r/issues/42", "-H", "Accept: application/vnd.github+json", "--jq", ".number"],
+    ["pr", "list", "--state", "open"],
+    ["issue", "view", "42", "--json", "labels"],
+    ["label", "list", "--limit", "100"],
+]
+# A passthrough command is a read (so it is retried) that is never cached.
+passthrough_reads = [["repo", "view", "--json", "name"], ["auth", "status"]]
+bad = []
+for args in writes:
+    if mod.is_read_invocation(args):
+        bad.append(f"is_read_invocation=False expected: {' '.join(args[:4])}")
+    if mod.parse_gh_args(args)["cacheable"]:
+        bad.append(f"cacheable=False expected: {' '.join(args[:4])}")
+for args in reads:
+    if not mod.is_read_invocation(args):
+        bad.append(f"is_read_invocation=True expected: {' '.join(args[:4])}")
+    if not mod.parse_gh_args(args)["cacheable"]:
+        bad.append(f"cacheable=True expected: {' '.join(args[:4])}")
+for args in passthrough_reads:
+    if not mod.is_read_invocation(args):
+        bad.append(f"is_read_invocation=True expected (passthrough): {' '.join(args[:4])}")
+    if mod.parse_gh_args(args)["cacheable"]:
+        bad.append(f"cacheable=False expected (passthrough): {' '.join(args[:4])}")
+if bad:
+    print("; ".join(bad))
+    sys.exit(1)
+PY
+assert_eq "0" "$?" "one read allow-list classifies fields (separated, joined, shorthand-joined and bundled behind -i), non-GET method forms (separated, joined and bundled behind -i), --input and unknown subcommands as non-reads on BOTH predicates; GET-shaped API reads (bundled behind -i or not) and view/list stay reads (#14011, #16049, #16059, #16061)"
+
+# The SAME classifier decides cacheability: a shape that is not positively a
+# read is never cached either, while the GET-shaped control still is. A stub
+# that succeeds for every shape isolates the cache decision from rc != 0.
+OK_DIR="$TMP_ROOT/okbin"
+mkdir -p "$OK_DIR"
+cat > "$OK_DIR/gh" <<'OK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
+echo '{"ok":true}'
+OK
+prepare_mock "$OK_DIR/gh"
+ghc_ok() {
+    LOOM_GH_BIN="$OK_DIR/gh" \
+    GH_CACHE_DIR="$CACHE_DIR" \
+    GH_CACHE_TTL="${TTL_OVERRIDE:-30}" \
+    LOOM_ETAG_LIST_DISABLE=1 \
+      "$GH_CACHED" "$@"
+}
+not_cached() {  # <label> <args...>
+    local label="$1"; shift
+    reset_cache
+    ghc_ok "$@" >/dev/null
+    ghc_ok "$@" >/dev/null
+    assert_eq "2" "$(call_count)" "$label: NOT cached (two invocations, two real gh calls)"
+}
+not_cached "gh api --method=POST" api repos/o/r/releases --method=POST
+not_cached "gh api --input body.json" api repos/o/r/issues/42/comments --input body.json
+not_cached "gh api --field=body=x (joined form)" api repos/o/r/issues/42/comments --field=body=x
+not_cached "gh api -fbody=x (shorthand-joined form)" api repos/o/r/issues/42/comments -fbody=x
+not_cached "gh api -iXPOST (bundled -i, #16061)" api repos/o/r/releases -iXPOST
+not_cached "gh api -ifbody=x (bundled -i, #16061)" api repos/o/r/issues/42/comments -ifbody=x
+not_cached "gh workflow run build.yml" workflow run build.yml
+reset_cache
+ghc_ok api repos/o/r/issues/42 --method=GET >/dev/null
+ghc_ok api repos/o/r/issues/42 --method=GET >/dev/null
+assert_eq "1" "$(call_count)" "gh api --method=GET (control): cached as before (second call is a hit)"
+reset_cache
+ghc_ok api repos/o/r/issues/42 -iXGET >/dev/null
+ghc_ok api repos/o/r/issues/42 -iXGET >/dev/null
+assert_eq "1" "$(call_count)" "gh api -iXGET (bundled -i, GET control, #16061): cached as before (second call is a hit)"
+
+# A read that stalls ONCE then succeeds: the retry returns the good output.
+FLAKY_DIR="$TMP_ROOT/flakybin"
+mkdir -p "$FLAKY_DIR"
+cat > "$FLAKY_DIR/gh" <<'FLAKY'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_STUB_CALL_LOG"
+if [[ -f "$GH_STUB_STATE/stall-once" ]]; then
+  rm -f "$GH_STUB_STATE/stall-once"
+  sleep 5
+fi
+echo '{"labels":["retried-ok"]}'
+FLAKY
+prepare_mock "$FLAKY_DIR/gh"
+reset_cache
+touch "$GH_STUB_STATE/stall-once"
+flaky_out="$(LOOM_GH_BIN="$FLAKY_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" LOOM_ETAG_LIST_DISABLE=1 \
+    LOOM_ETAG_VIEW_DISABLE=1 LOOM_GH_TIMEOUT_S=1 "$GH_CACHED" pr view 4242 --json labels)"
+flaky_rc=$?
+assert_eq "0" "$flaky_rc" "a read that stalls once then succeeds completes on the retry"
+assert_eq '{"labels":["retried-ok"]}' "$flaky_out" "…returning the successful output, not an error"
+assert_eq "2" "$(call_count)" "…after exactly one bounded retry"
+
+# A hung ETag daemon subprocess falls through to plain gh (same bound).
+SLOW_DAEMON_DIR="$TMP_ROOT/slowdaemon"
+mkdir -p "$SLOW_DAEMON_DIR"
+cat > "$SLOW_DAEMON_DIR/loom-daemon-slowmock" <<'SD'
+#!/usr/bin/env bash
+sleep 5
+SD
+prepare_mock "$SLOW_DAEMON_DIR/loom-daemon-slowmock"
+reset_cache
+slowd_out="$(GH_CACHE_DIR="$CACHE_DIR" \
+    LOOM_DAEMON_BIN="$SLOW_DAEMON_DIR/loom-daemon-slowmock" LOOM_GH_TIMEOUT_S=1 \
+    "$GH_CACHED" issue list --label "loom:issue" --state open --json number,title)"
+slowd_rc=$?
+assert_eq "0" "$slowd_rc" "a hung ETag daemon expires under the same bound and degrades, not hangs"
+assert_eq "$(cat "$STATE_DIR/issue-list.json")" "$slowd_out" "…served by the plain-gh fallback (the stub), byte-identical"
+assert_eq "1" "$(call_count)" "…with exactly one real gh call after the daemon fell through"
+
+# LOOM_GH_TIMEOUT_S=0 restores the unbounded pre-#13930 behavior.
+reset_cache
+unbounded_out="$(LOOM_GH_BIN="$SLOW_DIR/gh" GH_CACHE_DIR="$CACHE_DIR" LOOM_ETAG_LIST_DISABLE=1 \
+    LOOM_GH_TIMEOUT_S=0 "$GH_CACHED" repo view --json name)"
+unbounded_rc=$?
+assert_eq "0" "$unbounded_rc" "LOOM_GH_TIMEOUT_S=0: the slow call is NOT killed"
+assert_eq "never-reached" "$unbounded_out" "…and returns the stub's own stdout after sleeping (unbounded restored)"
+
+# --- Sweep-support script call sites (#9953) --------------------------------
+# Static contract: observation scripts route reads through $GH_READ and keep
+# the probe/fallback; arbitration scripts stay on literal plain `gh`.
+S_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+for sc in check-duplicate blame-issue sync-labels; do
+    grep -q 'GH_READ="gh"' "$S_DIR/$sc.sh" && grep -q '"$_ghc" --version' "$S_DIR/$sc.sh"
+    assert_eq "0" "$?" "$sc.sh resolves \$GH_READ with the --version probe + plain-gh fallback"
+    grep -q '"$GH_READ" ' "$S_DIR/$sc.sh"
+    assert_eq "0" "$?" "$sc.sh routes at least one read through \$GH_READ"
+done
+for sc in check-evaluating-staleness sweep-lease-renew verdict-staleness-guard claim-staleness rebase-stacked-children; do
+    grep -q 'GH_READ' "$S_DIR/$sc.sh"
+    assert_eq "1" "$?" "$sc.sh (arbitration/CAS) never uses \$GH_READ"
+    grep -q 'gh-cached.md' "$S_DIR/$sc.sh"
+    assert_eq "0" "$?" "$sc.sh cites docs/gh-cached.md for its plain-gh carve-out"
+done
+# The probe degrades to plain gh when the wrapper is absent.
+GH_READ="gh"; _ghc="/nonexistent-dir/gh-cached"
+if [[ -x "$_ghc" ]] && "$_ghc" --version >/dev/null 2>&1; then GH_READ="$_ghc"; fi
+assert_eq "gh" "$GH_READ" "missing wrapper -> GH_READ falls back to plain gh"
+# ...and when it is present but broken (its --version probe fails), under set -euo pipefail.
+BROKEN_DIR="$(mktemp -d)"; printf '#!/usr/bin/env bash\nexit 1\n' > "$BROKEN_DIR/gh-cached"; chmod +x "$BROKEN_DIR/gh-cached"
+broken_out="$(SCRIPT_DIR="$BROKEN_DIR" bash -c 'set -euo pipefail; GH_READ="gh"; _ghc="$SCRIPT_DIR/gh-cached"; if [[ -x "$_ghc" ]] && "$_ghc" --version >/dev/null 2>&1; then GH_READ="$_ghc"; fi; echo "$GH_READ"')"
+assert_eq "gh" "$broken_out" "broken wrapper -> GH_READ falls back to plain gh (set -euo pipefail safe)"
+rm -rf "$BROKEN_DIR"
+# Each routed script resolves the probe on ONE code line.
+for sc in check-duplicate blame-issue sync-labels; do
+    grep -qE '^GH_READ="gh"; _ghc=.*"\$_ghc" --version >/dev/null 2>&1; then GH_READ="\$_ghc"; fi$' "$S_DIR/$sc.sh"
+    assert_eq "0" "$?" "$sc.sh resolves \$GH_READ on a single probe line"
+done
+
+# --- Summary ---------------------------------------------------------------
+echo ""
+echo "────────────────────────────────"
+echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
+
+if [[ $TESTS_FAILED -gt 0 ]]; then
+    exit 1
+fi
+exit 0

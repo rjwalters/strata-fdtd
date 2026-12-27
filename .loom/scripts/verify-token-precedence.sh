@@ -14,8 +14,27 @@
 #   0 - env-token correctly takes precedence over Keychain
 #   1 - env-token did NOT take precedence (precedence claim is false)
 #   2 - prerequisites missing (claude not installed, not logged in, etc.)
+#
+# OPERATOR-MANUAL TOOL, and deliberately not a stub over a `loom-daemon`
+# subcommand (#17622). It is a one-off probe of the installed Claude Code CLI,
+# run by hand on an operator's machine, which may have no `loom-daemon` at all;
+# there is no subcommand for it and nothing in the daemon needs its answer.
+# Exit 1 above is an answer ("precedence is false"), so a stub's missing-daemon
+# refusal could not use it either. `.loom/docs/shell-language-policy.md` asks
+# for NEW logic in Rust and is not a rewrite mandate. If this is ever ported,
+# keep the three exit codes and refuse with a fourth.
 
 set -euo pipefail
+
+# Usage record (#17622): this is an operator-manual tool with no in-repo
+# caller, so each run leaves one line in a host-local journal through
+# `loom-daemon script-invocation record`. Best-effort and silent: with no
+# daemon, an older one or an unwritable journal, this script's output and exit
+# code are the same.
+# shellcheck source=lib/script-helper.sh
+if source "$(dirname "${BASH_SOURCE[0]}")/lib/script-helper.sh" 2>/dev/null; then
+    loom_record_script_invocation "verify-token-precedence.sh" >/dev/null 2>&1 || true
+fi
 
 if ! command -v claude >/dev/null 2>&1; then
     echo "ERROR: 'claude' CLI not found in PATH" >&2
@@ -24,7 +43,7 @@ fi
 
 # Ensure the local Keychain is logged in — otherwise the comparison is
 # meaningless (env-token would be the only auth source).
-if ! claude auth status --json 2>/dev/null | grep -q '"loggedIn": *true'; then
+if ! { auth_status="$(claude auth status --json 2>/dev/null)" && grep -q '"loggedIn": *true' <<< "$auth_status"; }; then
     echo "ERROR: 'claude auth status' reports not logged in." >&2
     echo "Run 'claude auth login' first so the Keychain has a valid token," >&2
     echo "then rerun this script." >&2
