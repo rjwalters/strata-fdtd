@@ -1,0 +1,26 @@
+<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gradBscan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#1565c0;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#0d47a1;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#gradBscan)"/>
+  <!-- Transducer -->
+  <rect x="180" y="40" width="40" height="16" fill="#eceff1"/>
+  <path d="M 200 56 L 130 230 L 270 230 Z" fill="#fff" opacity="0.12"/>
+  <g fill="#ffca28">
+    <circle cx="200" cy="150" r="4"/><circle cx="180" cy="152" r="4"/><circle cx="220" cy="152" r="4"/>
+    <circle cx="160" cy="158" r="3.5"/><circle cx="240" cy="158" r="3.5"/><circle cx="140" cy="168" r="3"/>
+    <circle cx="260" cy="168" r="3"/><circle cx="120" cy="184" r="2.5"/><circle cx="280" cy="184" r="2.5"/>
+  </g>
+  <circle cx="200" cy="190" r="40" fill="#0d47a1" opacity="0.7"/>
+  <!-- Back wall -->
+  <rect x="60" y="226" width="280" height="6" fill="#ffca28"/>
+  <text x="330" y="60" font-family="monospace" font-size="13" text-anchor="end" fill="#e3f2fd">depth</text>
+  <line x1="330" y1="70" x2="330" y2="222" stroke="#e3f2fd" stroke-width="1.5"/>
+  <path d="M 326 218 L 330 226 L 334 218 Z" fill="#e3f2fd"/>
+  <!-- Title -->
+  <rect x="0" y="250" width="400" height="50" fill="rgba(0,0,0,0.5)"/>
+  <text x="200" y="283" font-family="Arial, sans-serif" font-size="24" font-weight="bold" text-anchor="middle" fill="white">Ultrasound B-Scan</text>
+</svg>
