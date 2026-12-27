@@ -78,7 +78,8 @@ from strata_fdtd.geometry import (
 )
 
 # Submodules for more specific imports
-from . import analysis, dsp, geometry, io, manufacturing, materials
+from . import analysis, drivers, dsp, geometry, io, manufacturing, materials
+from .drivers import CoupledDriver, DriverParameters, FarFieldSurface, gaussian_voltage
 
 __version__ = "0.1.0"
 
@@ -128,6 +129,11 @@ __all__ = [
     "voxelize_solids",
     "LoudspeakerEnclosure",
     "HelmholtzResonator",
+    # Drivers
+    "DriverParameters",
+    "CoupledDriver",
+    "FarFieldSurface",
+    "gaussian_voltage",
     # Analysis
     "apply_weighting",
     "calculate_spl",
@@ -138,5 +144,6 @@ __all__ = [
     "manufacturing",
     "io",
     "analysis",
+    "drivers",
     "dsp",
 ]

@@ -2,7 +2,7 @@
 
 This module provides a complete system for defining and using
 frequency-dependent acoustic materials in FDTD simulations using
-the Auxiliary Differential Equation (ADE) method.
+one small auxiliary equation per pole (see core/dispersion.py).
 
 Material Types:
     - SimpleMaterial: Non-dispersive (constant properties)

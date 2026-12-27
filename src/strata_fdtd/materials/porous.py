@@ -18,7 +18,6 @@ References:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import cached_property
 
 import numpy as np
 from numpy.typing import NDArray
@@ -32,6 +31,27 @@ AIR_PRANDTL = 0.71  # Prandtl number
 AIR_GAMMA = 1.4  # Ratio of specific heats
 AIR_PRESSURE = 101325  # Pa (atmospheric pressure)
 AIR_SPEED = 343.0  # m/s
+
+
+def _fit_debye(omega, response, scale, count):
+    """Fit sum(chi / (1 + i w tau)) with chi >= 0, minimising error / scale."""
+    from scipy.optimize import least_squares, nnls
+
+    target = np.concatenate([response.real / scale, response.imag / scale])
+
+    def strengths(log_tau):
+        basis = 1 / (1 + 1j * np.outer(omega, np.exp(log_tau))) / scale[:, None]
+        matrix = np.vstack([basis.real, basis.imag])
+        size = np.linalg.norm(matrix, axis=0)
+        chi = nnls(matrix / size, target)[0] / size
+        return chi, matrix @ chi - target
+
+    # Relaxation times may lie well outside the band: at low frequency the density
+    # of a porous material keeps rising as flow resistivity / (i w).
+    low, high = np.log(0.01 / omega[-1]), np.log(300 / omega[0])
+    start = np.linspace(np.log(0.3 / omega[-1]), np.log(30 / omega[0]), count)
+    fit = least_squares(lambda x: strengths(x)[1], start, bounds=(low, high))
+    return np.exp(fit.x), strengths(fit.x)[0]
 
 
 @dataclass
@@ -166,129 +186,20 @@ class PorousMaterial(AcousticMaterial):
         self._poles_cache = self._fit_jca_poles()
         return self._poles_cache
 
-    @cached_property
-    def fdtd_poles(self) -> list[Pole]:
-        """Convert the fitted density to inverse density for the velocity step.
-
-        The normalized density is 1 + gᵀ(sI+D)⁻¹g, where D contains relaxation
-        rates. Its reciprocal is 1 - gᵀ(sI+D+ggᵀ)⁻¹g. Diagonalizing this small
-        real symmetric matrix gives the exact Debye expansion of the reciprocal.
-        The pressure step uses bulk modulus directly.
-        """
-        density = self.density_poles
-        if not density:
-            return self.modulus_poles
-        rates = np.array([1.0 / pole.tau for pole in density])
-        g = np.sqrt(rates * np.array([pole.delta_chi for pole in density]))
-        decay, basis = np.linalg.eigh(np.diag(rates) + np.outer(g, g))
-        residues = -(basis.T @ g) ** 2 / decay
-        inverse = [
-            Pole(pole_type=PoleType.DEBYE, delta_chi=value, tau=1 / rate, target="density")
-            for rate, value in zip(decay, residues, strict=True)
-        ]
-        return inverse + self.modulus_poles
-
     def _fit_jca_poles(self) -> list[Pole]:
-        """Fit Debye poles to JCA frequency response.
-
-        Uses a simple approach: log-spaced poles covering the
-        frequency range from 0.01*ω_v to 100*ω_v.
-        """
+        """Fit passive Debye poles to the JCA model from 20 Hz to 20 kHz."""
+        omega = 2 * np.pi * np.logspace(np.log10(20), np.log10(20e3), 80)
+        n_density = self.num_poles - self.num_poles // 2
         poles = []
-
-        # Frequency range for fitting (based on characteristic frequencies)
-        omega_min = 0.01 * min(self.omega_viscous, self.omega_thermal)
-        omega_max = 100 * max(self.omega_viscous, self.omega_thermal)
-
-        # Log-spaced frequencies for poles
-        n_density = self.num_poles // 2
-        n_modulus = self.num_poles - n_density
-
-        # Fit density poles (viscous effects)
-        tau_density = np.logspace(
-            np.log10(1 / omega_max), np.log10(1 / omega_min), n_density
-        )
-        delta_chi_density = self._compute_density_pole_strengths(tau_density)
-
-        for tau, dchi in zip(tau_density, delta_chi_density, strict=True):
-            if abs(dchi) > 1e-6:
-                poles.append(Pole(
-                    pole_type=PoleType.DEBYE,
-                    delta_chi=dchi,
-                    tau=tau,
-                    target="density",
-                ))
-
-        # Fit modulus poles (thermal effects)
-        tau_modulus = np.logspace(
-            np.log10(1 / omega_max), np.log10(1 / omega_min), n_modulus
-        )
-        delta_chi_modulus = self._compute_modulus_pole_strengths(tau_modulus)
-
-        for tau, dchi in zip(tau_modulus, delta_chi_modulus, strict=True):
-            if abs(dchi) > 1e-6:
-                poles.append(Pole(
-                    pole_type=PoleType.DEBYE,
-                    delta_chi=dchi,
-                    tau=tau,
-                    target="modulus",
-                ))
-
+        for target, count, sign, exact in (
+            ("density", n_density, 1, self._jca_density_normalized(omega)),
+            ("modulus", self.num_poles - n_density, -1, self._jca_modulus_normalized(omega)),
+        ):
+            for tau, chi in zip(*_fit_debye(omega, sign * (exact - 1), np.abs(exact), count),
+                                strict=True):
+                if chi > 0:
+                    poles.append(Pole(PoleType.DEBYE, sign * float(chi), target, tau=float(tau)))
         return poles
-
-    def _compute_density_pole_strengths(
-        self, tau_values: NDArray[np.floating]
-    ) -> NDArray[np.floating]:
-        """Compute pole strengths to match JCA density response.
-
-        Uses a simplified least-squares fit over log-spaced frequencies.
-        """
-        # Sample audio-band frequencies (100 Hz to 20 kHz) where explicit FDTD operates
-        omega = 2 * np.pi * np.logspace(2, 4.3, 100)
-
-        # Target response (normalized by rho_inf)
-        target = self._jca_density_normalized(omega)
-
-        # Build design matrix for Debye poles: χ_total = Σ δχ_i / (1 + iω*τ_i)
-        n_poles = len(tau_values)
-        A = np.zeros((len(omega), n_poles), dtype=complex)
-        for j, tau in enumerate(tau_values):
-            A[:, j] = 1 / (1 + 1j * omega * tau)
-
-        A_stacked = np.vstack([np.real(A), np.imag(A)])
-        target_stacked = np.concatenate([np.real(target) - 1, np.imag(target)])
-
-        # Physical density has positive residues. The time integrator uses
-        # their bounded reciprocal expansion, even for high flow resistivity.
-        from scipy.optimize import lsq_linear
-        res = lsq_linear(A_stacked, target_stacked, bounds=(0.0, np.inf))
-        return res.x
-
-    def _compute_modulus_pole_strengths(
-        self, tau_values: NDArray[np.floating]
-    ) -> NDArray[np.floating]:
-        """Compute pole strengths to match JCA modulus response."""
-        # Sample audio-band frequencies (100 Hz to 20 kHz)
-        omega = 2 * np.pi * np.logspace(2, 4.3, 100)
-
-        # Target response (normalized)
-        target = self._jca_modulus_normalized(omega)
-
-        # Build design matrix
-        n_poles = len(tau_values)
-        A = np.zeros((len(omega), n_poles), dtype=complex)
-        for j, tau in enumerate(tau_values):
-            A[:, j] = 1 / (1 + 1j * omega * tau)
-
-        A_stacked = np.vstack([np.real(A), np.imag(A)])
-        target_stacked = np.concatenate([np.real(target) - 1, np.imag(target)])
-
-        # K/K_inf rises from 1/gamma to 1. Its relaxation residues
-        # are negative for the exp(+i omega t) convention used by Pole.
-        from scipy.optimize import lsq_linear
-
-        fit = lsq_linear(A_stacked, target_stacked, bounds=(-np.inf, 0.0))
-        return fit.x
 
     def _jca_density_normalized(
         self, omega: NDArray[np.floating]
@@ -340,7 +251,6 @@ class PorousMaterial(AcousticMaterial):
         G_p = 1 + 8 * eta / (1j * omega * Pr * rho_f * Lambda_p**2) * F_p
 
         # Normalized modulus
-        # K_inf already contains the adiabatic factor gamma.
         K_norm = 1 / (gamma - (gamma - 1) / G_p)
 
         return K_norm

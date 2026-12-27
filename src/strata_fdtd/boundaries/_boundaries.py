@@ -102,20 +102,24 @@ class RigidBoundary:
 
 
 class PML:
-    """Perfectly Matched Layer absorbing boundary condition.
+    """Convolutional perfectly matched layer (CPML), an anechoic grid edge.
 
-    Implements a convolutional PML (CPML) that absorbs outgoing waves
-    with minimal reflection. The PML region is added to the domain
-    edges to simulate an infinite/anechoic space.
+    Inside the layer the derivative along each absorbing axis is stretched by
+    ``1 + sigma / (alpha + j w)``, so waves die away at any angle without being
+    reflected. ``alpha`` keeps it working for the near field of a source that is
+    much smaller than the wavelength, the usual case for a woofer.
 
     Args:
-        depth: Number of cells for PML region (default: 10)
+        depth: Number of cells in the layer (default: 10)
         axis: Which axes to apply PML ('all', 'x', 'y', 'z', or tuple)
-        max_sigma: Maximum conductivity (controls absorption strength)
-        order: Polynomial order for sigma profile (default: 3)
+        max_sigma: Absorption at the outer edge (1/s). None chooses it for a
+            theoretical reflection of 1e-6 at normal incidence
+        order: Polynomial order for the sigma profile (default: 3)
+        alpha_max: Frequency shift at the inner edge (1/s)
 
-    The absorption profile increases polynomially from the interface
-    toward the outer boundary, minimizing reflections at the PML entry.
+    Keep at least a few cells between the layer and any solid or source.
+    A material may continue into the layer. It is absorbed there too, though with
+    a little more reflection than air, since the profile is chosen for air.
 
     Example:
         >>> solver = FDTDSolver(shape=(100, 100, 150), resolution=1e-3)
@@ -128,268 +132,124 @@ class PML:
         axis: Literal["all", "x", "y", "z"] | tuple[str, ...] = "all",
         max_sigma: float | None = None,
         order: int = 3,
+        alpha_max: float = 500.0,
     ):
+        if depth < 1:
+            raise ValueError(f"PML depth must be at least 1, got {depth}")
         self.depth = depth
         self.order = order
-
-        # Parse axis specification
+        self.alpha_max = alpha_max
         if axis == "all":
             self.axes = ("x", "y", "z")
         elif isinstance(axis, str):
             self.axes = (axis,)
         else:
             self.axes = axis
-
-        # max_sigma will be computed during initialization based on solver params
         self._max_sigma = max_sigma
         self._initialized = False
-
-        # PML auxiliary variables (for CPML formulation)
-        self._psi_vx: NDArray[np.floating] | None = None
-        self._psi_vy: NDArray[np.floating] | None = None
-        self._psi_vz: NDArray[np.floating] | None = None
-        self._psi_px: NDArray[np.floating] | None = None
-        self._psi_py: NDArray[np.floating] | None = None
-        self._psi_pz: NDArray[np.floating] | None = None
-
-        # Damping profiles
-        self._sigma_x: NDArray[np.floating] | None = None
-        self._sigma_y: NDArray[np.floating] | None = None
-        self._sigma_z: NDArray[np.floating] | None = None
-
-        # Solver reference
         self._solver: FDTDSolver | None = None
-
-        # Native kernel data (pre-computed decay factors)
-        self._pml_data = None
+        self._layers: list[dict] = []
 
     def initialize(self, solver: FDTDSolver) -> None:
-        """Initialize PML auxiliary arrays and profiles.
-
-        Args:
-            solver: The FDTD solver instance
-        """
+        """Allocate memory variables and work out the coefficients for a solver."""
         self._solver = solver
-        nx, ny, nz = solver.shape
-
-        # Get grid for coordinate information
         grid = solver.grid
+        self._layers = []
+        for name in self.axes:
+            axis = "xyz".index(name)
+            n = solver.shape[axis]
+            d = min(self.depth, (n - 1) // 2)
+            if d < 1:
+                raise ValueError(f"The grid is too thin for a PML along {name}")
+            if grid.is_uniform:
+                width = np.full(n, solver.dx)
+                cv, cp = np.full(n - 1, solver._coeff_v), np.full(n, solver._coeff_p)
+            else:
+                width = np.asarray((grid.dx, grid.dy, grid.dz)[axis], dtype=float)
+                spacing = solver._spacing_arrays
+                cv = solver._coeff_v_base * spacing[f"inv_d{name}_face"]
+                cp = solver._coeff_p_base * spacing[f"inv_d{name}_cell"]
+            edge = np.concatenate([[0.0], np.cumsum(width)])
+            centre, total = (edge[:-1] + edge[1:]) / 2, edge[-1]
+            low, high = edge[d], total - edge[n - d]
 
-        # Compute optimal max_sigma if not specified
-        # Rule of thumb: sigma_max = -(order+1) * c * ln(R) / (2 * d)
-        # where R is target reflection coefficient, d is PML thickness
-        # Use minimum cell spacing for conservative estimate
-        if self._max_sigma is None:
-            R_target = 1e-6  # Target reflection coefficient
-            d = self.depth * grid.min_spacing
-            self._max_sigma = (
-                -(self.order + 1) * solver.c * np.log(R_target) / (2 * d)
-            )
+            def coefficients(at_low, at_high, low=low, high=high, total=total):
+                depth_in = np.concatenate([(low - at_low) / low, (at_high - (total - high)) / high])
+                depth_in = np.clip(depth_in, 0.0, 1.0)
+                thickness = np.repeat([low, high], len(at_low))
+                peak = self._max_sigma
+                if peak is None:
+                    peak = -(self.order + 1) * solver.c * np.log(1e-6) / (2 * thickness)
+                sigma = peak * depth_in**self.order
+                alpha = self.alpha_max * (1 - depth_in)
+                b = np.exp(-(sigma + alpha) * solver.dt)
+                a = np.divide(sigma, sigma + alpha, out=np.zeros_like(sigma), where=sigma > 0) * (b - 1)
+                return b.astype(np.float32), a.astype(np.float32)
 
-        # Create damping profiles for each axis
-        # For nonuniform grids, use coordinate arrays to compute physical distances
-        if grid.is_uniform:
-            self._sigma_x = self._create_profile(nx, solver.dx) if "x" in self.axes else None
-            self._sigma_y = self._create_profile(ny, solver.dx) if "y" in self.axes else None
-            self._sigma_z = self._create_profile(nz, solver.dx) if "z" in self.axes else None
-        else:
-            self._sigma_x = self._create_profile_nonuniform(
-                grid.x_coords, grid.dx
-            ) if "x" in self.axes else None
-            self._sigma_y = self._create_profile_nonuniform(
-                grid.y_coords, grid.dy
-            ) if "y" in self.axes else None
-            self._sigma_z = self._create_profile_nonuniform(
-                grid.z_coords, grid.dz
-            ) if "z" in self.axes else None
-
-        # Allocate auxiliary arrays for CPML
-        # These store the convolution history
-        self._psi_vx = np.zeros((nx, ny, nz), dtype=np.float32)
-        self._psi_vy = np.zeros((nx, ny, nz), dtype=np.float32)
-        self._psi_vz = np.zeros((nx, ny, nz), dtype=np.float32)
-        self._psi_px = np.zeros((nx, ny, nz), dtype=np.float32)
-        self._psi_py = np.zeros((nx, ny, nz), dtype=np.float32)
-        self._psi_pz = np.zeros((nx, ny, nz), dtype=np.float32)
-
-        # Pre-compute decay factors using native kernels if available
-        # This avoids recomputing exp(-sigma * dt) every timestep
-        if _HAS_NATIVE and _kernels is not None:
-            self._pml_data = _kernels.initialize_pml(
-                self._sigma_x,
-                self._sigma_y,
-                self._sigma_z,
-                nx, ny, nz,
-                solver.dt
-            )
-
+            shape = [2, *solver.shape]
+            shape[axis + 1] = d
+            faces, cells = coefficients(edge[1:d + 1], edge[n - d:n]), coefficients(centre[:d], centre[n - d:])
+            self._layers.append({
+                "axis": axis,
+                "velocity": (*faces, np.concatenate([cv[:d], cv[n - 1 - d:]]).astype(np.float32)),
+                "pressure": (*cells, np.concatenate([cp[:d], cp[n - d:]]).astype(np.float32)),
+                "psi_p": np.zeros(shape, dtype=np.float32),
+                "psi_v": np.zeros(shape, dtype=np.float32),
+            })
         self._initialized = True
 
-    def _create_profile(self, n: int, dx: float) -> NDArray[np.floating]:
-        """Create polynomial damping profile for one axis (uniform grids).
+    def velocity_step(self, solver: FDTDSolver) -> None:
+        """Add the layer's share of the pressure gradient to the velocities.
 
-        The profile is zero in the interior and increases polynomially
-        toward both ends of the domain.
-
-        Args:
-            n: Number of cells along this axis
-            dx: Grid spacing
-
-        Returns:
-            1D array of sigma values for each cell
+        Called inside the solver's velocity update. Materials, rigid walls and
+        drivers then act on the sum.
         """
-        sigma = np.zeros(n, dtype=np.float32)
-        d = self.depth
-
-        # Left PML region (cells 0 to depth-1)
-        for i in range(d):
-            # Distance from PML/interior interface, normalized to [0, 1]
-            dist = (d - i) / d
-            sigma[i] = self._max_sigma * (dist ** self.order)
-
-        # Right PML region (cells n-depth to n-1)
-        for i in range(n - d, n):
-            dist = (i - (n - d - 1)) / d
-            sigma[i] = self._max_sigma * (dist ** self.order)
-
-        return sigma
-
-    def _create_profile_nonuniform(
-        self,
-        coords: NDArray[np.floating],
-        cell_spacing: NDArray[np.floating],
-    ) -> NDArray[np.floating]:
-        """Create polynomial damping profile for nonuniform grids.
-
-        Uses physical coordinates to compute normalized distance within
-        the PML regions, rather than cell indices.
-
-        Args:
-            coords: Cell center coordinates along this axis
-            cell_spacing: Cell spacing array for this axis
-
-        Returns:
-            1D array of sigma values for each cell
-        """
-        n = len(coords)
-        sigma = np.zeros(n, dtype=np.float32)
-        d = self.depth
-
-        if d >= n // 2:
-            # PML depth is too large for domain, use half the domain
-            d = max(1, n // 4)
-
-        # Compute physical thickness of PML regions
-        # Left PML: sum of first 'd' cell spacings
-        left_thickness = float(np.sum(cell_spacing[:d]))
-        # Right PML: sum of last 'd' cell spacings
-        right_thickness = float(np.sum(cell_spacing[-d:]))
-
-        # Left PML interface position (between cell d-1 and d)
-        left_interface = coords[d] - cell_spacing[d] / 2 if d < n else coords[-1]
-        # Right PML interface position (between cell n-d-1 and n-d)
-        right_interface = coords[n - d - 1] + cell_spacing[n - d - 1] / 2 if n - d > 0 else coords[0]
-
-        # Left PML region (cells 0 to depth-1)
-        for i in range(d):
-            # Physical distance from PML/interior interface
-            dist_from_interface = left_interface - coords[i]
-            # Normalized distance [0, 1] where 0 is interface, 1 is outer boundary
-            if left_thickness > 0:
-                normalized_dist = min(1.0, dist_from_interface / left_thickness)
-            else:
-                normalized_dist = 0.0
-            sigma[i] = self._max_sigma * (normalized_dist ** self.order)
-
-        # Right PML region (cells n-depth to n-1)
-        for i in range(n - d, n):
-            # Physical distance from PML/interior interface
-            dist_from_interface = coords[i] - right_interface
-            # Normalized distance [0, 1]
-            if right_thickness > 0:
-                normalized_dist = min(1.0, dist_from_interface / right_thickness)
-            else:
-                normalized_dist = 0.0
-            sigma[i] = self._max_sigma * (normalized_dist ** self.order)
-
-        return sigma
+        for layer in self._layers:
+            target = (solver.vx, solver.vy, solver.vz)[layer["axis"]]
+            self._update(solver, target, solver.p, None, layer, "velocity", "psi_p", True)
 
     def apply_velocity(self, solver: FDTDSolver) -> None:
-        """Apply PML damping to velocity updates.
-
-        This modifies velocities in the PML regions to absorb
-        outgoing waves.
-        """
-        if not self._initialized:
-            return
-
-        # Use native kernel with pre-computed decay factors if available
-        if self._pml_data is not None and _kernels is not None:
-            _kernels.apply_pml_velocity(
-                solver.vx, solver.vy, solver.vz, self._pml_data
-            )
-            return
-
-        # Fallback: Python implementation
-        dt = solver.dt
-
-        # Apply damping to each velocity component
-        # Using simple exponential decay: v *= exp(-sigma * dt)
-        # This is a simplified formulation; full CPML uses convolution
-
-        if self._sigma_x is not None:
-            # Apply to vx (which has x-dependence)
-            decay_x = np.exp(-self._sigma_x * dt)
-            solver.vx *= decay_x[:, np.newaxis, np.newaxis]
-
-        if self._sigma_y is not None:
-            decay_y = np.exp(-self._sigma_y * dt)
-            solver.vy *= decay_y[np.newaxis, :, np.newaxis]
-
-        if self._sigma_z is not None:
-            decay_z = np.exp(-self._sigma_z * dt)
-            solver.vz *= decay_z[np.newaxis, np.newaxis, :]
+        """Nothing to do: see ``velocity_step``."""
 
     def apply_pressure(self, solver: FDTDSolver) -> None:
-        """Apply PML damping to pressure updates."""
-        if not self._initialized:
+        """Nothing to do: see ``pressure_step``."""
+
+    def pressure_step(self, solver: FDTDSolver) -> None:
+        """Add the layer's share of the velocity divergence to the pressure."""
+        for layer in self._layers:
+            source = (solver.vx, solver.vy, solver.vz)[layer["axis"]]
+            self._update(solver, solver.p, source, solver.geometry, layer, "pressure", "psi_v", False)
+
+    @staticmethod
+    def _update(solver, target, source, air, layer, kind, memory, forward) -> None:
+        b, a, coeff = layer[kind]
+        psi, axis = layer[memory], layer["axis"]
+        if _HAS_NATIVE and _kernels is not None and solver.using_native:
+            _kernels.cpml_update(target, source, air, psi, b, a, coeff, axis, forward)
             return
-
-        # Use native kernel with pre-computed decay factors if available
-        if self._pml_data is not None and _kernels is not None:
-            _kernels.apply_pml_pressure(solver.p, self._pml_data)
-            return
-
-        # Fallback: Python implementation
-        dt = solver.dt
-
-        # Apply combined damping from all axes
-        if self._sigma_x is not None:
-            decay_x = np.exp(-self._sigma_x * dt)
-            solver.p *= decay_x[:, np.newaxis, np.newaxis]
-
-        if self._sigma_y is not None:
-            decay_y = np.exp(-self._sigma_y * dt)
-            solver.p *= decay_y[np.newaxis, :, np.newaxis]
-
-        if self._sigma_z is not None:
-            decay_z = np.exp(-self._sigma_z * dt)
-            solver.p *= decay_z[np.newaxis, np.newaxis, :]
+        t, s = np.moveaxis(target, axis, 0), np.moveaxis(source, axis, 0)
+        g = None if air is None else np.moveaxis(air, axis, 0)
+        d, n = len(b) // 2, t.shape[0]
+        for side in range(2):
+            start = 0 if side == 0 else n - d - (1 if forward else 0)
+            part, row = slice(start, start + d), slice(side * d, (side + 1) * d)
+            if forward:
+                diff = s[start + 1:start + d + 1] - s[part]
+            else:
+                diff = s[part].copy()
+                skip = 1 if start == 0 else 0
+                diff[skip:] -= s[start + skip - 1:start + d - 1]
+            q = np.moveaxis(psi[side], axis, 0)
+            q *= b[row, None, None]
+            q += a[row, None, None] * diff
+            add = coeff[row, None, None] * q
+            t[part] += add if g is None else add * g[part]
 
     def reset(self) -> None:
-        """Reset auxiliary arrays to zero."""
-        if self._psi_vx is not None:
-            self._psi_vx.fill(0)
-        if self._psi_vy is not None:
-            self._psi_vy.fill(0)
-        if self._psi_vz is not None:
-            self._psi_vz.fill(0)
-        if self._psi_px is not None:
-            self._psi_px.fill(0)
-        if self._psi_py is not None:
-            self._psi_py.fill(0)
-        if self._psi_pz is not None:
-            self._psi_pz.fill(0)
+        """Clear the memory variables."""
+        for layer in self._layers:
+            layer["psi_p"].fill(0)
+            layer["psi_v"].fill(0)
 
     def get_interior_slice(self) -> tuple[slice, slice, slice]:
         """Get slice indices for the non-PML interior region.

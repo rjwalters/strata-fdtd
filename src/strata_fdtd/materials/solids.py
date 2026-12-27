@@ -12,7 +12,7 @@ The Zener model (standard linear solid) captures:
 The complex modulus is:
     E*(ω) = E_∞ * [1 + Δ/(1 + iωτ)]
 
-where Δ = (E_0 - E_∞)/E_∞ is the relaxation strength.
+where Δ = (E_0 - E_∞)/E_∞ is negative: the material is softest at low frequency.
 """
 
 from __future__ import annotations
@@ -139,14 +139,18 @@ class ViscoelasticSolid(AcousticMaterial):
 
     @property
     def relaxation_strength(self) -> float:
-        """Estimate relaxation strength Δ from loss factor.
+        """Total relaxation strength that gives the loss factor at the reference frequency."""
+        tau = self._pole_times()
+        shape = np.mean(1 / (1 + 1j * 2 * np.pi * self.ref_frequency * tau))
+        # K/K_inf = 1 - strength * shape, loss factor = Im K / Re K
+        strength = self.loss_factor / (-shape.imag + self.loss_factor * shape.real)
+        return min(float(strength), 0.95)  # some static stiffness must remain
 
-        For a single Debye relaxation:
-        η_max ≈ Δ/2 at ω = 1/τ
-
-        So Δ ≈ 2*η
-        """
-        return 2 * self.loss_factor
+    def _pole_times(self) -> NDArray[np.floating]:
+        """Relaxation times: one at the reference frequency, or spread over two decades."""
+        if self.num_poles == 1:
+            return np.array([self.relaxation_time])
+        return self.relaxation_time * np.logspace(-1, 1, self.num_poles)
 
     @property
     def poles(self) -> list[Pole]:
@@ -163,48 +167,11 @@ class ViscoelasticSolid(AcousticMaterial):
         Uses multiple poles spread across frequency range to give
         broadband damping centered at reference frequency.
         """
-        poles = []
-
-        # Base relaxation time and strength
-        tau_0 = self.relaxation_time
-        delta_total = self.relaxation_strength
-
-        # Distribute poles across decades
-        if self.num_poles == 1:
-            # Single pole at reference frequency
-            poles.append(Pole(
-                pole_type=PoleType.DEBYE,
-                delta_chi=delta_total,
-                tau=tau_0,
-                target="modulus",
-            ))
-        else:
-            # Multiple poles spanning frequency range
-            # Spread poles from 0.1*f_ref to 10*f_ref
-            tau_values = tau_0 * np.logspace(-1, 1, self.num_poles)
-            weights = self._compute_pole_weights(tau_values)
-
-            for tau, w in zip(tau_values, weights, strict=True):
-                if w > 1e-6:
-                    poles.append(Pole(
-                        pole_type=PoleType.DEBYE,
-                        delta_chi=delta_total * w,
-                        tau=tau,
-                        target="modulus",
-                    ))
-
-        return poles
-
-    def _compute_pole_weights(self, tau_values: NDArray[np.floating]) -> NDArray[np.floating]:
-        """Compute weights for multiple poles to achieve flat loss factor.
-
-        Uses a simple distribution that gives roughly constant loss
-        factor across the frequency range spanned by the poles.
-        """
-        n = len(tau_values)
-        # Simple equal weighting for now
-        # More sophisticated fitting could optimize for flat η(ω)
-        return np.ones(n) / n
+        times = self._pole_times()
+        strength = self.relaxation_strength / len(times)
+        if strength == 0:
+            return []
+        return [Pole(PoleType.DEBYE, -strength, "modulus", tau=float(tau)) for tau in times]
 
     def loss_factor_spectrum(
         self, omega: float | NDArray[np.floating]
@@ -266,15 +233,6 @@ class DampingMaterial(ViscoelasticSolid):
 
     poissons_ratio: float = 0.49  # Nearly incompressible
     num_poles: int = 5  # More poles for broadband damping
-
-    @property
-    def relaxation_strength(self) -> float:
-        """Higher relaxation strength for damping materials.
-
-        For high-loss materials, Δ can be larger than 2η to account
-        for the distributed nature of relaxation.
-        """
-        return min(3 * self.loss_factor, 0.9)  # Cap at 0.9 for stability
 
 
 @dataclass

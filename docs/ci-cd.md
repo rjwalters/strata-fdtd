@@ -157,7 +157,7 @@ Test coverage is automatically reported to Codecov for all CI runs.
 1. **Link Repository**
    - Go to https://codecov.io
    - Sign in with GitHub
-   - Add repository: `rjwalters/strata-fdtd`
+   - Add repository: `2AMLogic/strata-fdtd`
 
 2. **Configure Token**
    ```bash
@@ -169,7 +169,7 @@ Test coverage is automatically reported to Codecov for all CI runs.
    ```
 
 3. **View Reports**
-   - Visit https://app.codecov.io/gh/rjwalters/strata-fdtd
+   - Visit https://app.codecov.io/gh/2AMLogic/strata-fdtd
    - Reports update automatically on each CI run
    - Coverage changes shown on pull requests
 

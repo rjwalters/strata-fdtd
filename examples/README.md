@@ -27,6 +27,7 @@ fdtd-compute examples/basic_pulse.py --output results.h5
 
 | Example | Description | Features |
 |---------|-------------|----------|
+| `loudspeaker_response.py` | Sealed and ported box from data-sheet values: level at 1 m, impedance, cone movement | Coupled driver, far-field surface |
 | `sealed_subwoofer.py` | Sealed subwoofer with membrane source | Membrane source, enclosure geometry, impulse response |
 | `sdf_csg/helmholtz_resonator.py` | SDF-based resonator | SDF primitives, CSG |
 | `sdf_csg/ported_enclosure.py` | Ported loudspeaker enclosure | SDF, complex geometry |

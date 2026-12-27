@@ -1,147 +1,61 @@
 /**
  * @file pml.cpp
- * @brief PML absorbing boundary condition implementations
- *
- * Stub implementation for infrastructure setup.
- * Full optimized implementation in issue #48.
+ * @brief Convolutional perfectly matched layer (Roden and Gedney's recursive form)
  */
 
 #include "pml.hpp"
 
 namespace fdtd {
 
-PMLData initialize_pml(
-    const float* sigma_x,
-    const float* sigma_y,
-    const float* sigma_z,
+void cpml_update(
+    float* __restrict__ target,
+    const float* __restrict__ source,
+    const bool* __restrict__ geometry,
+    float* __restrict__ psi,
+    const float* b,
+    const float* a,
+    const float* coeff,
     const GridShape& shape,
-    float dt
+    int axis,
+    int depth,
+    bool forward
 ) {
-    PMLData pml;
+    const int n[3] = {shape.nx, shape.ny, shape.nz};
+    const long stride[3] = {static_cast<long>(n[1]) * n[2], n[2], 1};
+    const long step = stride[axis];
 
-    // Pre-compute decay factors: exp(-sigma * dt)
-    if (sigma_x != nullptr) {
-        pml.decay_x.resize(shape.nx);
-        for (int i = 0; i < shape.nx; i++) {
-            pml.decay_x[i] = std::exp(-sigma_x[i] * dt);
-        }
-    }
+    int slab[3] = {n[0], n[1], n[2]};
+    slab[axis] = depth;
+    const long slab_cells = static_cast<long>(slab[0]) * slab[1] * slab[2];
 
-    if (sigma_y != nullptr) {
-        pml.decay_y.resize(shape.ny);
-        for (int j = 0; j < shape.ny; j++) {
-            pml.decay_y[j] = std::exp(-sigma_y[j] * dt);
-        }
-    }
+    for (int side = 0; side < 2; side++) {
+        // Faces run from 0 to n-2, cells from 0 to n-1.
+        const int start = side == 0 ? 0 : n[axis] - depth - (forward ? 1 : 0);
+        float* side_psi = psi + side * slab_cells;
+        const float* sb = b + side * depth;
+        const float* sa = a + side * depth;
+        const float* sc = coeff + side * depth;
 
-    if (sigma_z != nullptr) {
-        pml.decay_z.resize(shape.nz);
-        for (int k = 0; k < shape.nz; k++) {
-            pml.decay_z[k] = std::exp(-sigma_z[k] * dt);
-        }
-    }
-
-    return pml;
-}
-
-void apply_pml_velocity(
-    float* __restrict__ vx,
-    float* __restrict__ vy,
-    float* __restrict__ vz,
-    const PMLData& pml,
-    const GridShape& shape
-) {
-    const int nx = shape.nx;
-    const int ny = shape.ny;
-    const int nz = shape.nz;
-
-    // Apply x-direction damping to vx
-    if (pml.has_x()) {
-        FDTD_PARALLEL_FOR
-        for (int i = 0; i < nx; i++) {
-            float decay = pml.decay_x[i];
-            for (int j = 0; j < ny; j++) {
-                FDTD_SIMD
-                for (int k = 0; k < nz; k++) {
-                    vx[idx(i, j, k, ny, nz)] *= decay;
-                }
-            }
-        }
-    }
-
-    // Apply y-direction damping to vy
-    if (pml.has_y()) {
-        FDTD_PARALLEL_FOR
-        for (int i = 0; i < nx; i++) {
-            for (int j = 0; j < ny; j++) {
-                float decay = pml.decay_y[j];
-                FDTD_SIMD
-                for (int k = 0; k < nz; k++) {
-                    vy[idx(i, j, k, ny, nz)] *= decay;
-                }
-            }
-        }
-    }
-
-    // Apply z-direction damping to vz
-    if (pml.has_z()) {
-        FDTD_PARALLEL_FOR
-        for (int i = 0; i < nx; i++) {
-            for (int j = 0; j < ny; j++) {
-                FDTD_SIMD
-                for (int k = 0; k < nz; k++) {
-                    vz[idx(i, j, k, ny, nz)] *= pml.decay_z[k];
-                }
-            }
-        }
-    }
-}
-
-void apply_pml_pressure(
-    float* __restrict__ p,
-    const PMLData& pml,
-    const GridShape& shape
-) {
-    const int nx = shape.nx;
-    const int ny = shape.ny;
-    const int nz = shape.nz;
-
-    // Apply x-direction damping
-    if (pml.has_x()) {
-        FDTD_PARALLEL_FOR
-        for (int i = 0; i < nx; i++) {
-            float decay = pml.decay_x[i];
-            for (int j = 0; j < ny; j++) {
-                FDTD_SIMD
-                for (int k = 0; k < nz; k++) {
-                    p[idx(i, j, k, ny, nz)] *= decay;
-                }
-            }
-        }
-    }
-
-    // Apply y-direction damping
-    if (pml.has_y()) {
-        FDTD_PARALLEL_FOR
-        for (int i = 0; i < nx; i++) {
-            for (int j = 0; j < ny; j++) {
-                float decay = pml.decay_y[j];
-                FDTD_SIMD
-                for (int k = 0; k < nz; k++) {
-                    p[idx(i, j, k, ny, nz)] *= decay;
-                }
-            }
-        }
-    }
-
-    // Apply z-direction damping
-    if (pml.has_z()) {
-        FDTD_PARALLEL_FOR
-        for (int i = 0; i < nx; i++) {
-            for (int j = 0; j < ny; j++) {
-                FDTD_SIMD
-                for (int k = 0; k < nz; k++) {
-                    p[idx(i, j, k, ny, nz)] *= pml.decay_z[k];
+#if FDTD_HAS_OPENMP
+        #pragma omp parallel for collapse(2) schedule(static)
+#endif
+        for (int i = 0; i < slab[0]; i++) {
+            for (int j = 0; j < slab[1]; j++) {
+                const long at = i * stride[0] + j * stride[1] + start * step;
+                float* row_psi = side_psi + (static_cast<long>(i) * slab[1] + j) * slab[2];
+                for (int k = 0; k < slab[2]; k++) {
+                    const int m = axis == 0 ? i : (axis == 1 ? j : k);
+                    const long cell = at + k;
+                    float diff;
+                    if (forward) {
+                        diff = source[cell + step] - source[cell];
+                    } else {
+                        diff = source[cell] - (start + m > 0 ? source[cell - step] : 0.0f);
+                    }
+                    row_psi[k] = sb[m] * row_psi[k] + sa[m] * diff;
+                    if (geometry == nullptr || geometry[cell]) {
+                        target[cell] += sc[m] * row_psi[k];
+                    }
                 }
             }
         }

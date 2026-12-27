@@ -15,7 +15,12 @@ Strata FDTD is a comprehensive Python package for 3D acoustic simulation using t
 - **GPU acceleration** via PyTorch for large-scale simulations
 - **Uniform and nonuniform grids** for adaptive resolution
 - **Advanced boundary conditions**: PML (Perfectly Matched Layer), rigid walls, radiation impedance
-- **Frequency-dependent materials** via ADE (Auxiliary Differential Equation) method
+- **Frequency-dependent materials** that follow their models in the time domain and can only absorb energy
+
+### Loudspeaker Drivers
+- **Moving-coil drivers** from Thiele-Small values, coupled both ways to the air: box, port and cabinet effects come out of the simulation
+- **Electrical impedance, cone movement and level per volt** from one run
+- **Far-field projection**: response at any distance and angle from a small grid
 
 ### Geometry Modeling
 - **SDF (Signed Distance Function) primitives**: boxes, spheres, cylinders, cones, horns
@@ -136,6 +141,7 @@ Check out the `examples/` directory for complete examples:
 
 - **basic_pulse.py** - Simple Gaussian pulse propagation
 - **sdf_csg/helmholtz_resonator.py** - Helmholtz resonator design
+- **loudspeaker_response.py** - Sealed and ported box: level at 1 m, impedance, cone movement
 - **sdf_csg/ported_enclosure.py** - Loudspeaker enclosure with port
 
 Run examples via CLI:
@@ -163,7 +169,7 @@ fdtd-compute sim.py --backend native --output results.h5
 ### Building from Source
 
 ```bash
-git clone https://github.com/rjwalters/strata-fdtd.git
+git clone https://github.com/2AMLogic/strata-fdtd.git
 cd strata-fdtd
 pip install -e ".[dev,native]"
 ```
@@ -192,7 +198,7 @@ Contributions welcome! Please open an issue or pull request on GitHub.
 
 This package was extracted from [ml-audio-codecs](https://github.com/rjwalters/ml-audio-codecs) to provide a focused, public toolkit for FDTD acoustic simulation.
 
-**Sister project — FEM/EM:** [geode-fem](https://github.com/rjwalters/geode-fem) is a [Burn](https://burn.dev)-based (Rust) high-order finite-element / discontinuous-Galerkin EM solver. It targets the same physics families as Strata (resonators, eigenmodes, scattering) using a complementary discretization. Strata covers FDTD time-domain across acoustic and (planned) electromagnetics; GEODE-FEM covers FEM/DG eigenmode and frequency-domain EM. The two projects use Mie resonances as a shared cross-check benchmark and may eventually share a `wave-core` crate for materials, geometry, and PML.
+**Sister project — FEM/EM:** [geode-fem](https://github.com/2AMLogic/geode-fem) is a [Burn](https://burn.dev)-based (Rust) high-order finite-element / discontinuous-Galerkin EM solver. It targets the same physics families as Strata (resonators, eigenmodes, scattering) using a complementary discretization. Strata covers FDTD time-domain across acoustic and (planned) electromagnetics; GEODE-FEM covers FEM/DG eigenmode and frequency-domain EM. The two projects use Mie resonances as a shared cross-check benchmark and may eventually share a `wave-core` crate for materials, geometry, and PML.
 
 **Inspiration:** [AWS Labs Palace](https://awslabs.github.io/palace/stable/) is the open-source FEM EM solver that GEODE-FEM is reimplementing in Rust + Burn. [crutcher/palace_whiteroom](https://github.com/crutcher/palace_whiteroom) is a clean-room dissection of Palace into a layered specification that GEODE-FEM is built against.
 
@@ -209,11 +215,11 @@ If you use Strata FDTD in your research, please cite:
   title = {Strata FDTD: FDTD Acoustic Simulation Toolchain},
   author = {Walters, R.},
   year = {2024},
-  url = {https://github.com/rjwalters/strata-fdtd}
+  url = {https://github.com/2AMLogic/strata-fdtd}
 }
 ```
 
 ## Support
 
-- **GitHub Issues**: https://github.com/rjwalters/strata-fdtd/issues
-- **Documentation**: https://github.com/rjwalters/strata-fdtd/tree/main/docs
+- **GitHub Issues**: https://github.com/2AMLogic/strata-fdtd/issues
+- **Documentation**: https://github.com/2AMLogic/strata-fdtd/tree/main/docs

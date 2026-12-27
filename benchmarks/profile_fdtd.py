@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from strata_fdtd.fdtd import FDTDSolver, GaussianPulse
+from strata_fdtd import FDTDSolver, GaussianPulse
 from strata_fdtd.boundaries import PML
 
 
@@ -185,12 +185,6 @@ def profile_with_pml(solver: FDTDSolver, pml: PML, n_steps: int = 100) -> Manual
     """Profile FDTD with PML boundary conditions."""
     profiler = ManualProfiler()
 
-    # Get PML damping arrays
-    sigma_x = pml._sigma_x
-    sigma_y = pml._sigma_y
-    sigma_z = pml._sigma_z
-    dt = solver.dt
-
     p = solver.p
     vx, vy, vz = solver.vx, solver.vy, solver.vz
 
@@ -201,24 +195,8 @@ def profile_with_pml(solver: FDTDSolver, pml: PML, n_steps: int = 100) -> Manual
             vy[:, :-1, :] += solver._coeff_v * (p[:, 1:, :] - p[:, :-1, :])
             vz[:, :, :-1] += solver._coeff_v * (p[:, :, 1:] - p[:, :, :-1])
 
-        # ===== PML VELOCITY DAMPING =====
-        if sigma_x is not None:
-            with profiler.time_operation("pml_exp_compute_x"):
-                decay_x = np.exp(-sigma_x * dt)
-            with profiler.time_operation("pml_velocity_damp_x"):
-                vx *= decay_x[:, np.newaxis, np.newaxis]
-
-        if sigma_y is not None:
-            with profiler.time_operation("pml_exp_compute_y"):
-                decay_y = np.exp(-sigma_y * dt)
-            with profiler.time_operation("pml_velocity_damp_y"):
-                vy *= decay_y[np.newaxis, :, np.newaxis]
-
-        if sigma_z is not None:
-            with profiler.time_operation("pml_exp_compute_z"):
-                decay_z = np.exp(-sigma_z * dt)
-            with profiler.time_operation("pml_velocity_damp_z"):
-                vz *= decay_z[np.newaxis, np.newaxis, :]
+        with profiler.time_operation("pml_velocity"):
+            pml.velocity_step(solver)
 
         # Divergence and pressure (simplified)
         with profiler.time_operation("divergence_and_pressure"):
@@ -232,18 +210,8 @@ def profile_with_pml(solver: FDTDSolver, pml: PML, n_steps: int = 100) -> Manual
             div[:, :, 1:] += vz[:, :, 1:nz] - vz[:, :, :nz-1]
             p += solver._coeff_p * div
 
-        # ===== PML PRESSURE DAMPING =====
-        if sigma_x is not None:
-            with profiler.time_operation("pml_pressure_damp_x"):
-                p *= decay_x[:, np.newaxis, np.newaxis]
-
-        if sigma_y is not None:
-            with profiler.time_operation("pml_pressure_damp_y"):
-                p *= decay_y[np.newaxis, :, np.newaxis]
-
-        if sigma_z is not None:
-            with profiler.time_operation("pml_pressure_damp_z"):
-                p *= decay_z[np.newaxis, np.newaxis, :]
+        with profiler.time_operation("pml_pressure"):
+            pml.pressure_step(solver)
 
         solver._step_count += 1
         solver._time += solver.dt

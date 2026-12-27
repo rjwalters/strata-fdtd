@@ -48,7 +48,7 @@ def _discover_example_scripts() -> list[Path]:
 
 
 # These print a table instead of writing an HDF5 results file.
-PRINTS_ONLY = {"two_way_monitor_spinorama.py"}
+PRINTS_ONLY = {"two_way_monitor_spinorama.py", "loudspeaker_response.py"}
 
 EXAMPLE_SCRIPTS = _discover_example_scripts()
 EXAMPLE_IDS = [str(p.relative_to(EXAMPLES_DIR)) for p in EXAMPLE_SCRIPTS]

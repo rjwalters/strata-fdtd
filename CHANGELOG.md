@@ -11,13 +11,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TriangleMesh` (STL files and `manifold3d` solids) and `voxelize_solids`
 - `FDTDSolver.run(steps=...)` as an alternative to `duration`
 - CUDA as well as Apple GPU support in `GPUFDTDSolver`
+- `FDTDSolver.add_driver` and `DriverParameters`: rigid-piston moving-coil driver with two-way coupling to the air (CPU backends, uniform grids)
+- `FDTDSolver.add_far_field_surface`: pressure at any point outside a recording box
+- `examples/loudspeaker_response.py`
 
 ### Changed
 - On macOS, importing the package sets `KMP_DUPLICATE_LIB_OK=TRUE` if it is unset, so that
   the native kernels and PyTorch can load together
+- Material poles that would amplify sound raise `ValueError` (density needs `delta_chi >= 0`, modulus `<= 0`)
+- A material faster than air reduces the timestep; set its region before adding boundaries, drivers or far-field surfaces
+
+### Removed
+- `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`
 
 ### Fixed
 - Installed builds now use the compiled kernels; an import error had silently disabled them
+- `PML` was a plain damping sponge. It is now a convolutional PML. With 10 cells, echoes of a 2 kHz pulse on a 10 mm grid
+  fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
+  `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
+- Porous and viscoelastic materials lose energy and match their models; they could amplify sound
 
 ## [0.1.0] - 2024-12-14
 
@@ -69,8 +81,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - C++ extension: pybind11 with CMake build system
 - OpenMP support for parallelization
 - SIMD vectorization (NEON on ARM64, SSE4.2/AVX2 on x86_64)
-
-## [Unreleased]
 
 ### Planned
 - PyPI package release
