@@ -13,6 +13,8 @@ from pathlib import Path
 import click
 from rich.console import Console
 
+from strata_fdtd.core.solver import set_native_num_threads
+
 from .executor import RestrictedImportError, execute_simulation_script, validate_solver_object
 from .progress import SimulationProgress, format_time, print_simulation_info
 
@@ -97,18 +99,18 @@ def main(
                 "\n[yellow]Simulation scripts can only import:[/yellow] "
                 "strata_fdtd, numpy, scipy, math, pathlib"
             )
-            return 1
+            sys.exit(1)
         except SyntaxError as e:
             console.print("\n[bold red]Syntax Error in script:[/bold red]")
             console.print(f"  {e}")
-            return 1
+            sys.exit(1)
 
         # Validate and extract solver
         try:
             solver = validate_solver_object(namespace)
         except ValueError as e:
             console.print(f"\n[bold red]Error:[/bold red] {e}")
-            return 1
+            sys.exit(1)
 
         # Configure solver backend and threads
         if backend != "auto":
@@ -122,13 +124,12 @@ def main(
                 )
 
         if threads is not None:
-            if hasattr(solver, "set_num_threads"):
-                solver.set_num_threads(threads)
+            if set_native_num_threads(threads):
                 if verbose:
                     console.print(f"Thread count set to: {threads}")
             else:
                 console.print(
-                    "[yellow]Warning:[/yellow] Solver doesn't support thread configuration"
+                    "[yellow]Warning:[/yellow] --threads needs the native backend with OpenMP"
                 )
 
         # Determine number of steps
@@ -165,13 +166,13 @@ def main(
         except KeyboardInterrupt:
             progress.finish()
             console.print("\n[yellow]Interrupted by user[/yellow]")
-            return 130  # Standard exit code for SIGINT
+            sys.exit(130)  # Standard exit code for SIGINT
         except Exception as e:
             progress.finish()
             console.print(f"\n[bold red]Simulation Error:[/bold red] {e}")
             if verbose:
                 console.print_exception()
-            return 1
+            sys.exit(1)
         finally:
             progress.finish()
 
@@ -204,7 +205,7 @@ def main(
         console.print(f"\n[bold red]Error:[/bold red] {e}")
         if verbose:
             console.print_exception()
-        return 1
+        sys.exit(1)
 
 
 if __name__ == "__main__":

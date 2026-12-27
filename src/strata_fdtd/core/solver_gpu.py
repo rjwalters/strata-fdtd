@@ -1,7 +1,7 @@
-"""GPU-accelerated FDTD solver using PyTorch MPS backend.
+"""GPU-accelerated FDTD solvers using the PyTorch MPS or CUDA backend.
 
-This module provides GPU-accelerated FDTD simulation for Apple Silicon Macs
-using the Metal Performance Shaders (MPS) backend via PyTorch.
+This module provides GPU-accelerated FDTD simulation on Apple Silicon (Metal
+Performance Shaders, MPS) and NVIDIA GPUs (CUDA) via PyTorch.
 
 Key Features:
     - Single-band GPU acceleration (2-6x speedup over CPU)
@@ -142,6 +142,42 @@ def get_gpu_info() -> dict:
     }
 
 
+def _select_device(device: str) -> str:
+    """Resolve a ``device`` request to the name of a usable backend.
+
+    ``'auto'`` prefers CUDA, then MPS, then CPU. An explicit GPU backend that
+    is not available raises instead of quietly running on the CPU, and so does
+    a name that is not a backend at all.
+
+    Raises:
+        RuntimeError: If CUDA or MPS is requested but not available.
+        ValueError: If ``device`` is not one of the known names.
+    """
+    if device == "auto":
+        return "cuda" if _HAS_CUDA else ("mps" if _HAS_MPS else "cpu")
+    if device == "cuda":
+        if not _HAS_CUDA:
+            raise RuntimeError("CUDA backend not available. Check PyTorch installation.")
+        return "cuda"
+    if device == "mps":
+        if not _HAS_MPS:
+            raise RuntimeError("MPS backend not available. Check PyTorch installation.")
+        return "mps"
+    if device == "cpu":
+        return "cpu"
+    raise ValueError(
+        f"Unknown device {device!r}. Expected 'auto', 'cuda', 'mps' or 'cpu'."
+    )
+
+
+def _synchronize(device: str) -> None:
+    """Block until all work queued on ``device`` has finished (no-op on CPU)."""
+    if device == "cuda":
+        _torch.cuda.synchronize()
+    elif device == "mps":
+        _torch.mps.synchronize()
+
+
 # Physical constants
 SPEED_OF_SOUND = 343.0  # m/s at 20°C
 AIR_DENSITY = 1.204  # kg/m³ at 20°C
@@ -192,7 +228,7 @@ class _TorchCPML:
             theoretical reflection ``reflection`` at normal incidence.
         reflection: Theoretical reflection at normal incidence when ``max_sigma``
             is None (``PML`` uses 1e-6)
-        device: PyTorch device
+        device: PyTorch device ('cuda', 'mps' or 'cpu')
         batch: Number of bands, or None for 3D fields
     """
 
@@ -311,9 +347,9 @@ class GPUGaussianPulse:
 class GPUFDTDSolver:
     """GPU-accelerated FDTD solver for single-band simulation.
 
-    Uses PyTorch MPS backend for Apple Silicon GPU acceleration. Supports
-    geometry masks for solid boundaries and frequency-dependent materials
-    (Debye and Lorentz poles).
+    Uses the PyTorch MPS backend (Apple Silicon) or CUDA backend (NVIDIA) for
+    GPU acceleration. Supports geometry masks for solid boundaries and
+    frequency-dependent materials (Debye and Lorentz poles).
 
     Features:
         - Free-space and geometry-constrained propagation
@@ -325,7 +361,8 @@ class GPUFDTDSolver:
         resolution: Grid spacing in meters
         c: Speed of sound in m/s (default: 343.0)
         rho: Air density in kg/m³ (default: 1.204)
-        device: PyTorch device ('mps', 'cpu', 'auto')
+        device: PyTorch device ('auto', 'cuda', 'mps' or 'cpu'). 'auto' picks
+            CUDA if available, else MPS, else CPU.
         pml_layers: Number of cells in the convolutional PML at each end of
             every axis (default: 0 = rigid). It is the layer of ``PML``, kept
             to at most ``min(shape) // 2 - 1`` cells.
@@ -341,9 +378,10 @@ class GPUFDTDSolver:
 
     Raises:
         ImportError: If PyTorch is not installed
-        ValueError: If pml_layers is negative, too large for the grid, or the
-            other pml arguments are out of range
-        RuntimeError: If MPS is not available and device='mps'
+        RuntimeError: If CUDA or MPS is requested but not available
+        ValueError: If device is not one of the known names, pml_layers is
+            negative or too large for the grid, or another pml argument is
+            out of range
 
     Example:
         >>> # Basic simulation
@@ -396,7 +434,7 @@ class GPUFDTDSolver:
         resolution: float,
         c: float = SPEED_OF_SOUND,
         rho: float = AIR_DENSITY,
-        device: Literal["mps", "cuda", "cpu", "auto"] = "auto",
+        device: Literal["auto", "cuda", "mps", "cpu"] = "auto",
         pml_layers: int = 0,
         pml_r_target: float = 1e-6,
         pml_order: int = 3,
@@ -423,21 +461,7 @@ class GPUFDTDSolver:
         if pml_max_sigma is not None and pml_max_sigma <= 0:
             raise ValueError(f"pml_max_sigma must be positive, got {pml_max_sigma}")
 
-        # Select device
-        if device == "auto":
-            self._device = "cuda" if _HAS_CUDA else ("mps" if _HAS_MPS else "cpu")
-        elif device == "cuda":
-            if not _HAS_CUDA:
-                raise RuntimeError("CUDA backend not available. Check PyTorch installation.")
-            self._device = "cuda"
-        elif device == "mps":
-            if not _HAS_MPS:
-                raise RuntimeError(
-                    "MPS backend not available. Check PyTorch installation."
-                )
-            self._device = "mps"
-        else:
-            self._device = "cpu"
+        self._device = _select_device(device)
 
         self.shape = shape
         self.resolution = resolution
@@ -491,8 +515,8 @@ class GPUFDTDSolver:
 
     @property
     def using_gpu(self) -> bool:
-        """True if running on GPU (MPS)."""
-        return self._device == "mps"
+        """True if running on GPU (MPS or CUDA)."""
+        return self._device in ("mps", "cuda")
 
     @property
     def device(self) -> str:
@@ -741,6 +765,10 @@ class GPUFDTDSolver:
         self._time += self.dt
         self._step_count += 1
 
+    def synchronize(self) -> None:
+        """Wait for all queued GPU work to finish (no-op on the CPU)."""
+        _synchronize(self._device)
+
     def run(self, duration: float | None = None, steps: int | None = None) -> None:
         """Run simulation for specified duration or steps.
 
@@ -753,16 +781,12 @@ class GPUFDTDSolver:
         elif steps is None:
             raise ValueError("Must specify either duration or steps")
 
-        # Synchronize before timing (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
         for _ in range(steps):
             self.step()
 
-        # Synchronize after (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
     def get_probe_data(self) -> dict[str, NDArray[np.float32]]:
         """Get recorded probe data.
@@ -848,7 +872,8 @@ class BatchedGPUFDTDSolver:
         probe_position: Grid coordinates for probe (default: 3/4 along x)
         c: Speed of sound in m/s
         rho: Air density in kg/m³
-        device: PyTorch device ('mps', 'cpu', 'auto')
+        device: PyTorch device ('auto', 'cuda', 'mps' or 'cpu'). 'auto' picks
+            CUDA if available, else MPS, else CPU.
         pml_layers: Number of cells in the convolutional PML at each end of
             every axis (default: 0 = rigid), the same layer for every band.
         pml_r_target: Theoretical reflection at normal incidence that the
@@ -860,6 +885,13 @@ class BatchedGPUFDTDSolver:
         pml_max_sigma: Absorption at the outer edge of the layer in 1/s. If
             None (default), chosen from pml_r_target. Must be positive,
             as ``PML(max_sigma=...)``.
+
+    Raises:
+        ImportError: If PyTorch is not installed
+        RuntimeError: If CUDA or MPS is requested but not available
+        ValueError: If bands is empty, device is not one of the known names,
+            pml_layers is negative or too large for the grid, or another pml
+            argument is out of range
 
     Example:
         >>> # Basic multi-band simulation
@@ -900,7 +932,7 @@ class BatchedGPUFDTDSolver:
         probe_position: tuple[int, int, int] | None = None,
         c: float = SPEED_OF_SOUND,
         rho: float = AIR_DENSITY,
-        device: Literal["mps", "cpu", "auto"] = "auto",
+        device: Literal["auto", "cuda", "mps", "cpu"] = "auto",
         pml_layers: int = 0,
         pml_r_target: float = 1e-6,
         pml_order: int = 3,
@@ -930,15 +962,7 @@ class BatchedGPUFDTDSolver:
         if pml_max_sigma is not None and pml_max_sigma <= 0:
             raise ValueError(f"pml_max_sigma must be positive, got {pml_max_sigma}")
 
-        # Select device
-        if device == "auto":
-            self._device = "mps" if _HAS_MPS else "cpu"
-        elif device == "mps":
-            if not _HAS_MPS:
-                raise RuntimeError("MPS backend not available")
-            self._device = "mps"
-        else:
-            self._device = "cpu"
+        self._device = _select_device(device)
 
         self.shape = shape
         self.resolution = resolution
@@ -1016,8 +1040,8 @@ class BatchedGPUFDTDSolver:
 
     @property
     def using_gpu(self) -> bool:
-        """True if running on GPU (MPS)."""
-        return self._device == "mps"
+        """True if running on GPU (MPS or CUDA)."""
+        return self._device in ("mps", "cuda")
 
     @property
     def device(self) -> str:
@@ -1183,6 +1207,10 @@ class BatchedGPUFDTDSolver:
         self._time += self.dt
         self._step_count += 1
 
+    def synchronize(self) -> None:
+        """Wait for all queued GPU work to finish (no-op on the CPU)."""
+        _synchronize(self._device)
+
     def run(
         self, duration: float | None = None, steps: int | None = None
     ) -> dict[str, NDArray[np.float32]]:
@@ -1200,16 +1228,12 @@ class BatchedGPUFDTDSolver:
         elif steps is None:
             raise ValueError("Must specify either duration or steps")
 
-        # Synchronize before timing (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
         for _ in range(steps):
             self.step()
 
-        # Synchronize after (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
         return self.get_probe_data()
 

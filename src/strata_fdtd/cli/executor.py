@@ -15,6 +15,11 @@ class RestrictedImportError(ImportError):
     pass
 
 
+# ``__name__`` given to executed scripts. Deliberately not ``"__main__"`` so a
+# script's ``if __name__ == "__main__":`` block only fires on direct execution.
+SCRIPT_MODULE_NAME = "fdtd_compute_script"
+
+
 def execute_simulation_script(
     script_path: Path, script_content: str, verbose: bool = False
 ) -> dict[str, Any]:
@@ -23,6 +28,11 @@ def execute_simulation_script(
     The script is executed with restricted imports - only specific scientific
     computing and strata_fdtd modules are allowed. This prevents execution of
     potentially harmful code while allowing legitimate simulation scripts.
+
+    The script runs under the module name ``SCRIPT_MODULE_NAME`` rather than
+    ``"__main__"``, so an ``if __name__ == "__main__":`` block that runs the
+    simulation when the script is executed directly is skipped and the caller
+    drives ``solver`` itself.
 
     Args:
         script_path: Path to the script file (for __file__ and relative imports)
@@ -49,7 +59,7 @@ def execute_simulation_script(
 
     # Create restricted namespace
     namespace = {
-        "__name__": "__main__",
+        "__name__": SCRIPT_MODULE_NAME,
         "__file__": str(script_path),
         "__builtins__": __builtins__,
     }

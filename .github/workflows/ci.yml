@@ -54,12 +54,14 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # The web app consumes the UI library's generated dist and declarations.
+      # The web and desktop apps both consume the UI library's dist and declarations.
       - name: Check and build the UI library
         run: |
           pnpm --fail-if-no-match --filter @strata/ui run type-check
           pnpm --fail-if-no-match --filter @strata/ui run build
           pnpm --fail-if-no-match --filter @strata/ui run test
+      - name: Type-check the desktop app
+        run: pnpm --fail-if-no-match --filter strata-app run type-check
       - name: Check and build the web viewer
         run: |
           pnpm --fail-if-no-match --filter strata-web run type-check
