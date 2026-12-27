@@ -489,92 +489,25 @@ void compute_divergence(
     const int nz = shape.nz;
     const int ny_nz = ny * nz;
 
-    // x-divergence for i > 0: (vx[i] - vx[i-1]) / dx
+    // Match the pressure stencil: add the three face differences before
+    // scaling. Scaling them separately loses precision near cancellation.
+    // At the low edge of each axis the exterior face has zero velocity.
 #if FDTD_HAS_OPENMP
     #pragma omp parallel for collapse(2) schedule(static)
 #endif
-    for (int i = 1; i < nx; i++) {
+    for (int i = 0; i < nx; i++) {
         for (int j = 0; j < ny; j++) {
             const int base = i * ny_nz + j * nz;
-            const int base_im1 = (i - 1) * ny_nz + j * nz;
 #if FDTD_HAS_OPENMP
             #pragma omp simd
 #endif
             for (int k = 0; k < nz; k++) {
-                divergence[base + k] = (vx[base + k] - vx[base_im1 + k]) * inv_dx;
+                const int idx = base + k;
+                const float x = vx[idx] - (i ? vx[idx - ny_nz] : 0.0f);
+                const float y = vy[idx] - (j ? vy[idx - nz] : 0.0f);
+                const float z = vz[idx] - (k ? vz[idx - 1] : 0.0f);
+                divergence[idx] = (x + y + z) * inv_dx;
             }
-        }
-    }
-
-    // x-divergence for i = 0: vx[0] / dx (vx[-1] = 0)
-#if FDTD_HAS_OPENMP
-    #pragma omp parallel for schedule(static)
-#endif
-    for (int j = 0; j < ny; j++) {
-        const int base = j * nz;  // i = 0
-#if FDTD_HAS_OPENMP
-        #pragma omp simd
-#endif
-        for (int k = 0; k < nz; k++) {
-            divergence[base + k] = vx[base + k] * inv_dx;
-        }
-    }
-
-    // y-divergence for j > 0: add (vy[j] - vy[j-1]) / dx
-#if FDTD_HAS_OPENMP
-    #pragma omp parallel for collapse(2) schedule(static)
-#endif
-    for (int i = 0; i < nx; i++) {
-        for (int j = 1; j < ny; j++) {
-            const int base = i * ny_nz + j * nz;
-            const int base_jm1 = i * ny_nz + (j - 1) * nz;
-#if FDTD_HAS_OPENMP
-            #pragma omp simd
-#endif
-            for (int k = 0; k < nz; k++) {
-                divergence[base + k] += (vy[base + k] - vy[base_jm1 + k]) * inv_dx;
-            }
-        }
-    }
-
-    // y-divergence for j = 0
-#if FDTD_HAS_OPENMP
-    #pragma omp parallel for schedule(static)
-#endif
-    for (int i = 0; i < nx; i++) {
-        const int base = i * ny_nz;  // j = 0
-#if FDTD_HAS_OPENMP
-        #pragma omp simd
-#endif
-        for (int k = 0; k < nz; k++) {
-            divergence[base + k] += vy[base + k] * inv_dx;
-        }
-    }
-
-    // z-divergence for k > 0: add (vz[k] - vz[k-1]) / dx
-#if FDTD_HAS_OPENMP
-    #pragma omp parallel for collapse(2) schedule(static)
-#endif
-    for (int i = 0; i < nx; i++) {
-        for (int j = 0; j < ny; j++) {
-            const int base = i * ny_nz + j * nz;
-#if FDTD_HAS_OPENMP
-            #pragma omp simd
-#endif
-            for (int k = 1; k < nz; k++) {
-                divergence[base + k] += (vz[base + k] - vz[base + k - 1]) * inv_dx;
-            }
-        }
-    }
-
-    // z-divergence for k = 0
-#if FDTD_HAS_OPENMP
-    #pragma omp parallel for collapse(2) schedule(static)
-#endif
-    for (int i = 0; i < nx; i++) {
-        for (int j = 0; j < ny; j++) {
-            const int base = i * ny_nz + j * nz;  // k = 0
-            divergence[base] += vz[base] * inv_dx;
         }
     }
 }

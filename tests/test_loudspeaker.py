@@ -793,7 +793,6 @@ class TestMembraneSourceIntegration:
     def test_back_mounted_driver_sources(self):
         """Test source generation for back-mounted drivers."""
         from strata_fdtd import GaussianPulse
-        from strata_fdtd.core.solver import CircularMembraneSource
 
         enc = LoudspeakerEnclosure(external_size=(0.2, 0.25, 0.4))
         waveform = GaussianPulse(position=(0, 0, 0), frequency=100)
@@ -813,7 +812,6 @@ class TestMembraneSourceIntegration:
     def test_top_mounted_driver_sources(self):
         """Test source generation for top-mounted drivers."""
         from strata_fdtd import GaussianPulse
-        from strata_fdtd.core.solver import CircularMembraneSource
 
         enc = LoudspeakerEnclosure(external_size=(0.2, 0.25, 0.4))
         waveform = GaussianPulse(position=(0, 0, 0), frequency=100)
