@@ -1,392 +1,19 @@
+---
+disable-model-invocation: true
+---
 # Builder: PR Creation and Quality
 
 This document covers PR creation, test output handling, and quality requirements for the Builder role. For the core builder workflow, see `builder.md`.
 
-## Pre-Implementation Review: Check Recent Main Changes
-
-**CRITICAL:** Before implementing, review recent changes to main to avoid conflicts with recent architectural decisions.
-
-### Why This Matters
-
-The codebase evolves while you work. Recent PRs may have:
-- Introduced new utilities or helper functions you should use
-- Changed authentication/authorization patterns
-- Updated API conventions or response formats
-- Added shared components or abstractions
-- Modified configuration or environment handling
-
-**Without this review**: You may implement using outdated patterns, leading to merge conflicts, inconsistent code, or duplicated functionality.
-
-### Required Commands
-
-**Step 1: Review recent commits to main**
-
-```bash
-# Show last 20 commits to main
-git fetch origin main
-git log --oneline -20 origin/main
-
-# Show files changed in recent commits
-git diff HEAD~20..origin/main --stat
-```
-
-**Step 2: Check changes in your feature area**
-
-```bash
-# Check recent changes in directories related to your feature
-git log --oneline -10 origin/main -- "src/relevant/path"
-git log --oneline -10 origin/main -- "*.ts"  # or relevant file types
-```
-
-**Step 3: Look for these architectural changes**
-
-| Change Type | What to Look For | Why It Matters |
-|-------------|------------------|----------------|
-| **Authentication** | New auth middleware, session handling, token patterns | Use the new auth approach, not old patterns |
-| **API Patterns** | Response formats, error handling, validation | Match existing conventions |
-| **Utilities** | New helper functions, shared modules | Reuse instead of reimplementing |
-| **Shared Components** | Common UI elements, base classes | Extend rather than duplicate |
-| **Configuration** | New env vars, config patterns | Follow established patterns |
-
-### Example Workflow
-
-```bash
-# 1. Fetch latest main
-git fetch origin main
-
-# 2. See what changed recently
-git log --oneline -20 origin/main
-# 5b55cb7 Add dependency unblocking to Guide role (#997)
-# cc41f95 Add guidance for handling pre-existing lint/build failures (#982)
-# 6b55a3e Add rebase step before PR creation (#980)
-# ...
-
-# 3. If you see relevant changes, investigate
-git show 5b55cb7 --stat  # See what files changed
-git show 5b55cb7          # See the actual changes
-
-# 4. Check changes in your feature area
-git log --oneline -10 origin/main -- "src/lib/auth"
-# -> If you see auth changes, read them before implementing!
-
-# 5. Adapt your implementation plan based on findings
-```
-
-### When to Skip This Step
-
-- **Trivial fixes**: Typos, documentation, obvious bugs
-- **Isolated changes**: Changes that don't interact with other code
-- **Fresh main**: You just pulled main and no time has passed
-
-### Integration with Worktree Workflow
-
-This review happens BEFORE creating your worktree:
-
-1. Read issue (with comments)
-2. **Review recent main changes** (YOU ARE HERE)
-3. Check dependencies
-4. Create worktree
-5. Implement (using patterns learned from review)
-
-## Write PR Body Before Running Tests
-
-**CRITICAL**: Before running the test suite, write your PR description to `.loom/pr-body.md`.
-
-This ensures a high-quality PR description is preserved even if context runs out during testing. The shepherd uses this file when creating the PR automatically.
-
-### Why This Matters
-
-The builder commonly exhausts its context window during test verification. When this happens, the shepherd creates the PR automatically — but it can only generate a boilerplate description unless you've pre-written the body.
-
-### How to Write the PR Body
-
-After implementing your changes (but BEFORE running tests):
-
-```bash
-cat > .loom/pr-body.md << 'EOF'
-## Summary
-[1-2 sentences describing what this PR does and why]
-
-## Changes
-- [Key change 1 - what you changed and why]
-- [Key change 2]
-- [Key change 3]
-
-## Acceptance Criteria Verification
-
-| Criterion | Status | Verification |
-|-----------|--------|--------------|
-| [Criterion from issue] | ✅ | [How you verified it] |
-
-## Test Plan
-- [ ] [Test 1]
-- [ ] [Test 2]
-
-Closes #N
-EOF
-```
-
-Replace `#N` with the actual issue number. Write this BEFORE running `pnpm check:ci` or any test suite.
-
-### When to Update It
-
-If you discover additional changes during testing, update `.loom/pr-body.md` to reflect them before committing.
-
----
-
-## Test Output: Truncate for Token Efficiency
-
-**IMPORTANT**: When running tests, truncate verbose output to conserve tokens in long-running sessions.
-
-### Why Truncate?
-
-Test output can easily exceed 10,000+ lines, consuming significant context:
-- Full test suites dump every passing test
-- Stack traces repeat for related failures
-- Coverage reports add thousands of lines
-- This wastes tokens and pollutes context for subsequent work
-
-### Truncation Strategies
-
-**Option 1: Failures + Summary Only (Recommended)**
-
-```bash
-# Run tests, capture only failures and summary
-pnpm test 2>&1 | grep -E "(FAIL|PASS|Error|Summary|Tests:)" | head -100
-
-# Or use test runner's built-in options
-pnpm test --reporter=dot          # Minimal output (dots for pass/fail)
-pnpm test --silent                # Suppress console.log from tests
-pnpm test --onlyFailures          # Re-run only failed tests
-```
-
-**Option 2: Tail for Summary**
-
-```bash
-# Get just the final summary
-pnpm test 2>&1 | tail -30
-```
-
-**Option 3: Head + Tail**
-
-```bash
-# First 20 lines (test start) + last 30 lines (summary)
-pnpm test 2>&1 | (head -20; echo "... [truncated] ..."; tail -30)
-```
-
-**Option 4: Grep for Failures**
-
-```bash
-# Show only failing tests and their immediate context
-pnpm test 2>&1 | grep -A 5 -B 2 "FAIL\|Error"
-```
-
-### When Full Output Is Needed
-
-Sometimes you need full output for debugging:
-- First run after major changes (to see all failures)
-- Investigating intermittent failures
-- Understanding test coverage gaps
-
-In these cases, run full output but don't include it all in your response. Instead:
-1. Run the full test suite
-2. Analyze the output
-3. Report only relevant failures in your response
-4. Include actionable summary, not raw dumps
-
-### Example: Good Test Reporting
-
-**Instead of dumping 500 lines of output:**
-
-```
-Test Results: 3 failures
-
-1. `src/lib/state.test.ts` - "should update terminal config"
-   - Expected: { name: "Builder" }
-   - Received: undefined
-   - Likely cause: Missing null check in updateTerminal()
-
-2. `src/lib/worktree.test.ts` - "should create worktree"
-   - Error: ENOENT: no such file or directory
-   - Likely cause: Test cleanup not running
-
-3. `src/main.test.ts` - "should initialize app"
-   - Timeout after 5000ms
-   - Likely cause: Async setup not awaited
-
-Summary: 47 passed, 3 failed, 50 total
-```
-
-This gives you all the information needed to fix issues without wasting tokens on verbose output.
-
-## Acceptance Criteria Verification: REQUIRED Before PR Creation
-
-**CRITICAL:** Before creating a PR, you MUST explicitly verify that ALL acceptance criteria from the issue are met. This prevents incomplete PRs that require manual intervention during review.
-
-### Why This Matters
-
-During orchestration, incomplete PRs cause:
-- CI failures when criteria are missed
-- Manual intervention mid-workflow
-- Wasted review cycles
-- Shepherd/Judge time spent on fixable issues
-
-**Example failure**: Issue #1441 listed 4 shellcheck warnings to fix. Builder fixed 3/4, missed `cli/loom-start.sh:47`, requiring manual fixes after CI failed.
-
-### Step 1: Extract Acceptance Criteria
-
-Before starting implementation, extract ALL acceptance criteria from the issue:
-
-**Look for these patterns in issue body and comments:**
-
-| Pattern | Example |
-|---------|---------|
-| Checkbox items | `- [ ] Fix shellcheck warning in file.sh` |
-| Numbered requirements | `1. Add validation to input` |
-| "must"/"should"/"required" statements | `Must handle edge case X` |
-| Explicit test conditions | `Verify that Y works when Z` |
-| File-specific changes | `Update config.json to include...` |
-
-**Create a working checklist:**
-
-```markdown
-## My Acceptance Criteria Checklist
-
-From issue #123:
-- [ ] Fix shellcheck warning in `scripts/build.sh:42`
-- [ ] Fix shellcheck warning in `scripts/test.sh:15`
-- [ ] Fix shellcheck warning in `scripts/deploy.sh:88`
-- [ ] All `find ... -exec shellcheck` returns 0 warnings
-```
-
-### Step 2: Verify Each Criterion During Implementation
-
-As you complete each item, explicitly verify it works:
-
-```bash
-# Example: Issue says "Fix all shellcheck warnings in scripts/"
-# DON'T just fix what you find - verify the COMPLETE list from the issue
-
-# If issue lists specific files:
-shellcheck scripts/build.sh    # Check file 1
-shellcheck scripts/test.sh     # Check file 2
-shellcheck scripts/deploy.sh   # Check file 3
-# etc. - check EVERY file mentioned
-
-# If issue says "all shellcheck warnings":
-find scripts -name "*.sh" -exec shellcheck {} \; 2>&1 | grep -c "error\|warning"
-# Must return 0
-```
-
-### Step 3: Pre-PR Verification Checklist
-
-**BEFORE running `gh pr create`, complete this checklist:**
-
-```markdown
-## Pre-PR Verification
-
-Issue #123 acceptance criteria:
-
-1. [ ] Criterion A - Verified by: [describe how you checked]
-2. [ ] Criterion B - Verified by: [describe how you checked]
-3. [ ] Criterion C - Verified by: [describe how you checked]
-
-Root cause verification (for process/behavior issues):
-- [ ] Changes address root cause, not just surface symptom
-- [ ] Fix is structural (enforcement, validation, inlining) not just documentation
-- [ ] If documentation-only: justified why docs will change behavior this time
-
-Local verification:
-- [ ] `pnpm check:ci` passes (or equivalent)
-- [ ] Relevant tests pass
-- [ ] Each criterion has explicit verification (not "I think it works")
-```
-
-### Step 4: Document Verification in PR Description
-
-Include criterion verification in your PR description:
-
-```markdown
-## Summary
-Fix shellcheck warnings in deployment scripts.
-
-## Acceptance Criteria Verification
-
-| Criterion | Status | Verification |
-|-----------|--------|--------------|
-| Fix `scripts/build.sh:42` | ✅ | `shellcheck scripts/build.sh` returns no warnings |
-| Fix `scripts/test.sh:15` | ✅ | `shellcheck scripts/test.sh` returns no warnings |
-| Fix `scripts/deploy.sh:88` | ✅ | `shellcheck scripts/deploy.sh` returns no warnings |
-| All warnings resolved | ✅ | `find scripts -name "*.sh" -exec shellcheck {} \;` returns 0 |
-
-Closes #123
-```
-
-### Common Verification Commands
-
-| Criterion Type | Verification Command |
-|----------------|---------------------|
-| Shellcheck fixes | `shellcheck <file>` or `find ... -exec shellcheck {} \;` |
-| TypeScript errors | `pnpm tsc --noEmit` |
-| Lint issues | `pnpm lint` or scoped `biome check <file>` |
-| Rust compilation | `cargo check` (see Language-Specific section below) |
-| Rust linting | `cargo clippy` (see Language-Specific section below) |
-| Rust formatting | `cargo fmt --all -- --check` (see Language-Specific section below) |
-| Test passes | `pnpm test -- <pattern>` |
-| File exists/content | `cat <file>` or `grep <pattern> <file>` |
-| Config changes | Read file and verify expected content |
-
-### Language-Specific Verification
-
-**Rust Code Changes**
-
-If you modified any `.rs` files, run these checks **before committing**:
-
-```bash
-# Compile check - catches type errors, borrow issues, async Send violations
-cargo check
-
-# Lint - catches common mistakes, anti-patterns, correctness issues
-cargo clippy
-
-# Format all Rust files (applies formatting)
-cargo fmt
-
-# Verify formatting (check only, no changes - returns non-zero if unformatted)
-cargo fmt --all -- --check
-```
-
-**Why check compilation before commit (not just rely on CI)?**
-
-1. **Defense in depth** - Pre-commit hooks can fail silently in worktrees or with PATH issues
-2. **Early feedback** - Catch errors immediately instead of after CI failure
-3. **Save a Doctor cycle** - `pnpm check:ci` includes compilation; catching it early avoids a fix cycle
-4. **Async pitfalls** - Common Rust async errors (e.g., holding `MutexGuard` across `.await`) are only caught by the compiler, not by reading code
-
-**Add to your pre-PR checklist when modifying Rust:**
-
-```markdown
-Local verification:
-- [ ] `pnpm check:ci` passes
-- [ ] `cargo check` returns 0 (Rust files only)
-- [ ] `cargo clippy` returns 0 (Rust files only)
-- [ ] `cargo fmt --all -- --check` returns 0 (Rust files only)
-```
-
-### Red Flags: Don't Create PR Yet
-
-**STOP and verify if:**
-- You haven't explicitly checked each criterion from the issue
-- You're unsure if a criterion is met ("it should work")
-- The issue mentions files you haven't touched
-- CI might fail on something you didn't test locally
-
-**Instead:**
-1. Go back to Step 1 and re-extract criteria
-2. Verify each one explicitly
-3. Only then create the PR
-
----
+<!-- toc:begin generated by scripts/check-doc-tocs.sh --fix; do not edit by hand -->
+**Contents**
+
+- [PR Titles: Conventional Commit Style Required](#pr-titles-conventional-commit-style-required)
+- [Commit Messages: Same Rules as PR Titles](#commit-messages-same-rules-as-pr-titles)
+- [Creating Pull Requests: Label and Auto-Close Requirements](#creating-pull-requests-label-and-auto-close-requirements)
+<!-- toc:end -->
+
+> **Pre-PR checks (pre-implementation review, test truncation, AC verification, TDD, pre-existing failures, Raising Concerns via `./.loom/scripts/create-issue.sh`, lockfiles, live verification)**: see [`builder-pr-checks.md`](builder-pr-checks.md).
 
 ## PR Titles: Conventional Commit Style Required
 
@@ -450,7 +77,7 @@ fix: standardize timestamp format to ISO 8601 UTC across log scripts
 feat: add workspace snapshot caching for daemon state
 refactor: rename instant-exit to low-output terminology
 docs: update troubleshooting guide for worktree cleanup
-fix: prevent duplicate label transitions in shepherd phase validator
+fix: prevent duplicate label transitions in sweep phase validation
 ```
 
 ### Issue Title Prefix Mapping
@@ -495,7 +122,7 @@ Before creating a PR, verify your title:
 
 ## Commit Messages: Same Rules as PR Titles
 
-Commit messages follow the **exact same rules** as PR titles above. Since this repo uses squash merge, the PR title becomes the final commit on main — but individual commit messages still matter for worktree history and debugging.
+Commit messages follow the **exact same rules** as PR titles above. This repo merges with merge commits (#9105), so each commit message survives onto main verbatim — write each one as durable history.
 
 ### How to Write Commit Messages
 
@@ -505,7 +132,7 @@ git diff --stat
 git diff
 
 # Step 2: Describe what the code change does
-git commit -m "fix: validate PR title format in shepherd phase validator"
+git commit -m "fix: validate PR title format in sweep phase validation"
 
 # NOT: git commit -m "feat: implement changes for issue #2678"
 # NOT: git commit -m "fix: address issue #2557"
@@ -513,7 +140,7 @@ git commit -m "fix: validate PR title format in shepherd phase validator"
 
 ### Commit Message Anti-Patterns
 
-These patterns are **WRONG** — the shepherd will reject PRs with titles matching them:
+These patterns are **WRONG** — sweep phase validation will reject PRs with titles matching them:
 
 | Anti-Pattern | Why It's Wrong |
 |-------------|---------------|
@@ -522,21 +149,38 @@ These patterns are **WRONG** — the shepherd will reject PRs with titles matchi
 | `feat: implement feature from issue #N` | Generic — could be any feature |
 | `<copy of issue title>` | Issue titles describe problems; commits describe solutions |
 
+### DCO sign-off
+
+**No role attests a DCO sign-off (operator ruling 2026-10-25, #13089).** Do not pass
+`--signoff` / `-s` and do not write a `Signed-off-by:` trailer; a human certifies
+origin, an agent cannot.
+
+After `create-pr.sh` opens the PR, run the command in
+`.loom/docs/commit-signoff.md` before handing the PR to Judge or Doctor.
+On `DCO_GATE=operator`, apply the guide's operator handoff. On
+`DCO_GATE=proceed`, continue (this includes Gitea). On error, pause the handoff
+and retry or report the error.
+
 ---
 
 ## Creating Pull Requests: Label and Auto-Close Requirements
 
-> **CRITICAL**: PRs MUST include `Closes #N` (or `Fixes #N` / `Resolves #N`) in the body.
-> This is required for:
+> **CRITICAL**: PRs MUST include an issue reference in the body — either a closing keyword
+> (`Closes #N` / `Fixes #N` / `Resolves #N`) for a full implementation, or a non-closing
+> reference (`Part of #N` / `Contributes to #N`) for a declared **partial increment** of a
+> family/epic issue (see "Multi-PR landings" below).
+> A closing keyword is required for:
 > 1. GitHub to auto-close the issue when the PR merges
-> 2. **Shepherd orchestration to detect your PR during phase validation**
+> 2. **Sweep orchestration to detect your PR during phase validation**
 >
-> Without this keyword, shepherd phase validation cannot find your PR and will report false failures.
+> A partial-increment PR intentionally omits the closing keyword so the family/epic issue
+> stays open — it still references the issue with `Part of #N` so the PR is discoverable.
 
 ### PR Label Rules
 
 **When creating a NEW PR:**
-- Add `loom:review-requested` label during creation
+- Pass only `loom:review-requested`: `create-pr.sh` copies the closing issue's
+  priority labels (`loom:important` / `loom:very-important`) itself (#10518); a role never invents one
 - This is the ONLY time you add labels to a PR
 
 **After PR creation:**
@@ -545,16 +189,8 @@ These patterns are **WRONG** — the shepherd will reject PRs with titles matchi
 - NEVER add `loom:pr` yourself (only Judge can approve)
 - NEVER modify any labels on PRs you didn't create
 
-**Why?** PR labels are signals in the review pipeline:
-```
-Builder creates PR -> loom:review-requested -> Judge reviews
-                                            |
-                      Judge removes loom:review-requested
-                                            |
-                      Judge adds loom:pr -> Champion merges
-```
-
-If you touch these labels, you break the pipeline.
+**Why?** PR labels are review-pipeline signals (`loom:review-requested` -> Judge
+-> `loom:pr` -> Champion merges). Touching them breaks the pipeline.
 
 ### GitHub Auto-Close Requirements
 
@@ -603,7 +239,7 @@ Closes #123
 
 ### Why This Matters
 
-GitHub's auto-close feature only works with specific keywords at the start of a line:
+GitHub's auto-close feature only works with specific keywords **immediately followed** by the issue reference:
 - `Closes #X`
 - `Fixes #X`
 - `Resolves #X`
@@ -613,25 +249,333 @@ GitHub's auto-close feature only works with specific keywords at the start of a 
 
 **Any other phrasing will NOT trigger auto-close.**
 
+> **The keyword does NOT have to start a line — GitHub scans the ENTIRE body.**
+> `close`/`closes`/`closed`/`fix`/`fixes`/`fixed`/`resolve`/`resolves`/`resolved` creates a
+> real closing reference **wherever** it appears — mid-sentence, inside a numbered list, in a
+> "follow-up" checklist. What breaks the link is a word between the keyword and the reference
+> (`close issue #X`, `Fixes issue #X`), not its position in the body. This cuts both ways: it
+> is why `Fixes issue #123` silently fails to close, and why a stray `then close #123` buried
+> in prose silently *does* close — see "Multi-PR landings" below (#4569). An example you are
+> only quoting gets no exemption, on a final `Closes #N` PR either: on the surfaces GitHub
+> reads it can close whichever issue it names — see the quoted-example rule under
+> "Multi-PR landings" (#15046, per-surface measurements in #15058).
+
+### Multi-PR landings: every PR declares its issue (#9465)
+
+The auto-close guidance above assumes one issue → one PR → close. **Two shapes break that, and
+the reference requirement applies to both** — not only to declared families:
+
+- a **family/epic** issue (`loom:epic` / `loom:epic-phase`, or a body scoping a family such as
+  "~346 conformance failures across N files") landed deliberately in slices;
+- an **ordinary** issue that happens to land through more than one merged PR — Doctor rework that
+  opened a fresh PR, a Judge-rejected-then-refixed cycle, a first slice shipped on a reused
+  `feature/issue-N` branch. This is the majority case and had no documented requirement at all:
+  19 of 329 sweep-landing PRs (2026-08-15..09-29) were invisible to GitHub's issue↔PR link, and
+  one issue landed through 47 PRs.
+
+For a PR that does NOT complete the issue, use a **non-closing** reference *and* the
+machine-readable trailer:
+
+```markdown
+Part of #123
+Loom-Issue: 2AMLogic/loom#123
+```
+
+- `Part of #N` / `Contributes to #N` keeps the PR discoverable without triggering auto-close, so
+  the issue survives the merge, and is the form merge-pr.sh parses to fire the `loom:building` →
+  `loom:issue` reset (#3667). **Do not substitute `Refs #N`** — nothing parses it, so the reset
+  silently no-ops.
+- `Loom-Issue: owner/repo#N` is the machine-readable link (`loom-daemon merge-pr-refs
+  loom-issue-trailer-refs`), greppable without GitHub's keyword parser or prose matching. The
+  `owner/repo` slug is **required** (a bare `Loom-Issue: #123` does not parse). **Required on
+  every PR whose body does not close its issue**; optional on a `Closes #N` PR, whose closing
+  reference already carries the link. Only the **final** PR uses `Closes #N`.
+  This trailer is a coordination link Loom reads back; keep writing it.
+
+**Write both as PLAIN TEXT — never in backticks (#8796).** A trailer inside an inline code span
+(or a fenced block) is **silently ignored** — merge-pr.sh blanks code spans before matching,
+deliberately (#5234), so the PR looks correct to a reviewer and to Judge while the #3667 reset
+never fires and the issue is stranded at `loom:building` with nothing logged.
+
+```markdown
+Part of #123              <- declaration: parsed, the label reset fires on merge
+`Part of #123`            <- code span: NOT a declaration, reset silently skipped
+```
+
+**Both the PR body and the commit messages must carry the same reference.** GitHub harvests closing keywords from the PR body and the merge commit's subject (this repo merges with merge commits, #9105). Prefer `Part of #N`.
+
+If a `Part of #N` remainder needs a human's hands or a ruling (not merely a cross-repo or time-gated wait), add `<!-- loom:remainder-hold reason="..." -->` to the issue body before merge (parks it `loom:operator`; see label-state-machine.md). A cross-repo or time-gated remainder gets a park record instead: see the "Cross-repo or time-gated leftover" row in label-state-machine.md "Routing to a human".
+
+**The remainder stays on `#N` — it never becomes a new issue (#16379).** A partial increment's "rest of the issue" is tracked where the issue already tracks it: update `#N`'s **own body** in the same PR (a `## Progress` or acceptance-criteria checklist with the shipped items checked and the remaining ones unchecked, each naming what is left), and let the `Part of #N` + `Loom-Issue:` reference reset `#N` to `loom:issue` on merge so the next Builder picks up the unchecked items. Do **not** file a "Remainder of #N" / "Part 2 of #N" issue, and do **not** ask a Curator to split the remainder into children: each new issue costs a Curator → Builder → CI → Judge lap that nobody asked for, and a Curator that decomposes it multiplies the count again. The only exception is an **explicit operator request** to decompose (the issue body or a comment says so) — then follow `builder-complexity.md` → "Auditing Before Decomposition" for the split.
+
+```markdown
+## Progress
+
+- [x] `--keep` flag honoured on the prune path (PR #512)
+- [ ] `--keep` flag honoured on the archive path
+- [ ] Dry-run mode prints what would be pruned
+```
+
+Above all, never close `#N` from a partial PR: `Closes #N` on a PR that shipped 3 of 5 items strands the other two with no open issue to hold them — which is exactly the pressure that produced the remainder issues this rule replaces. A remainder too large for one more PR is still **one** issue (`#N`) until the operator says otherwise.
+
+#### A stray closing keyword ANYWHERE in the body defeats `Part of #N` (#4569)
+
+`Part of #N` / `Contributes to #N` is not a shield. GitHub does not weigh the two references
+against each other — **one** closing keyword adjacent to `#N` anywhere in the body is enough
+to close the issue on merge, no matter how explicitly the rest of the body says otherwise. This
+is observed, not hypothetical (a `Contributes to #2` PR whose operator-handoff step read "then
+close #2" closed #2 on merge, and it had to be reopened by hand).
+
+**Rules for a non-closing PR body:**
+
+- **Never** write a closing keyword immediately before the tracked issue's number. Write
+  `then close the issue`, or `then close issue #2` (the intervening word breaks the link).
+- The tracked issue number should appear exactly once with a keyword: the `Part of #N` /
+  `Contributes to #N` reference. Scan the whole body — including checklists, test plans, and
+  operator-handoff sections — and every commit message on the branch (#4595), before pushing.
+  The scan lists every closing reference to **any** issue, so a closing PR runs it too (next
+  section); a partial PR's must print nothing at all:
+
+  ```bash
+  # Lists every closing reference to any issue: #N, owner/repo#N, or a full issue URL
+  # (Closes https://github.com/OWNER/REPO/issues/N closes on merge — measured, #15058),
+  # any keyword case, optional colon.
+  pattern='\b(closes?|closed|fix|fixes|fixed|resolves?|resolved):?[[:blank:]]+(([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+|https://(www\.)?github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/issues/[0-9]+)'
+  printf '%s\n' "$PR_BODY" | grep -inoE "$pattern"
+  git log --format=%B origin/main..HEAD | grep -inoE "$pattern"
+  ```
+
+merge-pr.sh backstops some of this — it warns on a whole-line backticked `Part of` trailer
+or an unparseable `Loom-Issue:` one, warns naming which source carries a contradicting closing
+keyword, and reopens the issue if GitHub closed it anyway — but every warning reaches only
+whoever runs the merge, and a reopen leaves close/reopen churn. Get it right in the body. Full rationale,
+incidents, and the trailer's parser contract: `.loom/docs/issue-pr-linking.md`.
+
+#### A quoted example closes whichever issue it names — on a final `Closes #N` PR too (#15046)
+
+The rule above is not only for `Part of #N`. A PR that delivers its issue carries exactly the
+closing references it means — `Closes #N` written as plain text, repeated in the commit
+messages — and nothing else may pair a closing keyword with a real issue number. Treat an
+*example* that does as a live closing reference and break its adjacency on every surface —
+inline code, a fenced block, a checklist item, a test plan, a commit subject or body — but
+know which surfaces are **measured** to close and which are precaution only (#15058; evidence
+in `.loom/docs/issue-pr-linking.md` → "Measured GitHub closing-parser behavior"):
+
+- **Measured to close**: plain prose wherever it sits — mid-sentence, checklists, test plans
+  (#4569, #14176) — a **blockquoted** line, and a **full issue URL**
+  (`Closes https://github.com/OWNER/REPO/issues/N`); commit messages close from the merge.
+- **Measured NOT to close — precaution only**: an **inline code span** and a **fenced code
+  block**. GitHub's `closingIssuesReferences` ignored both in every measured case (#15058),
+  which refutes #15046's reported code-span incident. Rewrite examples there anyway: it costs
+  one word, keeps the scan quiet, and does not depend on GitHub's parser staying put.
+
+Loom's own trailer parser blanks code spans before it reads a body (#5234), so no Loom-side
+result tells you what GitHub will do with a quoted one — and once a PR is open, GitHub's own
+answer is `closingIssuesReferences`, not this scan or any local approximation of it.
+
+- **Quoting another issue? Break the adjacency.** Put a word between the keyword and the
+  number (`Closes issue #123`), or use a nonnumeric placeholder (`Closes #N`) — `#123` is a
+  real issue in a repo with that many. Rewrite only the example; the delivery line stays
+  plain text, exactly as written.
+- **Run the scan above on a final PR too.** Every line it prints must name an issue this PR
+  delivers; any other number is a quoted example — rewrite it and scan again. The scan flags
+  inline-code and fenced examples that GitHub (measured) ignores: that over-strictness is
+  deliberate — a precautionary match is rewritten, never assumed safe, and the scan cannot
+  know which prose GitHub will feel like reading.
+
 ### PR Creation Checklist
 
 When creating a PR, verify:
 
 1. **PR title uses conventional commit format** - e.g., `fix: descriptive summary` (see "PR Titles" above)
 2. **Acceptance criteria verified** - Each criterion from issue explicitly checked (see "Acceptance Criteria Verification" above)
-3. PR description uses "Closes #X" syntax (not "Issue #X" or "Addresses #X")
+3. PR description references the issue: `Closes #X` for a full implementation, or `Part of #X` for a declared partial increment (not "Issue #X" or "Addresses #X") — same reference in the commit message — and the stray-keyword scan under "Multi-PR landings" prints no closing reference to any other issue
 4. Issue number is correct
 5. PR has `loom:review-requested` label
-6. All CI checks pass (`pnpm check:ci` locally)
+6. It compiles (pre-flight) and targeted tests pass — **including the formatter/linter on changed files** (see "Format and Lint Changed Files" above); a format-only failure is a guaranteed Judge rejection. CI runs the rest
 7. PR description includes verification table for each criterion
 8. Tests added/updated as needed
+9. Follow the "DCO sign-off" outcome before handoff, pausing on a command error. Verify that no commit carries an agent `Signed-off-by:` trailer.
+10. `## Test Plan` includes a `TDD:` line for any diff touching executing code (see [Test-First Discipline](builder-pr-checks.md#test-first-discipline-tdd-line-required-in-pr-body)) — omit only for docs/config/ADR-only changes
+11. `## Rollout check` section present if the PR is a host-move PR (see "Rollout check" above)
+12. **Synced with latest `origin/main` immediately before push** — "Pre-Push Rebase: Sync with `origin/main`" below
+
+### Pre-Push Rebase: Sync with `origin/main` (#7668)
+
+**Immediately before `git push` + opening the PR** — after the checklist above
+passes, right before Lease Fencing below — sync with `main`'s tip (a merge
+unless the repo allows rebase, #10771):
+
+```bash
+BRANCH_UPDATE=$(loom-daemon branch-update strategy) || BRANCH_UPDATE=merge  # unknown = merge
+git fetch origin main
+if [ "$BRANCH_UPDATE" = rebase ]; then git rebase origin/main; else git merge --no-ff -m "Merge origin/main (Builder: sync before push)" origin/main; fi
+```
+
+Do this **unconditionally**, not only when your diff touches a file you know
+is contested: a branch cut hours ago against a busy repo can be stale by push
+time. Three consecutive PRs (example-org/tool-repo#164, #165, #166) each landed
+`DIRTY` with CI never run because each was cut before the previous one merged
+and touched the same README paragraph; each cost a Judge-rejection + Doctor
+round-trip this step absorbs up front.
+
+**If the update conflicts, resolve it now, not after a review round-trip:**
+
+1. Resolve each conflicted file, `git add` it, then `git commit --no-edit`
+   (merge) or `git rebase --continue` (rebase; repeat until it completes).
+   A branch already pushed is pushed plain in merge mode — never forced.
+2. Re-run pre-flight (a new commit voids its receipt) and the targeted tests
+   — a rebase can silently change behavior even when it resolves cleanly.
+3. **Version-bearing-file sync gate (#7168; moot after #7743)**: a clean rebase
+   lands `origin/main`'s exact version values, so it never fires unless your
+   branch carries its own version-bearing edit — revert it, never `version.sh bump`:
+   ```bash
+   if [ -x ./.loom/scripts/version-check-gate.sh ] && ! ./.loom/scripts/version-check-gate.sh --fix-hint "before push."; then
+     echo "Aborting: version-bearing files out of sync after rebase (see BLOCKER: above) -- revert, never bump." >&2
+     exit 1
+   fi
+   ```
+4. If you cannot resolve the conflict confidently (e.g. it touches code you
+   don't understand well enough to merge correctly), stop and report rather
+   than force a resolution — this is the same bar as any other blocked-work
+   outcome in `builder.md`.
+
+This only moves an update that would otherwise happen reactively (Doctor,
+after `loom:changes-requested`) to before the PR opens; no gate is weakened.
+
+### Workflow-Lint Gate Before Push (#14156)
+
+Run this check after a clean update or after resolving conflicts, before the
+lease fence below. A clean merge can combine two valid changes into a workflow
+that repeats a step `id` or mapping key. GitHub rejects that workflow before it
+runs any jobs. The check blocks the push if a touched workflow fails lint or if
+the check cannot run. A diff with no touched workflows proceeds without lint.
+
+```bash
+WL_FILES=$(git diff --name-only --diff-filter=ACMR origin/main...HEAD -- '.github/workflows/') || { echo "Aborting: cannot list touched workflow files." >&2; exit 1; }
+[ -z "$WL_FILES" ] || loom-daemon workflow-lint $WL_FILES || { echo "Aborting: workflow-lint failed above — fix the defect; do not push." >&2; exit 1; }
+```
+
+### Lease Fencing: Confirm You Still Own the Claim (Epic #6165 Phase 3, #6309)
+
+**Immediately before `git push` + opening the PR** — the one irreversible,
+externally-visible action of this whole Builder run — run the sweep-side
+fencing check:
+
+```bash
+FENCE_ARGS=(check "$N" --branch "$(git rev-parse --abbrev-ref HEAD)")
+# #15043: when this run has a sweep id, narrow "own lease" to it so a shared
+# worker's same-host peer dispatches are told apart; runs with no
+# LOOM_SWEEP_ID (manual / --no-daemon) keep host-only matching.
+[[ -z "${LOOM_SWEEP_ID:-}" ]] || FENCE_ARGS+=(--sweep-id "$LOOM_SWEEP_ID")
+./.loom/scripts/sweep-lease-fence.sh "${FENCE_ARGS[@]}"
+FENCE_RC=$?
+if [[ "$FENCE_RC" -eq 3 ]]; then
+  echo "Lease fence: EXPIRED — MY OWN claim's lease record is stale on the forge's own clock (my renewal loop died). Aborting before push/PR-open; NOT pushing, NOT opening a PR." >&2
+  # Stop here for issue $N. Do not push, do not create a PR, do not touch
+  # the loom:building label or contest any peer's claim — report this issue
+  # as not-contributed-this-run. (#6783: an expired lease of a DIFFERENT,
+  # abandoned host is not an abort; it folds into FENCE_RC == 0 below.)
+elif [[ "$FENCE_RC" -eq 4 ]]; then
+  echo "Lease fence: SUPERSEDED — a different host's lease is now the freshest for issue $N. Aborting before push/PR-open; NOT pushing, NOT opening a PR." >&2
+  # Same stop-here handling as the EXPIRED branch above.
+elif [[ "$FENCE_RC" -ne 0 ]]; then
+  # 5: yours -> adopt via create-pr.sh, else stand down; NEVER a suffix
+  # branch. 6: loom-daemon too old/missing (#10027).
+  echo "Lease fence: exit $FENCE_RC (5 BRANCH_COLLISION / 6 BRANCH_PROBE_UNAVAILABLE) — NOT pushing." >&2
+else
+  # FENCE_RC == 0 (fresh & own host, OR no lease evidence to fence against —
+  # fail-open, see the script's own header doc — OR an EXPIRED lease owned
+  # by a DIFFERENT, abandoned host, Issue #6783) -> proceed exactly as
+  # before.
+  git push -u origin "$(git rev-parse --abbrev-ref HEAD)"
+  # ... then open the PR (see "Creating the PR" below) ...
+fi
+```
+
+This is **fencing, not a lock** — it bounds the cost of a race to one wasted
+build, it does not prevent the race (Phase 1, `defaults/docs/lease-renewal.md`,
+keeps the lease alive for the whole run; Phase 2,
+`loom-daemon/src/claim_reconciliation.rs`, is the *daemon's* symmetric check
+before reclaiming a peer's claim). Reads the freshest
+`<!-- loom:lease host=… sweep=… -->` comment on issue `$N` and confirms BOTH:
+the comment is still fresh (`now - updated_at <= LEASE_TTL_MINUTES`, default
+15, override with `--ttl-minutes` or `LOOM_LEASE_TTL_MINUTES`) and its
+`host=` still names **this** host (`--host`, defaulting to this host's own
+identity — same `LOOM_HOST_ID` > `$HOSTNAME` > `hostname` precedence
+`sweep_registry::host_identity()` uses). It aborts (exit `3` = expired-and-
+own-host, `4` = superseded, `5` = branch collision)
+**before doing anything externally-visible**: no push, no PR. It
+never touches a peer's claim — the `loom:building` label is
+left as-is. Since #6320 an in-session run
+(manual `/loom:sweep`, GH Actions cron, `--no-daemon`) publishes its own
+lease at pre-flight (`sweep-lease-publish.sh`, sweep.md Step 1b), so this
+check is now meaningful on both dispatch paths rather than only the
+daemon-dispatched one. When there genuinely is no lease comment — a run
+predating those writers, or one whose lease write failed — the check fails
+open (exit `0`), same as every other lease-record reader in this repo treats
+"no lease" as "no evidence", never as "not fresh".
+
+**Issue #6783: an EXPIRED lease owned by a DIFFERENT host now PASSes, not
+aborts.** Exit `3` (EXPIRED) fires only when the freshest lease is stale AND
+belongs to *this sweep's own* host — a sweep whose own renewal loop died
+should not trust its claim. An expired lease belonging to a *different* host
+is an abandoned record, not a live peer, and is now treated as no fencing
+evidence (fail-open, exit `0`) rather than a permanent abort — a dead sweep's
+never-renewed, never-yielded lease would otherwise fence out every successor
+dispatch forever (observed on issue #6694 / PR #6773). Exit `4` (SUPERSEDED
+— a *fresh* lease from a live peer) is unaffected: that case still means a
+live peer genuinely holds the claim.
+
+**Issue #15043: `--sweep-id` distinguishes same-host dispatches.** The
+recipe above passes `--sweep-id "$LOOM_SWEEP_ID"` when (and only when) that
+variable is set, and "own lease" then additionally requires the freshest
+lease's `sweep=` to name **this** dispatch: on a shared worker — several
+concurrent sweeps under one `host=` — a fresh same-host peer lease aborts
+exit `4` (superseded) and an abandoned expired one PASSes, instead of both
+reading as "own". Runs with no sweep id (manual `/loom:sweep`,
+`--no-daemon`) omit the flag and keep host-only matching unchanged.
 
 ### Creating the PR
+
+**Open the PR with `./.loom/scripts/create-pr.sh`, never a bare `gh pr create` (#6074).**
+The flags are a subset of `gh pr create`'s, so the call below reads the same — but four
+things a bare `gh pr create` cannot do are load-bearing here:
+
+- **It adopts an already-open PR for your branch** (prints that PR's URL, exits 0, creates
+  nothing). So if a previous attempt on this issue already pushed and opened a PR, you
+  converge on it instead of failing or duplicating.
+- **It re-verifies the target issue's freshness immediately before opening the PR
+  (#6277).** When the body carries a closing keyword (`Closes`/`Fixes`/`Resolves #N`), the
+  script re-checks whether `#N` was already closed by a *different*, already-merged PR — the
+  two-workers-race scenario that otherwise isn't caught until Judge review. On a detected
+  supersede it refuses to open a duplicate PR (names the superseding PR, exits non-zero,
+  does not push further, does not delete the branch). `Part of #N` / `Contributes to #N`
+  partial-increment references are exempt by construction — see "Multi-PR landings" below.
+- **It enforces a 1:1 issue-to-PR review-gate (#9453 phase 5)** — the race adopt-first
+  above can't catch: two builders on *different* branches for the *same* issue. Re-runs
+  `forge check-open-pr` on your body's referenced issue (closing OR `Part of`); an open PR
+  on a different head branch refuses (exit `6`, names it). **If refused: stand down** —
+  close your branch, or escalate to Judge/a human if yours genuinely supersedes it.
+- **It survives the GitHub App permission window.** A cached App installation token can
+  hold `Contents:write` while `Pull-requests:write` has not propagated into it yet, so
+  your `git push` succeeds and the very next `gh pr create` returns `403 Resource not
+  accessible by integration`. The script force-mints a fresh installation token (bypassing
+  the ~1h cache) and then falls back to a personal token, instead of dying. Before this,
+  that 403 killed the sweep with no PR and the next dispatch **rebuilt the identical
+  work**, orphaning a `feature/issue-N` branch each pass.
+
+**If it still fails, do NOT rebuild and do NOT delete the branch** — your commits are
+pushed. Re-run the script (idempotent), or report the branch name for a hand-opened PR.
+On an install predating this script (no `.loom/scripts/create-pr.sh` — use plain
+`gh pr create`), a `403 … not accessible by integration` after a successful push is
+still a transient credential window, never a signal to redo the work.
 
 ```bash
 # CORRECT way to create PR
 # Title MUST use conventional commit format: "fix:", "feat:", "refactor:", etc.
-gh pr create --title "fix: descriptive summary of the change" --label "loom:review-requested" --body "$(cat <<'EOF'
+# create-pr.sh adds the closing issue's priority labels itself (#10518)
+./.loom/scripts/create-pr.sh --title "fix: descriptive summary of the change" --label "loom:review-requested" --body "$(cat <<'EOF'
 ## Summary
 Brief description of what this PR does and why.
 
@@ -650,175 +594,14 @@ Brief description of what this PR does and why.
 ## Test Plan
 How you verified the changes work.
 
+TDD: yes — tests/foo_test.rs written first, failed for the right reason, now passes
+(or: TDD: no — <reason>, e.g. docs-only / config-only / refactor with existing coverage)
+
 Closes #123
 EOF
 )"
 ```
 
 **Remember**:
-- Put "Closes #123" on its own line in the PR description
+- Put "Closes #123" (or "Part of #123" for a partial increment) on its own line in the PR description, and use the same reference in the commit message
 - Include the acceptance criteria verification table showing each criterion was checked
-
-## Handling Pre-existing Lint/Build Failures
-
-**IMPORTANT**: When the target codebase has pre-existing issues, don't let them block your focused work.
-
-### The Problem
-
-Target codebases may have pre-existing failures that are unrelated to your issue:
-- Deprecated linter configurations
-- CSS classes not defined in newer framework versions
-- A11y warnings in unrelated files
-- Type errors in untouched code
-
-**These are NOT your responsibility to fix when implementing a specific feature.**
-
-### Strategy: Focus on Your Changes
-
-**Step 1: Identify what you changed**
-
-```bash
-# Get list of files you modified
-git diff --name-only origin/main
-```
-
-**Step 2: Run scoped checks on your changes only**
-
-```bash
-# Lint only changed files (Biome)
-git diff --name-only origin/main -- '*.ts' '*.tsx' '*.js' '*.jsx' | xargs npx biome check
-
-# Lint only changed files (ESLint)
-git diff --name-only origin/main -- '*.ts' '*.tsx' '*.js' '*.jsx' | xargs npx eslint
-
-# Type-check affected files (TypeScript will check dependencies automatically)
-npx tsc --noEmit
-```
-
-**Step 3: If full checks fail on pre-existing issues**
-
-1. **Document in PR description** what pre-existing issues exist
-2. **Don't fix unrelated issues** - this expands scope
-3. **Optionally create a follow-up issue** for the tech debt
-
-### PR Documentation Template
-
-When pre-existing issues exist, add this to your PR:
-
-```markdown
-## Pre-existing Issues (Not Addressed)
-
-The following issues exist in the codebase but are outside the scope of this PR:
-
-- [ ] `biome.json` uses deprecated v1 schema (needs migration to v2)
-- [ ] `DashboardPage.tsx` has a11y warnings (unrelated to this feature)
-- [ ] Tailwind 4 CSS class `border-border` not defined
-
-These should be addressed in separate PRs to maintain focused scope.
-```
-
-### Decision Tree
-
-```
-Lint/Build fails
-|
-Is the failure in YOUR changed files?
-|-- YES -> Fix it (your responsibility)
-+-- NO -> Pre-existing issue
-         |-- Document in PR description
-         |-- Continue with your implementation
-         +-- Optionally create follow-up issue
-```
-
-### Creating Follow-up Issues (Optional)
-
-If you want to track pre-existing issues for future cleanup:
-
-```bash
-gh issue create --title "Tech debt: Migrate biome.json to v2 schema" --body "$(cat <<'EOF'
-## Problem
-
-`biome.json` uses deprecated v1 schema which causes warnings on every lint run.
-
-## Discovery
-
-Found while working on #969. Not fixed there to maintain focused scope.
-
-## Solution
-
-Run `npx @biomejs/biome migrate` to update configuration.
-
-## Impact
-
-- Removes deprecation warnings
-- Enables new linter rules
-- Estimated: 30 minutes
-EOF
-)"
-```
-
-### What NOT to Do
-
-**Don't block your PR on unrelated failures**
-```bash
-# WRONG: Spending hours fixing biome config for an unrelated feature
-```
-
-**Don't include unrelated fixes in your PR**
-```bash
-# WRONG: PR titled "Add login button" that also migrates linter config
-```
-
-**Don't ignore failures in YOUR code**
-```bash
-# WRONG: Introducing new lint errors in the code you wrote
-```
-
-### Why This Matters
-
-**Scope creep kills productivity:**
-- Issue #921 spent 2+ hours on biome migration (unrelated to feature)
-- Issue #922 fixed a11y warnings in files not touched by the feature
-- Each detour adds risk and delays the actual goal
-
-**Focused PRs are better:**
-- Easier to review (one concern per PR)
-- Faster to merge (no surprises)
-- Clearer git history (each commit has one purpose)
-- Lower risk (smaller blast radius)
-
-## Raising Concerns
-
-After completing your assigned work, you can suggest improvements by creating unlabeled issues. The Architect will triage them and the user decides priority.
-
-**Example of post-work suggestion:**
-```bash
-gh issue create --title "Refactor terminal state management to use reducer pattern" --body "$(cat <<'EOF'
-## Problem
-
-While implementing #42, I noticed that terminal state updates are scattered across multiple files with inconsistent patterns.
-
-## Current Code
-
-- State mutations in: `src/lib/state.ts`, `src/main.ts`, `src/lib/terminal-manager.ts`
-- No single source of truth for state transitions
-- Hard to debug state-related issues
-
-## Proposed Refactor
-
-- Single `terminalReducer` function handling all state transitions
-- Action types for each state change
-- Easier to test and debug
-
-## Impact
-
-- **Files**: ~5 files affected
-- **Complexity**: Medium (2-3 days)
-- **Risk**: Low if we add comprehensive tests first
-
-Discovered while working on #42
-EOF
-)"
-```
-
-**Note:** For out-of-scope work discovered during implementation, use the **Scope Management** section in `builder-complexity.md` - pause immediately and create an issue before continuing.

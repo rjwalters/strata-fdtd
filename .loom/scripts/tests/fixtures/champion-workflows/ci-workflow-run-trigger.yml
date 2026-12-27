@@ -1,0 +1,16 @@
+# Synthetic reduction (2AMLogic/loom#16412) of a workflow that subscribes to
+# the `workflow_run` event. Unlike the plural `.workflow_runs[]` API field,
+# this is a real trigger that fires when another workflow completes, so it
+# stays privileged.
+name: after-ci
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "ci finished: ${{ github.event.workflow_run.head_sha }}"

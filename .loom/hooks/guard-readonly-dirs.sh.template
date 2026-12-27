@@ -4,9 +4,15 @@
 # TEMPLATE: Copy this file, remove the .template suffix, and customize
 # the PROTECTED_DIRS array for your project:
 #
-#   cp defaults/hooks/guard-readonly-dirs.sh.template .loom/hooks/guard-readonly-dirs.sh
-#   chmod +x .loom/hooks/guard-readonly-dirs.sh
+#   cp defaults/hooks/guard-readonly-dirs.sh.template .loom-project/hooks/guard-readonly-dirs.sh
+#   chmod +x .loom-project/hooks/guard-readonly-dirs.sh
 #   # Edit PROTECTED_DIRS in the copied file
+#
+# `.loom-project/hooks/` is the consumer-owned home for a repo's own hook
+# (#16396): `.loom/hooks/` is Loom-managed, and a linked install replaces it
+# with a read-only symlink that cannot hold this file. The hook-wiring.sh
+# launcher reads `.loom-project/hooks/` for a hook Loom does not ship, so the
+# copy can be wired through it like any other.
 #
 # Then register it in .claude/settings.json:
 #
@@ -15,7 +21,7 @@
 #       "PreToolUse": [
 #         {
 #           "matcher": "Edit|Write",
-#           "hooks": [{ "type": "command", "command": ".loom/hooks/guard-readonly-dirs.sh" }]
+#           "hooks": [{ "type": "command", "command": ".loom-project/hooks/guard-readonly-dirs.sh" }]
 #         }
 #       ]
 #     }
@@ -48,15 +54,43 @@ PROTECTED_DIRS=(
 # Hook boilerplate — generally no need to edit below this line
 # ============================================================================
 
-# Determine log directory relative to this script's location
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
-HOOK_ERROR_LOG="${SCRIPT_DIR}/../logs/hook-errors.log"
+# Runtime log directory (#7882, #16394) — same resolution as the other Loom
+# guards: the CONSUMER's .loom/logs, never a path derived from this script's
+# own location (under the linked install mode `.loom/hooks` is a symlink into a
+# read-only host install). LOOM_PROJECT_ROOT (hook-wiring.sh / the settings.json
+# launcher), then CLAUDE_PROJECT_DIR; with neither, _loom_hook_log_dir()
+# resolves the git main checkout on the first log write.
+HOOK_LOG_DIR=""
+if [[ -n "${LOOM_PROJECT_ROOT:-}" ]]; then
+    HOOK_LOG_DIR="$LOOM_PROJECT_ROOT/.loom/logs"
+elif [[ -n "${CLAUDE_PROJECT_DIR:-}" ]]; then
+    HOOK_LOG_DIR="$CLAUDE_PROJECT_DIR/.loom/logs"
+fi
+
+_loom_hook_log_dir() {
+    if [[ -z "$HOOK_LOG_DIR" ]]; then
+        local d=""
+        d="$(git rev-parse --git-common-dir 2>/dev/null)" || d=""
+        if [[ -n "$d" ]]; then
+            d="$(CDPATH='' cd -- "$d/.." 2>/dev/null && pwd)" || d=""
+        fi
+        if [[ -n "$d" ]]; then
+            HOOK_LOG_DIR="$d/.loom/logs"
+        elif [[ -d "$PWD/.loom" ]]; then
+            HOOK_LOG_DIR="$PWD/.loom/logs"
+        else
+            HOOK_LOG_DIR="${HOME:-/tmp}/.loom/logs"
+        fi
+    fi
+    return 0
+}
 
 # Log a diagnostic error message (best-effort, never fails the script)
 log_hook_error() {
     local msg="$1"
-    mkdir -p "$(dirname "$HOOK_ERROR_LOG")" 2>/dev/null || true
-    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-readonly-dirs] $msg" >> "$HOOK_ERROR_LOG" 2>/dev/null || true
+    _loom_hook_log_dir
+    mkdir -p "$HOOK_LOG_DIR" 2>/dev/null || true
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-readonly-dirs] $msg" >> "$HOOK_LOG_DIR/hook-errors.log" 2>/dev/null || true
 }
 
 # Top-level error trap: on ANY unexpected error, output valid JSON "allow"
@@ -107,6 +141,7 @@ deny() {
     local reason="$1"
     if jq -n --arg reason "$reason" '{
         hookSpecificOutput: {
+            hookEventName: "PreToolUse",
             permissionDecision: "deny",
             permissionDecisionReason: $reason
         }
@@ -116,7 +151,7 @@ deny() {
     # jq failed — emit raw JSON as fallback
     local escaped_reason
     escaped_reason=$(echo "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\n/\\n/g')
-    echo "{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"${escaped_reason}\"}}"
+    echo "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"${escaped_reason}\"}}"
     exit 0
 }
 

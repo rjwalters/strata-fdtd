@@ -21,6 +21,20 @@ SESSION_PREFIX="loom-"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=kill-session-tree.sh
 source "$SCRIPT_DIR/kill-session-tree.sh"
+# Shared worktree-root resolver (#3530). Terminal-destroy cleanup must
+# recognize worktrees at an overridden root, not just under .loom/worktrees.
+# shellcheck source=lib/worktree-root.sh
+source "$SCRIPT_DIR/lib/worktree-root.sh"
+# Worktree-removal ledger (#5950) — terminal-destroy is one of several
+# independent removers; all of them record to the same file. Sourced defensively
+# with a no-op fallback so a partially-resynced .loom/ degrades to "no ledger
+# entry" rather than failing the destroy.
+if [[ -f "$SCRIPT_DIR/lib/worktree-removal-log.sh" ]]; then
+    # shellcheck source=lib/worktree-removal-log.sh
+    source "$SCRIPT_DIR/lib/worktree-removal-log.sh"
+else
+    loom_record_worktree_removal() { :; }
+fi
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -34,18 +48,11 @@ log_success() { echo -e "${GREEN}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ✓${NC} $*"
 log_warn() { echo -e "${YELLOW}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ⚠${NC} $*" >&2; }
 log_error() { echo -e "${RED}[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ✗${NC} $*" >&2; }
 
-# shellcheck disable=SC2120
-find_repo_root() {
-    local dir="${1:-$PWD}"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -f "$dir/.git" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    return 1
-}
+# The project whose worktree and per-agent config dir this cleans up, through
+# the shared resolver: $LOOM_PROJECT_ROOT, else the cwd's git root. With
+# neither, the root-dependent cleanup below is skipped.
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
 show_help() {
     cat <<EOF
@@ -117,34 +124,57 @@ main() {
         log_info "Session not found: $session_name (already destroyed)"
     fi
 
-    # Clean worktree if requested
+    # Clean worktree if requested. Cleanup honors the Loom worktree ownership
+    # model (see issue #3334): only worktrees marked with a .loom-managed
+    # sentinel file are removed, and the LOOM_PRESERVE_WORKTREE env var
+    # disables cleanup unconditionally.
     local worktree_cleaned=false
     if [[ "$clean_worktree" == "true" ]] && [[ -n "$worktree_path" ]] && [[ -d "$worktree_path" ]]; then
-        local repo_root
-        if repo_root=$(find_repo_root); then
-            # Only clean if it's actually a worktree (not the main repo)
-            if [[ "$worktree_path" != "$repo_root" ]] && [[ "$worktree_path" == *".loom/worktrees/"* ]]; then
-                # Safety check: Don't remove worktree if current shell's CWD is inside it
-                local current_cwd
-                local worktree_real
-                current_cwd=$(pwd -P 2>/dev/null || pwd)
-                worktree_real=$(cd "$worktree_path" 2>/dev/null && pwd -P || echo "$worktree_path")
-                if [[ "$current_cwd" == "$worktree_real" || "$current_cwd" == "$worktree_real/"* ]]; then
-                    log_warn "Cannot remove worktree: current shell CWD is inside it"
-                    log_info "CWD: $current_cwd"
-                    log_info "Worktree: $worktree_real"
-                else
-                    # Safety check: Don't remove worktree if other processes have their CWD inside it
-                    local active_pids
-                    active_pids=$(lsof +d "$worktree_real" -F pt 2>/dev/null | awk '/^p/{pid=substr($0,2)} /^tcwd/{print pid}' | grep -v "$$" || true)
-                    if [[ -n "$active_pids" ]]; then
-                        log_warn "Skipping worktree removal: active processes detected (PIDs: $(echo "$active_pids" | tr '\n' ' '))"
-                        log_info "Use 'loom-clean' for deferred cleanup after processes exit"
+        if [[ "${LOOM_PRESERVE_WORKTREE:-0}" == "1" ]]; then
+            log_info "Worktree cleanup skipped (LOOM_PRESERVE_WORKTREE=1): $worktree_path"
+        else
+            local repo_root
+            if repo_root=$(_find_repo_root); then
+                # Resolve the configured worktree root (#3530) so an overridden
+                # base (e.g. an external volume) is recognized as a Loom
+                # worktree here; without an override this is
+                # "$repo_root/.loom/worktrees". We accept a match against either
+                # the resolved root OR the historical .loom/worktrees substring
+                # so mixed setups (an override configured after worktrees were
+                # created under the default) still GC correctly.
+                local wt_root_dir
+                wt_root_dir="$(loom_worktree_root "$repo_root")"
+                # Only clean if it's actually a worktree (not the main repo)
+                if [[ "$worktree_path" != "$repo_root" ]] && \
+                   { [[ "$worktree_path" == "$wt_root_dir/"* ]] || [[ "$worktree_path" == *".loom/worktrees/"* ]]; }; then
+                    if [[ ! -f "$worktree_path/.loom-managed" ]]; then
+                        log_warn "Worktree at $worktree_path lacks .loom-managed sentinel — refusing to remove (user-owned)"
                     else
-                        log_info "Removing worktree: $worktree_path"
-                        git -C "$repo_root" worktree remove "$worktree_path" --force 2>/dev/null || true
-                        worktree_cleaned=true
-                        log_success "Removed worktree: $worktree_path"
+                        # Safety check: Don't remove worktree if current shell's CWD is inside it
+                        local current_cwd
+                        local worktree_real
+                        current_cwd=$(pwd -P 2>/dev/null || pwd)
+                        worktree_real=$(cd "$worktree_path" 2>/dev/null && pwd -P || echo "$worktree_path")
+                        if [[ "$current_cwd" == "$worktree_real" || "$current_cwd" == "$worktree_real/"* ]]; then
+                            log_warn "Cannot remove worktree: current shell CWD is inside it"
+                            log_info "CWD: $current_cwd"
+                            log_info "Worktree: $worktree_real"
+                        else
+                            # Safety check: Don't remove worktree if other processes have their CWD inside it
+                            local active_pids
+                            active_pids=$(lsof +d "$worktree_real" -F pf 2>/dev/null | awk '/^p/{pid=substr($0,2)} /^fcwd/{print pid}' | grep -v "$$" || true)
+                            if [[ -n "$active_pids" ]]; then
+                                log_warn "Skipping worktree removal: active processes detected (PIDs: $(echo "$active_pids" | tr '\n' ' '))"
+                                log_info "Use 'loom-clean' for deferred cleanup after processes exit"
+                            else
+                                log_info "Removing worktree: $worktree_path"
+                                git -C "$repo_root" worktree remove "$worktree_path" --force 2>/dev/null || true
+                                worktree_cleaned=true
+                                loom_record_worktree_removal "$repo_root" "agent-destroy.sh" \
+                                    "$worktree_path" "" "terminal_destroy"
+                                log_success "Removed worktree: $worktree_path"
+                            fi
+                        fi
                     fi
                 fi
             fi
@@ -153,8 +183,18 @@ main() {
 
     # Clean up per-agent CLAUDE_CONFIG_DIR
     local config_cleaned=false
-    if repo_root=$(find_repo_root 2>/dev/null); then
+    if repo_root=$(_find_repo_root 2>/dev/null); then
         local config_dir="$repo_root/.loom/claude-config/$name"
+        # Also delete the macOS keychain credential clone made for this dir
+        # (see claude_config.rs: suffix = first 8 hex of sha256(path)).
+        if command -v security >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
+            local clone_hash
+            clone_hash="$(printf '%s' "$config_dir" | shasum -a 256 | cut -c1-8)" || clone_hash=""
+            if [[ "$clone_hash" =~ ^[0-9a-f]{8}$ ]]; then
+                security delete-generic-password -a "${USER:-claude-code-user}" \
+                    -s "Claude Code-credentials-$clone_hash" >/dev/null 2>&1 || true
+            fi
+        fi
         if [[ -d "$config_dir" ]]; then
             rm -rf "$config_dir"
             config_cleaned=true

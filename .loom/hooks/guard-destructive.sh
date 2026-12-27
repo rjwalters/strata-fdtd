@@ -1,338 +1,165 @@
 #!/usr/bin/env bash
-# guard-destructive.sh - PreToolUse hook to block destructive agent commands
-#
-# Claude Code PreToolUse hook that intercepts Bash commands before execution.
-# Receives JSON on stdin with tool_input.command and cwd fields.
-#
-# IMPORTANT: This hook only fires when Claude Code is invoked with:
-#   --dangerously-skip-permissions  ← hooks FIRE (used by Loom agents)
-#
-# It does NOT fire with:
-#   --permission-mode bypassPermissions  ← hooks SKIPPED entirely
-#
-# If you have a shell alias like 'alias claude="claude --permission-mode bypassPermissions"',
-# this safety hook will be silently disabled in interactive sessions.
-# Use --dangerously-skip-permissions instead for automation that needs hooks.
-#
-# Decisions:
-#   - Block (deny): Dangerous commands that should never run
-#   - Ask: Commands that need human confirmation
-#   - Allow: Everything else (exit 0, no output)
-#
-# Output format (Claude Code hooks spec):
-#   { "hookSpecificOutput": { "permissionDecision": "deny|ask", "permissionDecisionReason": "..." } }
-#
-# Error handling: This script MUST never exit with a non-zero code or produce
-# invalid output. Any internal error is caught by the trap, logged for
-# diagnostics, and results in an "allow" decision to prevent infinite retry
-# loops in Claude Code.
+# The canonical probe definition lives in defaults/hooks/guard-destructive.sh.
+# Refresh the source-only library after changing the block (#17473):
+#   sed '/^# End of shared canonical guard probes[.]$/q' defaults/hooks/guard-destructive.sh > defaults/scripts/lib/guard-probes.sh
 
-# Determine log directory relative to this script's location
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
-HOOK_ERROR_LOG="${SCRIPT_DIR}/../logs/hook-errors.log"
-
-# Log a diagnostic error message (best-effort, never fails the script)
-log_hook_error() {
-    local msg="$1"
-    # Ensure log directory exists
-    mkdir -p "$(dirname "$HOOK_ERROR_LOG")" 2>/dev/null || true
-    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] [guard-destructive] $msg" >> "$HOOK_ERROR_LOG" 2>/dev/null || true
-}
-
-# Top-level error trap: on ANY unexpected error, output valid JSON "allow"
-# and log the failure for debugging. This prevents Claude Code from showing
-# "PreToolUse:Bash hook error" which causes infinite retry loops.
-trap 'log_hook_error "Unexpected error on line ${LINENO}: ${BASH_COMMAND:-unknown} (exit=$?)"; exit 0' ERR
-
-# Read stdin safely — if cat or jq fails, the ERR trap fires and we allow
-INPUT=$(cat 2>/dev/null) || INPUT=""
-
-# Verify jq is available before attempting to parse
-if ! command -v jq &>/dev/null; then
-    log_hook_error "jq not found in PATH — allowing command (cannot parse input)"
-    exit 0
-fi
-
-COMMAND=$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null) || COMMAND=""
-CWD=$(echo "$INPUT" | jq -r '.cwd // empty' 2>/dev/null) || CWD=""
-
-# If no command to check, allow
-if [[ -z "$COMMAND" ]]; then
-    exit 0
-fi
-
-# Resolve repo root from cwd (handles worktree paths safely)
-REPO_ROOT=""
-if [[ -n "$CWD" ]] && [[ -d "$CWD" ]]; then
-    REPO_ROOT=$(git -C "$CWD" rev-parse --show-toplevel 2>/dev/null || true)
-elif [[ -n "$CWD" ]]; then
-    # CWD doesn't exist (e.g., deleted worktree) — log but continue without repo root
-    log_hook_error "cwd does not exist: $CWD — skipping repo root resolution"
-fi
-
-# Helper: output a deny decision and exit
-deny() {
-    local reason="$1"
-    if jq -n --arg reason "$reason" '{
-        hookSpecificOutput: {
-            permissionDecision: "deny",
-            permissionDecisionReason: $reason
-        }
-    }' 2>/dev/null; then
-        exit 0
-    fi
-    # jq failed — emit raw JSON as fallback
-    local escaped_reason
-    escaped_reason=$(echo "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\n/\\n/g')
-    echo "{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"${escaped_reason}\"}}"
-    exit 0
-}
-
-# Helper: output an ask decision and exit
-ask() {
-    local reason="$1"
-    if jq -n --arg reason "$reason" '{
-        hookSpecificOutput: {
-            permissionDecision: "ask",
-            permissionDecisionReason: $reason
-        }
-    }' 2>/dev/null; then
-        exit 0
-    fi
-    # jq failed — emit raw JSON as fallback
-    local escaped_reason
-    escaped_reason=$(echo "$reason" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\t/\\t/g; s/\n/\\n/g')
-    echo "{\"hookSpecificOutput\":{\"permissionDecision\":\"ask\",\"permissionDecisionReason\":\"${escaped_reason}\"}}"
-    exit 0
-}
-
-# =============================================================================
-# ALWAYS BLOCK - Catastrophic commands that should never execute
-# =============================================================================
-
-ALWAYS_BLOCK_PATTERNS=(
-    # GitHub destructive operations
-    'gh repo delete'
-    'gh repo archive'
-
-    # Force push to main/master (various flag forms)
-    'git push --force origin main'
-    'git push --force origin master'
-    'git push -f origin main'
-    'git push -f origin master'
-    'git push --force-with-lease origin main'
-    'git push --force-with-lease origin master'
-
-    # Filesystem destruction
-    'rm -rf /'
-    'rm -rf /\*'
-    'rm -rf ~'
-    'rm -rf \$HOME'
-
-    # Fork bombs
-    ':\(\)\{ :\|:& \};:'
-
-    # Pipe to shell (supply chain risk)
-    'curl .* \| .*sh'
-    'curl .* \| bash'
-    'wget .* \| .*sh'
-    'wget .* -O- \| sh'
-
-    # Cloud infrastructure destruction
-    'aws s3 rm.*--recursive'
-    'aws s3 rb'
-    'aws ec2 terminate'
-    'aws iam delete'
-    'aws cloudformation delete-stack'
-    'gcloud.*delete'
-    'az.*delete'
-    'az group delete'
-
-    # Docker mass destruction
-    'docker system prune'
-
-    # System reboot/shutdown
-    'reboot'
-    'shutdown'
-    'halt'
-    'poweroff'
-    'init 0'
-    'init 6'
-
-    # Database destruction
-    'DROP DATABASE'
-    'DROP TABLE'
-    'DROP SCHEMA'
-    'TRUNCATE TABLE'
+# Fixed strings checked in order. Every marker is required. The search/jq
+# capability has two markers because either flag family can be masked alone.
+LOOM_CANONICAL_GUARD_MARKERS=(
+    # Version marker for the Repo Skills curl-pipe false-positive fix (#4041).
+    'repo#29'
+    # Decision tag for Loom's Bash write-confinement check (#4894).
+    'worktree-write-confinement'
+    # Regex alternations used by the gh search and jq argument masking fix
+    # (#5916). Both must match to cover both kinds of quoted flag values.
+    '--comment|--search'
+    '--arg|--argjson'
+    # Stable tag for the hard deny on a literal @path in gh comment bodies
+    # (#5974). The related comment/edit checks ship with the same rule family.
+    'gh-comment-body-literal-at'
 )
 
-for pattern in "${ALWAYS_BLOCK_PATTERNS[@]}"; do
-    if echo "$COMMAND" | grep -qiE "$pattern"; then
-        deny "BLOCKED: Command matches dangerous pattern: $pattern"
-    fi
-done
-
-# =============================================================================
-# rm -rf SCOPE CHECK - Block rm with recursive/force flags outside repo
-# =============================================================================
-
-# Match rm commands with -r or -f flags (in any combination: -rf, -r -f, -fr, etc.)
-if echo "$COMMAND" | grep -qE 'rm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+)+' || \
-   echo "$COMMAND" | grep -qE 'rm\s+-[a-zA-Z]*r[a-zA-Z]*\s' || \
-   echo "$COMMAND" | grep -qE 'rm\s+-[a-zA-Z]*f[a-zA-Z]*\s+-[a-zA-Z]*r[a-zA-Z]*\s'; then
-
-    # Extract target paths from the rm command (skip flags)
-    TARGETS=$(echo "$COMMAND" | sed 's/rm\s\+//' | tr ' ' '\n' | grep -v '^-' | head -20)
-
-    for target in $TARGETS; do
-        # Skip empty targets
-        [[ -z "$target" ]] && continue
-
-        # Skip known-safe patterns (allowlist)
-        case "$target" in
-            node_modules|./node_modules|*/node_modules)
-                continue ;;
-            target|./target|*/target)
-                continue ;;
-            dist|./dist|*/dist)
-                continue ;;
-            build|./build|*/build)
-                continue ;;
-            .loom/worktrees/*|*/.loom/worktrees/*)
-                continue ;;
-            .next|./.next|*/.next)
-                continue ;;
-            __pycache__|./__pycache__|*/__pycache__)
-                continue ;;
-            .pytest_cache|./.pytest_cache|*/.pytest_cache)
-                continue ;;
-            *.pyc)
-                continue ;;
-        esac
-
-        # Resolve path to absolute
-        ABS_PATH=""
-        if [[ "$target" = /* ]]; then
-            ABS_PATH="$target"
-        elif [[ -n "$CWD" ]]; then
-            ABS_PATH=$(cd "$CWD" 2>/dev/null && realpath -m "$target" 2>/dev/null || echo "$CWD/$target")
-        fi
-
-        # Block dangerous absolute paths
-        if [[ "$ABS_PATH" == "/" ]] || [[ "$ABS_PATH" == "/home" ]] || \
-           [[ "$ABS_PATH" == "$HOME" ]] || [[ "$ABS_PATH" == "/tmp" ]] || \
-           [[ "$ABS_PATH" == "/usr" ]] || [[ "$ABS_PATH" == "/var" ]] || \
-           [[ "$ABS_PATH" == "/etc" ]] || [[ "$ABS_PATH" == "/opt" ]]; then
-            deny "BLOCKED: rm on protected system path: $ABS_PATH"
-        fi
-
-        # Block if outside repo root (when we know the repo root)
-        if [[ -n "$REPO_ROOT" ]] && [[ -n "$ABS_PATH" ]]; then
-            if [[ "$ABS_PATH" != "$REPO_ROOT"* ]]; then
-                deny "BLOCKED: rm target outside repository: $ABS_PATH (repo: $REPO_ROOT)"
-            fi
-        fi
+_canonical_guard_compatible() {
+    local guard="$1" marker
+    [[ -n "$guard" && -r "$guard" ]] || return 1
+    for marker in "${LOOM_CANONICAL_GUARD_MARKERS[@]}"; do
+        grep -qF -- "$marker" "$guard" 2>/dev/null || return 1
     done
+    return 0
+}
+
+# True when <root>'s Repo Skills guard is reached through a symlink. Linked mode
+# commits `.claude/skills/repo` as a link, so which guard it reaches, if any, is
+# a property of the machine and not of the commit (#17668).
+_canonical_guard_linked() {
+    local path="$1" part
+    for part in .claude skills repo hooks guard-destructive.sh; do
+        path+="/$part"
+        [[ -L "$path" ]] && return 0
+    done
+    return 1
+}
+
+# True when an installer may leave the vendored guard out of <root>: the Repo
+# Skills guard there is compatible, and is a copy rather than a link.
+_canonical_guard_replaces_vendored() {
+    ! _canonical_guard_linked "$1" &&
+        _canonical_guard_compatible "$1/.claude/skills/repo/hooks/guard-destructive.sh"
+}
+
+# When sourced from the extracted library, verify an incoming dispatcher
+# carries these exact rules without executing any of its code.
+_guard_dispatcher_matches_probes() {
+    [[ -f "$1" && -r "$1" ]] &&
+        cmp -s "${BASH_SOURCE[0]}" <(sed '/^# End of shared canonical guard probes[.]$/q' "$1")
+}
+# End of shared canonical guard probes.
+
+# Preserve the predicate-only interface for installers from earlier revisions.
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
 fi
 
-# =============================================================================
-# DELETE without WHERE - Database safety
-# =============================================================================
+# Fail-open: any unexpected error resolves to allow (exit 0), never breaks the
+# tool call or wedges Claude Code in a retry loop.
+trap 'exit 0' ERR
 
-if echo "$COMMAND" | grep -qiE 'DELETE\s+FROM\s+' && \
-   ! echo "$COMMAND" | grep -qiE 'WHERE\s+'; then
-    deny "BLOCKED: DELETE FROM without WHERE clause"
-fi
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd 2>/dev/null || echo ".")"
 
-# =============================================================================
-# REQUIRE CONFIRMATION - Potentially dangerous but sometimes legitimate
-# =============================================================================
-
-ASK_PATTERNS=(
-    # Git destructive operations (not on main/master - those are blocked above)
-    'git push --force'
-    'git push -f '
-    'git reset --hard'
-    'git clean -fd'
-    'git checkout \.'
-    'git restore \.'
-
-    # GitHub operations that modify shared state
-    'gh pr close'
-    'gh issue close'
-    'gh release delete'
-    'gh label delete'
-
-    # Cloud CLI operations
-    'aws s3'
-    'aws ec2'
-    'aws lambda'
-
-    # Docker operations
-    'docker rm'
-    'docker rmi'
-    'docker stop'
-    'docker kill'
-    'docker restart'
-
-    # Service management
-    'systemctl restart'
-    'systemctl stop'
-    'systemctl disable'
-
-    # Kubernetes operations
-    'kubectl delete'
-    'kubectl rollout restart'
-    'kubectl drain'
-
-    # SkyPilot infrastructure
-    'sky down'
-    'sky stop'
-
-    # Credential exposure
-    'printenv.*SECRET'
-    'printenv.*TOKEN'
-    'printenv.*KEY'
-    'cat.*/\.ssh/'
-    'cat.*/\.aws/credentials'
-)
-
-for pattern in "${ASK_PATTERNS[@]}"; do
-    if echo "$COMMAND" | grep -qE "$pattern"; then
-        ask "Command requires confirmation: $COMMAND"
-    fi
-done
-
-# =============================================================================
-# LOOM: Prefer merge-pr.sh over gh pr merge
-# =============================================================================
-
-if echo "$COMMAND" | grep -qE 'gh\s+pr\s+merge'; then
-    deny "Use ./.loom/scripts/merge-pr.sh <PR_NUMBER> instead of 'gh pr merge'. The script merges via the GitHub API without local checkout, which avoids worktree errors."
-fi
-
-# =============================================================================
-# LOOM: Block pip install -e inside worktrees (issue #2495)
+# Resolve the consuming repo's root, so CANONICAL_GUARD (below) points at the
+# right `.claude/skills/repo/hooks/...` regardless of WHERE this dispatcher
+# itself lives. One rule, in lib/repo-root.sh (#16397):
 #
-# Editable pip installs overwrite a global .pth file in site-packages.
-# When multiple builders run in parallel worktrees, each 'pip install -e .'
-# clobbers the .pth to point at its own worktree, causing all other Python
-# processes to import from the wrong source tree.
+#   - $LOOM_PROJECT_ROOT, when the hook wiring resolved it. Both wirings pass
+#     it: the project-level settings.json entry / hook-wiring.sh, and the
+#     user-scope wrapper (provision-hooks.sh, Epic #3835 Phase 5, #4262) that
+#     runs this dispatcher from the shared checkout for a consuming repo.
+#   - else the cwd's git root.
 #
-# PYTHONPATH is already set by agent-spawn.sh and _build_worktree_env()
-# so editable installs are unnecessary inside worktrees.
-# =============================================================================
+# Never SCRIPT_DIR/../..: that is the repo root only for a project-level
+# copy-mode install — the shared checkout for machine-level wiring, and the
+# Loom payload for a linked install. With no root at all (not a git checkout,
+# no env), the cwd is the best remaining guess for the consuming repo.
+#
+# VENDORED_GUARD is always a SCRIPT_DIR-relative sibling — correct in every
+# layout, since guard-destructive-generic.sh ships alongside this dispatcher.
+# shellcheck source=/dev/null
+source "$SCRIPT_DIR/../scripts/lib/repo-root.sh" 2>/dev/null || true
+CANONICAL_ROOT="$(_find_guard_root 2>/dev/null || echo "${LOOM_PROJECT_ROOT:-$PWD}")"
+CANONICAL_GUARD="$CANONICAL_ROOT/.claude/skills/repo/hooks/guard-destructive.sh"
+# Vendored copy of the canonical guard, shipped by Loom for standalone repos.
+VENDORED_GUARD="$SCRIPT_DIR/guard-destructive-generic.sh"
 
-WORKTREE_PATH="${LOOM_WORKTREE_PATH:-}"
-if [[ -n "$WORKTREE_PATH" ]]; then
-    if echo "$COMMAND" | grep -qE '(pip|pip3|uv pip)\s+install\s+.*-e\s' || \
-       echo "$COMMAND" | grep -qE '(pip|pip3|uv pip)\s+install\s+.*--editable\s'; then
-        deny "BLOCKED: 'pip install -e' is not allowed inside worktrees. Editable installs overwrite the global .pth file, breaking parallel builders (see issue #2495). PYTHONPATH is already configured for this worktree — imports resolve correctly without editable installs."
-    fi
+# guards.genericGuard: "vendored" (#17633) keeps a repository on the engine
+# Loom ships even when a compatible Repo Skills guard is installed. Loom's own
+# checkout sets it: that tree develops and dogfoods
+# guard-destructive-generic.sh, the only engine that records the guard.verdict
+# and guard.shadow spans the Rust-guard soak reads (#17242), so installing Repo
+# Skills there (a copy, or the committed linked-mode symlink) must not change
+# which Bash guard runs. Read from the guard root's .loom-project/project.json,
+# else .loom/config.json; the first file that has the key decides. Any other
+# value, no key, or a file that is not exactly one valid JSON document leaves
+# the selection below as it was. Consulted only when there is a choice: a repo
+# without Repo Skills reads nothing. The text match only saves the jq fork in
+# repos that never name the key; a key spelled with JSON escapes is therefore
+# not recognized, which leaves the canonical guard running (#17680).
+#
+# `jq -s` prints nothing unless the whole file parses. /dev/null is its stdin
+# because the hook event on ours belongs to the engine.
+_generic_guard_pinned_vendored() {
+    local cfg text value
+    for cfg in "$CANONICAL_ROOT/.loom-project/project.json" "$CANONICAL_ROOT/.loom/config.json"; do
+        [[ -f "$cfg" && -r "$cfg" ]] || continue
+        text=""
+        { IFS= read -r -d '' text < "$cfg"; } 2>/dev/null || true
+        [[ "$text" == *'"genericGuard"'* ]] || continue
+        value="$(jq -rs 'select(length == 1) | .[0].guards | objects
+            | select(has("genericGuard")) | .genericGuard | tojson' \
+            "$cfg" </dev/null 2>/dev/null)" || continue
+        [[ -n "$value" ]] || continue
+        [[ "$value" == '"vendored"' ]]
+        return
+    done
+    return 1
+}
+_vendored_guard_usable() {
+    [[ -f "$VENDORED_GUARD" && -r "$VENDORED_GUARD" && -s "$VENDORED_GUARD" ]]
+}
+# A vendored engine that is empty, only comments or cut short can exit 0 without
+# checking anything, so it must carry every marker to displace the canonical one.
+if [[ -r "$CANONICAL_GUARD" && -f "$VENDORED_GUARD" ]] \
+    && _generic_guard_pinned_vendored \
+    && _canonical_guard_compatible "$VENDORED_GUARD"; then
+    exec bash "$VENDORED_GUARD"
 fi
 
-# =============================================================================
-# ALLOW - Everything else passes through
-# =============================================================================
+# The readability check in the predicate keeps standalone Loom repos on the
+# no-grep path (#3687).
+if _canonical_guard_compatible "$CANONICAL_GUARD"; then
+    exec bash "$CANONICAL_GUARD"
+fi
 
+if _vendored_guard_usable; then
+    exec bash "$VENDORED_GUARD"
+fi
+
+# Neither guard can run (#17668). An allow here would look exactly like a guard
+# that ran and approved, so deny, as hook-wiring.sh does for a missing hook
+# (#7761), with the same environment-only way out. The text is fixed and free of
+# quotes and backslashes, so it needs neither jq nor escaping.
+if [[ -e "$CANONICAL_GUARD" ]]; then
+    PROBLEM="the Repo Skills guard (.claude/skills/repo) is unreadable or lacks a check Loom requires"
+elif _canonical_guard_linked "$CANONICAL_ROOT"; then
+    PROBLEM="the Repo Skills link (.claude/skills/repo) leads to no guard on this machine"
+else
+    PROBLEM="there is no Repo Skills guard (.claude/skills/repo)"
+fi
+MSG="No generic command guard can run in this checkout: $PROBLEM, and Loom's own copy (guard-destructive-generic.sh, next to guard-destructive.sh) is missing, empty or unreadable. Repair, from a terminal in the main checkout: run .loom/scripts/resync-installed.sh, then commit .loom/hooks/guard-destructive-generic.sh if this repository tracks .loom/hooks. If the file is there but unreadable, make it readable (chmod +r). If .loom/hooks is a link, resync changes nothing: the machine-level Loom install it leads to is damaged. From the Loom source, run install.sh --host --root DIR --channel NAME, with the link_root and channel recorded in .loom/install-metadata.json, and follow what it reports."
+echo "[loom] BROKEN GUARD INSTALL: $MSG" >&2
+if [[ "${LOOM_GUARD_WIRING_FAILOPEN:-0}" == "1" ]]; then
+    printf '{"systemMessage":"%s"}\n' "Commands are running unguarded (LOOM_GUARD_WIRING_FAILOPEN=1). $MSG"
+else
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
+        "BLOCKED: $MSG To allow commands until then, set LOOM_GUARD_WIRING_FAILOPEN=1 in the environment that starts the session."
+fi
 exit 0

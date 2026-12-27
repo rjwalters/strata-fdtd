@@ -1,0 +1,23 @@
+{
+  "runtime": "agy",
+  "tier": 2,
+  "tierLabel": "hook-guarded native harness",
+  "capabilities": {
+    "mcp": "yes",
+    "subagents": "yes",
+    "hooks": "partial",
+    "skills": "yes",
+    "worktreeIsolation": "yes",
+    "loomControl": "yes"
+  },
+  "credentialPool": "gemini",
+  "credentialEnv": "GEMINI_API_KEY",
+  "model": "gemini-4-neon",
+  "note": "Tier-2 hook-guarded native adapter for Google's Antigravity CLI (`agy`, issue #17277; originally #14945). `guard-agy-bridge.sh` intercepts Antigravity `PreToolUse` (run_command, edit_file/write_file, manage_task send_input, call_mcp_tool), `Stop`, and optional `PreInvocation` events via `.agents/hooks.json` and per-launch `$AGY_HOME/.gemini/config/hooks.json`, translating camelCase Antigravity payloads to Loom's existing guards (`roll-pause.sh`, `guard-destructive.sh`, `guard-loom-workflow.sh`, `guard-worktree-paths.sh`, `guard-mcp-tools.sh`, `guard-uncommitted-work.sh`). `hooks` stays 'partial' because Antigravity hooks fail open on timeout or SIGKILL (the bridge installs an `EXIT` trap to fail closed on internal crashes and signals other than SIGKILL — see `defaults/docs/guardrail-parity-agy.md`). By default `spawn-agy.sh` launches in hook-guarded native mode (`--sandbox` + `$AGY_HOME/.gemini/config/hooks.json` + scoped `read_file`/`write_file`/`command(*)` allow rules, forwarding non-secret git/gh/OAuth environment and `LOOM_AGENT_SESSION_PID`), so Curator/Guide/Champion/Auditor can run `gh`/`loom-daemon` and Builder/Doctor/Judge are no longer blocked on unset `LOOM_WORKTREE_PATH`. Legacy `--native-mcp` (`LOOM_AGY_CONTAINMENT=native-mcp`, #16158) remains opt-in. A bare `-p` launch still journals no `loom.runtime.usage` or `usage_missing` span (#16206): `spawn-worker.sh` execs `loom-daemon spawn-worker`, which execs the adapter, so only daemon role ticks (e.g. under `LOOM_RUNTIME_<ROLE>=agy`), step runs, or sweeps record spans. Mandatory `credentialPool: gemini` + `credentialEnv: GEMINI_API_KEY` ensure `loom-daemon spawn-worker` selects from the shared `gemini` pool (refusing at 78 when empty/capped unless overridden by OAuth seeding when explicitly keyless). `model` defaults to `gemini-4-neon`; `LOOM_MODEL` overrides via `launch.modelFlag` (`--model`) and `LOOM_EFFORT` via `launch.effortFlag` (`--effort`). The `--settings <isolated>/settings.json` + `--sandbox` + `--output-format stream-json` argv come from spawn-agy.sh, with `AGY_CLI_DISABLE_AUTO_UPDATE=true` by default; see `defaults/docs/guardrail-parity-agy.md` and `defaults/docs/runtime-adapters.md`.",
+  "launch": {
+    "cliBin": "agy",
+    "promptFlag": "-p",
+    "modelFlag": "--model",
+    "effortFlag": "--effort"
+  }
+}

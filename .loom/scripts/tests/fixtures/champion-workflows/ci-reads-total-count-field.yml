@@ -1,0 +1,18 @@
+# Synthetic reduction (2AMLogic/loom#16412) of a read-only PR workflow that
+# counts past CI runs through the Actions API. It reads only the response's
+# `.total_count`, which names no Actions event, so nothing here is privileged.
+name: ci
+on:
+  pull_request:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+      - name: Count recent runs
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs?per_page=100" --jq '.total_count'

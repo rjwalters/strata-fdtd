@@ -10,18 +10,16 @@
 #   stop      Graceful shutdown
 #   attach    Open live tmux session
 #   send      Send command to agent session
-#   scale     Dynamic agent scaling
 #   logs      Tail agent output
 #   help      Show help
 #
 # Examples:
 #   ./.loom/bin/loom start                  Start all configured agents
-#   ./.loom/bin/loom start --only shepherd  Start only shepherd agents
+#   ./.loom/bin/loom start --only builder   Start only builder agents
 #   ./.loom/bin/loom status                 Show current state
-#   ./.loom/bin/loom attach shepherd-1      Connect to terminal
+#   ./.loom/bin/loom attach builder-1       Connect to terminal
 #   ./.loom/bin/loom stop                   Graceful shutdown
 #   ./.loom/bin/loom stop --force           Force kill all sessions
-#   ./.loom/bin/loom scale shepherd 3       Scale shepherd pool to 3
 #   ./.loom/bin/loom logs terminal-1        Tail agent output
 #
 # For more details:
@@ -37,31 +35,11 @@ else
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fi
 
-# Find the repository root by looking for .loom directory
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        # Check if this is a worktree by looking for .git file
-        if [[ -f "$dir/.git" ]]; then
-            local gitdir
-            gitdir=$(sed 's/^gitdir: //' "$dir/.git")
-            local main_repo
-            main_repo=$(dirname "$(dirname "$(dirname "$gitdir")")")
-            if [[ -d "$main_repo/.loom" ]]; then
-                echo "$main_repo"
-                return 0
-            fi
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo ""
-}
+# shellcheck source=../scripts/lib/repo-root.sh
+source "$SCRIPT_DIR/../scripts/lib/repo-root.sh"
 
-REPO_ROOT=$(find_repo_root)
+# Find the repository root by looking for .loom directory
+REPO_ROOT="$(_find_workspace_root_from || true)"
 if [[ -z "$REPO_ROOT" ]]; then
     echo "Error: Not in a Loom workspace (.loom directory not found)" >&2
     echo "Run 'loom help' or initialize Loom in this repository" >&2
@@ -81,83 +59,49 @@ else
     NC=''
 fi
 
-# Dispatch to subcommands
+# Dispatch to subcommands. The script commands (start/status/stop/attach/
+# logs/send) all exec the matching loom-<verb>.sh from the CLI directory;
+# that set ships and installs together with this wrapper, so a missing one
+# is an install problem, not a usage one (#13899).
 case "${1:-help}" in
-    start)
+    start|status|stop|attach|logs|send)
+        cmd="$1"
         shift
-        if [[ -f "$CLI_DIR/loom-start.sh" ]]; then
-            exec "$CLI_DIR/loom-start.sh" "$@"
+        if [[ -f "$CLI_DIR/loom-${cmd}.sh" ]]; then
+            exec "$CLI_DIR/loom-${cmd}.sh" "$@"
         else
-            echo -e "${RED}Error: loom-start.sh not found${NC}" >&2
-            exit 1
-        fi
-        ;;
-    status)
-        shift
-        # Use existing loom-status.sh if available
-        if [[ -f "$REPO_ROOT/.loom/scripts/loom-status.sh" ]]; then
-            exec "$REPO_ROOT/.loom/scripts/loom-status.sh" "$@"
-        elif [[ -f "$CLI_DIR/loom-status.sh" ]]; then
-            exec "$CLI_DIR/loom-status.sh" "$@"
-        else
-            echo -e "${RED}Error: loom-status.sh not found${NC}" >&2
+            echo -e "${RED}Error: loom-${cmd}.sh not found${NC}" >&2
             exit 1
         fi
         ;;
     health)
         shift
-        loom_venv="$REPO_ROOT/loom-tools/.venv/bin/loom-daemon-diagnostic"
-        if [[ -n "$REPO_ROOT" && -x "$loom_venv" ]]; then
-            exec "$loom_venv" "$@"
-        elif command -v loom-daemon-diagnostic &>/dev/null; then
-            exec loom-daemon-diagnostic "$@"
-        else
-            echo -e "${RED}Error: health command not installed (install loom-tools)${NC}" >&2
-            exit 1
+        # The former Python daemon-diagnostic CLI was removed in epic #4081
+        # phase 3 (#4274). Daemon/registry health is now reported natively by
+        # `loom-daemon status` (Issue #3891). Resolve the binary via the
+        # shared loom_locate_daemon_bin() (lib/locate-daemon-bin.sh, #4875) so
+        # this command, loom-daemon-start.sh, loom-daemon-watchdog.sh,
+        # loom-daemon-update.sh and loom-status.sh all agree on which binary
+        # is "the" daemon CLI -- including the LOOM_DAEMON_BIN override (this
+        # branch previously had none) and the machine-level ~/.local/bin
+        # fallback (needed under a non-interactive `ssh host 'cmd'`, which
+        # never sources the login profile that would otherwise put
+        # ~/.local/bin on PATH).
+        _LOOM_LOCATE_BIN_LIB="$REPO_ROOT/.loom/scripts/lib/locate-daemon-bin.sh"
+        loom_daemon_bin=""
+        if [[ -r "$_LOOM_LOCATE_BIN_LIB" ]]; then
+            # shellcheck source=/dev/null
+            source "$_LOOM_LOCATE_BIN_LIB"
+            loom_daemon_bin="$(loom_locate_daemon_bin "$REPO_ROOT")"
         fi
-        ;;
-    stop)
-        shift
-        if [[ -f "$CLI_DIR/loom-stop.sh" ]]; then
-            exec "$CLI_DIR/loom-stop.sh" "$@"
+        if [[ -n "$loom_daemon_bin" ]]; then
+            exec "$loom_daemon_bin" status "$@"
         else
-            echo -e "${RED}Error: loom-stop.sh not found${NC}" >&2
-            exit 1
-        fi
-        ;;
-    attach)
-        shift
-        if [[ -f "$CLI_DIR/loom-attach.sh" ]]; then
-            exec "$CLI_DIR/loom-attach.sh" "$@"
-        else
-            echo -e "${RED}Error: loom-attach.sh not found${NC}" >&2
-            exit 1
-        fi
-        ;;
-    scale)
-        shift
-        if [[ -f "$CLI_DIR/loom-scale.sh" ]]; then
-            exec "$CLI_DIR/loom-scale.sh" "$@"
-        else
-            echo -e "${RED}Error: loom-scale.sh not found${NC}" >&2
-            exit 1
-        fi
-        ;;
-    logs)
-        shift
-        if [[ -f "$CLI_DIR/loom-logs.sh" ]]; then
-            exec "$CLI_DIR/loom-logs.sh" "$@"
-        else
-            echo -e "${RED}Error: loom-logs.sh not found${NC}" >&2
-            exit 1
-        fi
-        ;;
-    send)
-        shift
-        if [[ -f "$CLI_DIR/loom-send.sh" ]]; then
-            exec "$CLI_DIR/loom-send.sh" "$@"
-        else
-            echo -e "${RED}Error: loom-send.sh not found${NC}" >&2
+            echo -e "${RED}Error: health command requires the loom-daemon binary. Checked:${NC}" >&2
+            if [[ -r "$_LOOM_LOCATE_BIN_LIB" ]]; then
+                loom_daemon_bin_search_paths "$REPO_ROOT" | sed 's/^/  - /' >&2
+            fi
+            echo -e "${RED}Build it (cargo build --release -p loom-daemon), install it to one of the paths above, or set LOOM_DAEMON_BIN=/path/to/loom-daemon${NC}" >&2
             exit 1
         fi
         ;;
@@ -166,47 +110,19 @@ case "${1:-help}" in
         if [[ -f "$CLI_DIR/loom-help.sh" ]]; then
             exec "$CLI_DIR/loom-help.sh" "$@"
         else
-            # Inline help if loom-help.sh not yet installed
-            cat <<'EOF'
-Loom CLI - tmux agent pool management
-
-USAGE:
-    ./.loom/bin/loom <command> [options]
-
-COMMANDS:
-    start     Spawn agent pool from .loom/config.json
-    status    Display agent pool state and work queues
-    health    Diagnostic daemon health check
-    stop      Graceful shutdown (or --force to kill immediately)
-    attach    Open live tmux session for an agent
-    send      Send command to agent session
-    scale     Dynamic agent scaling
-    logs      Tail agent output
-    help      Show this help message
-
-EXAMPLES:
-    ./.loom/bin/loom start                  Start all configured agents
-    ./.loom/bin/loom start --only shepherd  Start only shepherd agents
-    ./.loom/bin/loom status                 Show current state
-    ./.loom/bin/loom status --json          Machine-readable status
-    ./.loom/bin/loom attach shepherd-1      Connect to agent terminal
-    ./.loom/bin/loom send shepherd-1 "/shepherd 123"  Send command to agent
-    ./.loom/bin/loom stop                   Graceful shutdown
-    ./.loom/bin/loom stop --force           Force kill all sessions
-    ./.loom/bin/loom stop shepherd-1        Stop single agent
-    ./.loom/bin/loom scale shepherd 3       Scale shepherd pool to 3
-    ./.loom/bin/loom logs terminal-1        Tail agent output
-    ./.loom/bin/loom logs --all             Tail all agent logs
-
-For command-specific help:
-    ./.loom/bin/loom <command> --help
-EOF
-            exit 0
+            echo -e "${RED}Error: loom-help.sh not found${NC}" >&2
+            exit 1
         fi
         ;;
     version|--version|-v)
-        echo "Loom CLI v0.1.0"
-        exit 0
+        # loom-help.sh is the single source of the CLI version string
+        # (help footer + --version output, #13899).
+        if [[ -f "$CLI_DIR/loom-help.sh" ]]; then
+            exec "$CLI_DIR/loom-help.sh" --version
+        else
+            echo -e "${RED}Error: loom-help.sh not found${NC}" >&2
+            exit 1
+        fi
         ;;
     *)
         echo -e "${RED}Error: Unknown command '$1'${NC}" >&2
