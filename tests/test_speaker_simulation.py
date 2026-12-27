@@ -14,15 +14,18 @@ Covers:
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy import ndimage
 
 from strata_fdtd import PML, FDTDSolver, GaussianPulse, LoudspeakerEnclosure
 from strata_fdtd.analysis import (
     DriverTelemetryRecorder,
+    FarFieldSurface,
     PortFluxMonitor,
     ThieleSmallParameters,
     beamwidth_deg,
@@ -89,6 +92,7 @@ class TestKirchhoffHelmholtzAndSpinorama:
             forward_axis=(0.0, -1.0, 0.0),
             reference_spectrum=ref_spec,
         )
+        assert spin.absolute_spl is True
 
         # Isotropy across all 70 Spinorama points (36 H + 36 V) at R = 2.0 m
         all_orbit_spl = np.vstack([spin.horizontal_spl_db, spin.vertical_spl_db])
@@ -209,12 +213,15 @@ class TestKirchhoffHelmholtzAndSpinorama:
             float(solver.grid.z_coords[18]),
         )
 
-        spin = compute_spinorama(
-            surface,
-            acoustic_center=center,
-            distance_m=2.0,
-            forward_axis=(0.0, -1.0, 0.0),
-        )
+        # No reference_spectrum: relative levels only, flagged by a warning
+        with pytest.warns(UserWarning, match="reference_spectrum"):
+            spin = compute_spinorama(
+                surface,
+                acoustic_center=center,
+                distance_m=2.0,
+                forward_axis=(0.0, -1.0, 0.0),
+            )
+        assert spin.absolute_spl is False
 
         # Locate 90 deg and 270 deg indices
         idx_90 = int(np.where(np.isclose(spin.angles_deg, 90.0))[0][0])
@@ -239,11 +246,18 @@ class TestKirchhoffHelmholtzAndSpinorama:
         assert np.allclose(spin.vertical_beamwidth_deg, 120.0, atol=3.0)
 
     def test_sound_power_weights_and_beamwidth_helper(self):
-        """Verify CTA-2034 Appendix A spherical weight normalization and beamwidth edge cases."""
+        """Verify exact solid-angle Sound Power weights and beamwidth edge cases."""
         angles = np.arange(0.0, 360.0, 10.0)
         w = cta2034_sound_power_weights(angles)
         # Total weight across Horizontal + Vertical orbits equals 1.0
         assert np.isclose(2.0 * np.sum(w), 1.0, atol=1e-12)
+
+        # Weights are exact solid angles, not a published CTA-2034-A Appendix A table:
+        # 0 deg is half a 5 deg cap, 90 deg a quarter of the 85..95 deg ring
+        assert np.isclose(w[0], 0.25 * (1.0 - np.cos(np.deg2rad(5.0))), rtol=1e-9)
+        assert np.isclose(
+            w[9], 0.125 * (np.cos(np.deg2rad(85.0)) - np.cos(np.deg2rad(95.0))), rtol=1e-9
+        )
 
         # Asymmetric beamwidth test: +45 deg on positive side, -30 deg on negative side
         signed = ((angles + 180.0) % 360.0) - 180.0
@@ -850,3 +864,171 @@ def test_recorder_as_step_callback_on_a_driver_with_its_own_log():
     assert recorder.n_samples == 50
     recorder.reset()
     assert recorder.n_samples == 0
+
+
+# =============================================================================
+# Test 4: Inconsistent Input & Relative-Level Reporting (#123)
+# =============================================================================
+
+
+def _quick_spinorama_surface() -> tuple[FarFieldSurface, tuple[float, float, float]]:
+    """Record a cheap 24^3 point-source run for Spinorama API tests (no physics claims)."""
+    solver = FDTDSolver(shape=(24, 24, 24), resolution=0.01)
+    solver.add_boundary(PML(depth=5, axis="all"))
+    solver.add_source(
+        GaussianPulse(position=(12, 12, 12), frequency=1000.0, bandwidth=1600.0)
+    )
+    surface = solver.add_far_field_surface(7, np.array([500.0, 1000.0]))
+    solver.run(steps=64)
+    center = (
+        float(solver.grid.x_coords[12]),
+        float(solver.grid.y_coords[12]),
+        float(solver.grid.z_coords[12]),
+    )
+    return surface, center
+
+
+class TestSpinoramaReporting:
+    """Sound Power weights are not passed off as the standard's table; relative levels are flagged."""
+
+    def test_without_reference_spectrum_levels_are_flagged_as_relative(self):
+        surface, center = _quick_spinorama_surface()
+        with pytest.warns(UserWarning, match="no reference_spectrum"):
+            spin = compute_spinorama(surface, acoustic_center=center)
+        assert spin.absolute_spl is False
+        np.testing.assert_array_equal(spin.freqs, surface.frequencies)
+
+    def test_reference_spectrum_normalizes_each_surface_frequency_without_warning(self):
+        surface, center = _quick_spinorama_surface()
+        with pytest.warns(UserWarning, match="reference_spectrum"):
+            raw = compute_spinorama(surface, acoustic_center=center)
+        reference = np.array([1.0, 2.0j])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            normalized = compute_spinorama(
+                surface, acoustic_center=center, reference_spectrum=reference
+            )
+        assert not caught
+        assert normalized.absolute_spl is True
+        np.testing.assert_allclose(normalized.horizontal_pressure, raw.horizontal_pressure / reference)
+        np.testing.assert_allclose(normalized.vertical_pressure, raw.vertical_pressure / reference)
+        offset_db = 20.0 * np.log10(np.abs(reference))
+        for name in ("on_axis_db", "listening_window_db", "early_reflections_db", "sound_power_db"):
+            np.testing.assert_allclose(getattr(normalized, name), getattr(raw, name) - offset_db)
+
+    def test_sound_power_weights_override(self):
+        surface, center = _quick_spinorama_surface()
+        with pytest.warns(UserWarning, match="reference_spectrum"):
+            default = compute_spinorama(surface, acoustic_center=center)
+        weights = cta2034_sound_power_weights(default.angles_deg)
+        weights[0] *= 3.0
+        with pytest.warns(UserWarning, match="reference_spectrum"):
+            custom = compute_spinorama(
+                surface, acoustic_center=center, sound_power_weights=weights
+            )
+        p_sq = np.abs(default.horizontal_pressure) ** 2 + np.abs(default.vertical_pressure) ** 2
+        expected_db = 10.0 * np.log10(np.sum(weights[:, np.newaxis] * p_sq, axis=0) / (20e-6) ** 2)
+        np.testing.assert_allclose(custom.sound_power_db, expected_db)
+        assert not np.allclose(custom.sound_power_db, default.sound_power_db)
+        with pytest.warns(UserWarning, match="reference_spectrum"), pytest.raises(
+            ValueError, match="sound_power_weights must have shape"
+        ):
+            compute_spinorama(
+                surface, acoustic_center=center, sound_power_weights=np.ones(5)
+            )
+
+
+class TestThieleSmallConsistency:
+    """Over-determined Thiele-Small inputs that contradict each other are reported."""
+
+    @pytest.mark.parametrize(
+        ("kwargs", "conflict"),
+        [
+            (dict(fs=45.0, mms=0.1, qts=0.3), r"fs \(Hz\)=45.*mms=0\.1 kg.*fs \(Hz\)=17\.2"),
+            (dict(fs=45.0, qts=0.9, qes=0.4, qms=5.0), r"qts=0\.9.*qes=0\.4 and qms=5.*qts=0\.37"),
+            (dict(fs=45.0, qts=0.3, cms=1e-3), r"cms \(m/N\)=0\.001.*vas=0\.022.*cms \(m/N\)=0\.000855"),
+            (dict(fs=45.0, qes=0.5, qms=5.0, bl=3.0), r"qes=0\.5.*bl=3.*qes=2\.7576"),
+            (dict(fs=45.0, qts=0.3, qms=5.0, rms=0.05), r"qms=5.*rms=0\.05.*qms=82\.7"),
+        ],
+    )
+    def test_contradictory_values_warn_naming_them(self, kwargs, conflict):
+        with pytest.warns(UserWarning, match=conflict):
+            ThieleSmallParameters(vas=0.022, sd=0.0135, re=6.0, **kwargs)
+
+    def test_rounded_datasheet_values_and_from_driver_pass_silently(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            rounded = ThieleSmallParameters(
+                fs=45.0,
+                vas=0.022,
+                sd=0.0135,
+                re=6.0,
+                mms=0.0146,
+                qes=0.32,
+                qms=5.0,
+                qts=0.30,
+            )
+            derived = ThieleSmallParameters.from_driver(_MockMovingCoilDriver())
+        assert not caught
+        assert rounded.mms == 0.0146 and rounded.qts == 0.30
+        assert derived.fs == pytest.approx(
+            1.0 / (2.0 * np.pi * np.sqrt(derived.mms * derived.cms))
+        )
+
+
+class TestThinWallDetection:
+    """A wall that falls between cell centers is reported instead of leaking silently."""
+
+    @pytest.mark.parametrize(
+        ("rounding", "message"),
+        [
+            (0.0, r"no cell centers fall inside the left, front, bottom wall\(s\)"),
+            (0.01, r"rounded edges and corners"),
+        ],
+    )
+    def test_leaking_walls_warn(self, rounding, message):
+        size = (0.18, 0.20, 0.26) if rounding == 0.0 else (0.203, 0.197, 0.211)
+        resolution = 0.01 if rounding == 0.0 else 0.004
+        enc = LoudspeakerEnclosure(
+            external_size=size, wall_thickness=0.003, baffle_rounding=rounding
+        )
+        with pytest.warns(UserWarning, match=message):
+            domain = enc.build_free_field_domain(
+                resolution=resolution, air_margin=0.02, pml_depth=4
+            )
+        labels, _ = ndimage.label(domain.air_mask)
+        centre = tuple(s // 2 for s in domain.air_mask.shape)
+        assert labels[centre] == labels[0, 0, 0], "cavity must really be open to the outside"
+
+    @pytest.mark.parametrize("resolution", [0.005, 0.02])
+    def test_default_wall_at_resolved_and_sub_cell_spacing_stays_silent(self, resolution):
+        enc = LoudspeakerEnclosure(external_size=(0.18, 0.20, 0.26))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            domain = enc.build_free_field_domain(
+                resolution=resolution, air_margin=0.02, pml_depth=4
+            )
+        assert not caught
+        labels, _ = ndimage.label(domain.air_mask)
+        centre = tuple(s // 2 for s in domain.air_mask.shape)
+        assert labels[centre] != labels[0, 0, 0]
+
+    @pytest.mark.parametrize("wall", [0.0, -0.01, 0.09])
+    def test_impossible_wall_thickness_raises(self, wall):
+        with pytest.raises(ValueError, match="wall_thickness"):
+            LoudspeakerEnclosure(external_size=(0.18, 0.20, 0.26), wall_thickness=wall)
+
+
+def test_vented_box_reports_lossy_cutoff_and_exposes_lossless_one():
+    """``f3_hz`` includes the default QL/QP losses; ``f3_lossless_hz`` is the textbook B4 figure."""
+    qts_b4 = float(1.0 / np.sqrt(4.0 + 2.0 * np.sqrt(2.0)))
+    ts = ThieleSmallParameters(fs=45.0, qts=qts_b4, qms=6.0, vas=0.022, sd=0.0135, re=6.0)
+
+    lossy = design_vented_box(ts, alignment="B4")
+    assert (lossy.ql, lossy.qp) == (7.0, 60.0)
+    assert lossy.f3_hz == pytest.approx(52.25, abs=0.5)
+    assert lossy.f3_lossless_hz == pytest.approx(ts.fs, rel=1e-2)
+
+    lossless = design_vented_box(ts, alignment="B4", ql=np.inf, qp=np.inf)
+    assert lossless.f3_hz == pytest.approx(lossy.f3_lossless_hz, abs=1e-6)
+    assert lossless.f3_lossless_hz == pytest.approx(lossless.f3_hz, abs=1e-9)
