@@ -35,7 +35,6 @@ import {
 import type {
   VoxelRendererHandle,
   VoxelGeometry,
-  GeometryMode,
   DownsampleMethod,
   ViewState,
   DemoGeometryType,
@@ -71,13 +70,6 @@ interface ViewerPageProps {
 // =============================================================================
 // Constants
 // =============================================================================
-
-const GEOMETRY_MODES: { value: GeometryMode; label: string }[] = [
-  { value: "wireframe", label: "Wireframe" },
-  { value: "solid", label: "Solid" },
-  { value: "transparent", label: "Transparent" },
-  { value: "hidden", label: "Hidden" },
-];
 
 const DOWNSAMPLE_METHODS: { value: DownsampleMethod; label: string }[] = [
   { value: "average", label: "Average" },
@@ -117,7 +109,7 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
   // Store selectors
   const pressure = useCurrentPressure();
   const { currentFrame, isPlaying, totalFrames, playbackSpeed, isLooping } = usePlaybackState();
-  const { voxelGeometry, threshold, displayFill, showAxes, showGrid, geometryMode } = useViewOptions();
+  const { voxelGeometry, threshold, displayFill, showAxes, showGrid, showWireframe, boundaryOpacity } = useViewOptions();
   const { shape, resolution } = useGridInfo();
   const { probeData } = useProbeData();
   const {
@@ -128,7 +120,6 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
   } = usePerformanceSettings();
 
   // Local state
-  const [geometryOpacity, setGeometryOpacity] = useState(30);
   const [viewMode, setViewMode] = useState<"time" | "spectrum">("time");
   const [showMetadata, setShowMetadata] = useState(false);
 
@@ -155,23 +146,29 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
   const toggleGrid = useSimulationStore((s) => s.toggleGrid);
   const setLooping = useSimulationStore((s) => s.setLooping);
   const setPlaybackSpeed = useSimulationStore((s) => s.setPlaybackSpeed);
-  const setGeometryMode = useSimulationStore((s) => s.setGeometryMode);
+  const setShowWireframe = useSimulationStore((s) => s.setShowWireframe);
+  const setBoundaryOpacity = useSimulationStore((s) => s.setBoundaryOpacity);
   const setEnableDownsampling = useSimulationStore((s) => s.setEnableDownsampling);
   const setTargetVoxels = useSimulationStore((s) => s.setTargetVoxels);
   const setDownsampleMethod = useSimulationStore((s) => s.setDownsampleMethod);
   const setShowPerformanceMetrics = useSimulationStore((s) => s.setShowPerformanceMetrics);
   const updatePerformanceMetrics = useSimulationStore((s) => s.updatePerformanceMetrics);
 
-  // Auto-load initial file path if provided (from Tauri events)
+  // Consume each desktop request once, including StrictMode effect replays.
+  // A request received during a load waits until the current one finishes.
+  const consumedPath = useRef<string | null>(null);
   useEffect(() => {
-    if (initialFilePath && !isLoaded && !isLoading) {
-      loadPath(initialFilePath).then(() => {
-        onInitialFileConsumed?.();
-      }).catch(() => {
-        onInitialFileConsumed?.();
+    if (!initialFilePath) {
+      consumedPath.current = null;
+    } else if (!isLoading && consumedPath.current !== initialFilePath) {
+      consumedPath.current = initialFilePath;
+      onInitialFileConsumed?.();
+      if (isLoaded) reset();
+      void loadPath(initialFilePath).catch(() => {
+        // The loader exposes the error in the upload panel.
       });
     }
-  }, [initialFilePath, isLoaded, isLoading, loadPath, onInitialFileConsumed]);
+  }, [initialFilePath, isLoaded, isLoading, loadPath, reset, onInitialFileConsumed]);
 
   // Load snapshot when frame changes
   useEffect(() => {
@@ -274,7 +271,8 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
         threshold,
         displayFill,
         voxelGeometry,
-        geometryMode,
+        showWireframe,
+        boundaryOpacity,
         showGrid,
         showAxes,
       },
@@ -286,7 +284,7 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
       },
       timestamp: new Date().toISOString(),
     };
-  }, [threshold, displayFill, voxelGeometry, geometryMode, showGrid, showAxes, currentFrame, totalFrames, shape, resolution]);
+  }, [threshold, displayFill, voxelGeometry, showWireframe, boundaryOpacity, showGrid, showAxes, currentFrame, totalFrames, shape, resolution]);
 
   // Handle file/URL/path loading with error handling
   const handleLoadFile = useCallback(
@@ -437,33 +435,27 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
           {/* Boundary Display */}
           <Panel title="Boundary Display">
             <div className="space-y-3">
-              <div className="flex flex-wrap gap-1">
-                {GEOMETRY_MODES.map((mode) => (
-                  <Badge
-                    key={mode.value}
-                    variant={geometryMode === mode.value ? "default" : "secondary"}
-                    className="cursor-pointer"
-                    onClick={() => setGeometryMode(mode.value)}
-                  >
-                    {mode.label}
-                  </Badge>
-                ))}
-              </div>
-              {geometryMode === "transparent" && (
-                <div className="space-y-1">
-                  <div className="flex justify-between text-xs text-muted-foreground">
-                    <span>Opacity</span>
-                    <span>{geometryOpacity}%</span>
-                  </div>
-                  <Slider
-                    value={[geometryOpacity]}
-                    onValueChange={(v) => setGeometryOpacity(v[0])}
-                    min={10}
-                    max={80}
-                    step={5}
-                  />
+              <Button
+                variant={showWireframe ? "default" : "outline"}
+                size="sm"
+                className="w-full"
+                onClick={() => setShowWireframe(!showWireframe)}
+              >
+                Wireframe
+              </Button>
+              <div className="space-y-1">
+                <div className="flex justify-between text-xs text-muted-foreground">
+                  <span>Opacity</span>
+                  <span>{boundaryOpacity}%</span>
                 </div>
-              )}
+                <Slider
+                  value={[boundaryOpacity]}
+                  onValueChange={(v) => setBoundaryOpacity(v[0])}
+                  min={0}
+                  max={100}
+                  step={5}
+                />
+              </div>
             </div>
           </Panel>
 
@@ -638,9 +630,9 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
           displayFill={displayFill}
           showGrid={showGrid}
           showAxes={showAxes}
-          geometryMode={geometryMode}
+          showWireframe={showWireframe}
+          boundaryOpacity={boundaryOpacity}
           demoType={"helmholtz" as DemoGeometryType}
-          geometryOpacity={geometryOpacity / 100}
           enableDownsampling={enableDownsampling}
           targetVoxels={targetVoxels}
           downsampleMethod={downsampleMethod}

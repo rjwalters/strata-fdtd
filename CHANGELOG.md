@@ -8,12 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `strata_fdtd.em`: a Yee-grid solver for Maxwell's equations in 1D, 2D and 3D (`EMFDTDSolver`) with a convolutional PML for EM,
+  current sheet and dipole sources, and dielectric, conducting, Debye and Lorentz media built from the acoustic pole expansion;
+  `examples/em/plane_wave_1d.py` and `examples/em/dielectric_slab.py` check it against the analytic plane wave and Fresnel's formulas
 - `TriangleMesh` (STL files and `manifold3d` solids) and `voxelize_solids`
 - `FDTDSolver.run(steps=...)` as an alternative to `duration`
 - CUDA as well as Apple GPU support in `GPUFDTDSolver`
 - `FDTDSolver.add_driver` and `DriverParameters`: rigid-piston moving-coil driver with two-way coupling to the air (CPU backends, uniform grids)
 - `FDTDSolver.add_far_field_surface`: pressure at any point outside a recording box
+- `FarFieldSurface.drive_spectrum`: the spectrum of a waveform drive in the convention of `FarFieldSurface.pressure`
 - `examples/loudspeaker_response.py`
+- `synchronize()` on `GPUFDTDSolver` and `BatchedGPUFDTDSolver`: wait for queued GPU work, for example before timing a loop of `step()`
 
 ### Changed
 - On macOS, importing the package sets `KMP_DUPLICATE_LIB_OK=TRUE` if it is unset, so that
@@ -27,19 +32,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`fs=45` with `mms=0.1`, `qts` against `qes` and `qms`, ...). `from_driver` and rounded datasheet values pass silently
 - `LoudspeakerEnclosure.build_free_field_domain` warns when a wall is too thin for the grid to sample and the cabinet
   cavity would leak into the outside air. `wall_thickness` must be positive and leave room for a cavity
+- `FarFieldSurface` is the only far-field surface and lives in `strata_fdtd.analysis` (`from strata_fdtd import FarFieldSurface`
+  still works). `compute_spinorama` takes it and uses its frequencies; `EnclosureSimulationDomain.near_field_box_bounds`
+  became `far_field_margin`
 
 ### Removed
 - `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`
+- `NearFieldBox` (`analysis.near_to_far.py`). With it go non-uniform grids, the `rfft` mode and choosing frequencies
+  after the run: `add_far_field_surface(margin, frequencies)` fixes them before the run and needs a uniform grid
 
 ### Fixed
+- `BatchedGPUFDTDSolver` never used CUDA: `device="auto"` could not select it and `device="cuda"` silently ran on the CPU.
+  Both solvers now report `using_gpu` on CUDA and wait for it in `run()`, and a `device` that is unavailable or unknown raises
+  instead of falling back to the CPU
 - Installed builds now use the compiled kernels; an import error had silently disabled them
 - `PML` was a plain damping sponge. It is now a convolutional PML. With 10 cells, echoes of a 2 kHz pulse on a 10 mm grid
   fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
-  `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
+  `GPUFDTDSolver` and `BatchedGPUFDTDSolver` now use the same layer (they kept the sponge until now, at about -29 dB), so all
+  solvers agree for the same timestep; their `pml_r_target`, `pml_order` and `pml_max_sigma` shape the layer's profile.
+  The layer needs memory variables, 30% of the four fields for 10 cells on a 100-cell axis, per band, and a
+  step takes about 15% longer on the CPU
 - Porous and viscoelastic materials lose energy and match their models; they could amplify sound
 - `design_vented_box` explains that `f3_hz` includes the default `ql` / `qp` losses (a B4 box tuned to 45 Hz reports about
   52 Hz); the new `VentedBoxDesign.f3_lossless_hz` gives the textbook cutoff
 - `cta2034_sound_power_weights` no longer presents its exact solid-angle weights as the CTA-2034-A Appendix A table
+- The `benchmarks/` scripts import and run again: they used module names removed by the reorganization,
+  put `src/` ahead of an installed build's compiled kernels, and `benchmark_ade.py` built pole materials
+  the solver now refuses. A test now imports every script in CI
 
 ## [0.1.0] - 2024-12-14
 

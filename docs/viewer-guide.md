@@ -5,7 +5,7 @@ Viewer Mode is a web-based 3D visualization tool for exploring FDTD simulation r
 ## Overview
 
 Viewer Mode helps you:
-- **Visualize pressure fields** in 3D with customizable colormaps
+- **Visualize pressure fields** in 3D or on 2D slices with a diverging colormap
 - **Animate wave propagation** with playback controls
 - **Analyze probe data** with time series and FFT plots
 - **Explore geometry** with material boundary overlays
@@ -15,90 +15,53 @@ Viewer Mode helps you:
 
 ### Installation
 
-```bash
-# Navigate to the viz directory
-cd viz
+The viewer is the `strata-web` package of the pnpm workspace. From the repository root:
 
-# Install dependencies (requires pnpm)
+```bash
+# Install workspace dependencies (requires pnpm; approve the esbuild build
+# script if pnpm reports ignored build scripts)
 pnpm install
 
-# Start development server
-pnpm dev
+# Build the shared UI library that strata-web imports
+pnpm --filter @strata/ui build
+
+# Start the development server
+pnpm --filter strata-web dev
 ```
 
-The visualizer will be available at **http://localhost:5173**.
+The web app is then available at **http://localhost:5173**. The examples gallery is served at the root, the viewer at **http://localhost:5173/viewer**.
 
 ### Loading Simulation Results
 
 #### Method 1: Upload HDF5 File
 
-1. Run your simulation to generate `results.h5`
-2. Open the Viewer in your browser
-3. Click **"Upload Results"** button
-4. Select your `results.h5` file
-5. Wait for upload and parsing (progress shown in bottom-right)
+1. Run your simulation to generate an HDF5 file with pressure snapshots, for example:
 
-#### Method 2: Load from URL (Local Development)
+   ```bash
+   fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
+   ```
 
-Place your results file in `viz/public/demos/` and access via URL parameter:
+2. Open http://localhost:5173/viewer in your browser
+3. Drop the file on the upload area or click **browse files**
+4. Wait for the file to be parsed (progress is shown on the upload screen)
 
-```
-http://localhost:5173/?data=demos/my_results
-```
+![The viewer's upload screen: a drop zone for HDF5 files, a "Load from URL" link and a "Simple Pulse" sample button](images/viewer-upload-screen.png)
 
-The visualizer will load `viz/public/demos/my_results/` which should contain:
-- `manifest.json`
-- `metadata.json`
-- `probes.json`
-- `geometry.json` (optional)
-- `snapshots/*.bin` (binary snapshot files)
+#### Method 2: Load from URL or Sample
 
-**Example directory structure:**
-```
-viz/public/demos/organ-pipes/
-├── manifest.json       # File references and metadata
-├── metadata.json       # Grid dimensions, resolution, timestep
-├── probes.json         # Probe time series data
-├── geometry.json       # Material boundaries (optional)
-└── snapshots/
-    ├── 0.bin
-    ├── 100.bin
-    ├── 200.bin
-    └── ...
-```
+Click **Load from URL** on the upload screen and paste the address of an `.h5` file served over HTTP, or click **Simple Pulse** to load the bundled sample (`strata-web/public/samples/simple-pulse.h5`, about 0.7 MB).
+
+Snapshots are what the viewer animates. A file written without `snapshot_interval` (or `--snapshot-interval`) contains only probe data, and the 3D and slice views stay empty.
 
 ## Interface Overview
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ FDTD Viewer                        [Upload] [Export ▼] │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│                   3D Visualization                      │
-│                                                         │
-│          [Pressure field with colormap]                 │
-│                                                         │
-│          Rotate: Left-drag                              │
-│          Pan: Right-drag                                │
-│          Zoom: Scroll                                   │
-│                                                         │
-├─────────────────────────────────────────────────────────┤
-│ ◄◄  ◄  ▶  ▶▶  [=========|======]  Frame: 42/100       │
-│ Loop: ☑  Speed: [====|=====] 1.0x                      │
-├─────────────────────────────────────────────────────────┤
-│ View Options                                            │
-│ Colormap: [Diverging ▼]  Threshold: [===|====] 0.1    │
-│ Geometry: [Point ▼]      Display Fill: [==|=====] 0.3  │
-│ Slice: [XY ▼] @ [====|====] 50                        │
-├─────────────────────────────────────────────────────────┤
-│ Probe Analysis                                          │
-│ Selected: [downstream ▼]                                │
-│ ┌─────────────────────────┬─────────────────────────┐  │
-│ │ Time Series             │ FFT Spectrum            │  │
-│ │ [Line plot]             │ [Frequency plot]        │  │
-│ └─────────────────────────┴─────────────────────────┘  │
-└─────────────────────────────────────────────────────────┘
-```
+![The web viewer with basic_pulse.h5 loaded: the pressure field as a point cloud in the 3D view, playback controls and the probe time series below, and the settings sidebar on the left](images/viewer-3d-pressure-field.png)
+
+The viewer has three regions:
+
+- **Sidebar (left)**: the simulation summary (grid, frames, resolution, duration) and the controls, grouped into panels: **View Mode** (3D or Slice), **Boundary Display**, **Voxel Display**, **Threshold**, **Display Fill**, **Playback**, **View Options**, **Probes**, **Sources**, **Performance** and **Export**.
+- **Main view**: the 3D pressure field or a 2D slice. Rotate with left-drag, pan with right-drag and zoom with the scroll wheel.
+- **Bottom panel**: the transport buttons (jump to start, previous frame, play/pause, next frame, jump to end), the frame scrubber with a frame counter and time readout, and the probe plots, switched with the **Time Series**, **Spectrum** and **Coherence** tabs.
 
 ## Playback Controls
 
@@ -140,6 +103,12 @@ Adjust animation speed from 0.25x to 4x:
 
 ## 3D Visualization
 
+The 3D view draws the pressure field as a cloud of colored points, one per (downsampled) voxel, using a diverging colormap: red for compression, blue for rarefaction and white near zero pressure.
+
+The pressure field is **not drawn until you select it**: under **Voxel Display → Geometry**, click **Points**. The default, **Hidden**, shows an empty domain. Raise **Threshold** to hide voxels below a fraction of the peak pressure so that the wavefront stands out (the capture below uses 15%).
+
+![3D pressure field of basic_pulse.h5 at step 100 with Threshold 15%: the wavefront expands from the source (left) towards the probe (right) and reflects off the rigid domain walls](images/viewer-3d-pressure-field.png)
+
 ### Camera Controls
 
 **Mouse:**
@@ -154,7 +123,8 @@ Adjust animation speed from 0.25x to 4x:
 
 ### Colormaps
 
-Three colormap options for pressure field visualization:
+The viewer always renders pressure with the **diverging** colormap shown above. The store also defines `magnitude` and `viridis`, but the web viewer has no control that selects them yet, so the descriptions below apply to those colormaps only once a selector is added:
+
 
 #### 1. Diverging (Red-Blue)
 **Best for**: Bipolar pressure fields (positive and negative pressure)
@@ -236,7 +206,10 @@ Don't show geometry (only pressure field):
 
 ## Slice Planes
 
-View 2D cross-sections of the 3D pressure field:
+View 2D cross-sections of the 3D pressure field. Switch to **Slice** under **View Mode**; the **Slice View** panel then lets you pick the axis and drag the plane through the domain.
+
+![Slice view of basic_pulse.h5: the XZ plane through the source and probe (Y = 5.0 cm) at step 100, with the pressure range and slice position shown in the top-left corner](images/viewer-slice-view.png)
+
 
 ### Slice Orientations
 
@@ -255,7 +228,12 @@ Drag slider to move slice plane through the volume:
 
 ## Probe Analysis
 
-Analyze pressure measurements at probe locations.
+Analyze pressure measurements at probe locations. The plots live in the bottom panel, below the playback controls.
+
+![Bottom panel with the Time Series tab active: the pressure recorded by the downstream probe of basic_pulse.h5 over the full 1 ms run](images/viewer-probe-time-series.png)
+
+![Bottom panel with the Spectrum tab active: the magnitude spectrum of the same probe, with the probe name shown next to the tabs](images/viewer-probe-spectrum.png)
+
 
 ### Selecting a Probe
 
@@ -279,10 +257,10 @@ Use the **Selected** dropdown to choose a probe by name:
 - **Decay**: How does pressure decrease over time?
 - **Reflections**: Secondary peaks indicate reflections
 
-**Example observations:**
-- Pulse arrives at ~600 steps (~1.2 µs for 50mm distance)
-- Peak amplitude ~1.0 Pa
-- Ringing indicates reflections from boundaries
+**Example observations** (from the `basic_pulse` capture above, 100 mm cube with rigid walls, probe 50 mm from the source):
+- The first arrival is the small bump at about 150 µs (step 93): 50 mm at 343 m/s takes about 146 µs
+- The direct arrival is weak; the larger peaks after about 350 µs are reflections from the domain walls
+- The signal is still ringing when the 1 ms run ends
 
 ### FFT Spectrum Plot
 
@@ -298,87 +276,61 @@ Use the **Selected** dropdown to choose a probe by name:
 - **Harmonics**: Integer multiples of fundamental
 - **Bandwidth**: Spread of energy across frequencies
 
-**Example observations:**
-- Peak at 40 kHz (matches source)
-- Bandwidth ~10 kHz (Gaussian pulse is broadband)
-- Higher harmonics indicate nonlinear effects or reflections
+**Example observations** (same `basic_pulse` run):
+- The spectrum peaks near 80 kHz; the source is a 40 kHz Gaussian pulse with an 80 kHz bandwidth, so its energy is spread over a wide band rather than concentrated at the center frequency
+- The many smaller peaks are the wall reflections seen in the time series
+- The spectrum drops to zero at the Nyquist frequency (1 / 2 dt, about 313 kHz for this run)
 
 ### Export Probe Data
 
-Click **Export** → **Probe Data** to download:
+Expand **Data** in the **Export** panel and click **Probe Data (CSV)** to download one row per sample with a column per probe:
 
-**CSV format:**
 ```csv
-time,pressure
-0.0,0.0
-1.94e-09,0.023
-3.88e-09,0.15
+time,downstream
+0.000000000,-0.000000123
+0.000001599,0.000000456
 ...
-```
-
-**JSON format:**
-```json
-{
-  "probe_name": "downstream",
-  "position": [0.075, 0.05, 0.05],
-  "time": [0.0, 1.94e-09, ...],
-  "pressure": [0.0, 0.023, ...]
-}
 ```
 
 ## Export Capabilities
 
+The **Export** panel at the bottom of the sidebar has three sections: **Screenshot**, **Animation** and **Data**. Each section expands when clicked.
+
+![The Export panel with the Screenshot section expanded: resolution choices 1x, 2x and 4x above an Export PNG button, with the collapsed Animation and Data sections below](images/viewer-export-panel.png)
+
 ### Screenshots
 
-Capture current view as PNG image:
+Capture the current view as a PNG image:
 
-1. Navigate to desired frame and angle
-2. Click **Export** → **Screenshot**
-3. Choose resolution:
-   - **1x**: Current browser resolution
-   - **2x**: Double resolution (high quality)
-   - **4x**: Quadruple resolution (publication quality)
+1. Navigate to the desired frame and angle
+2. Expand **Screenshot** in the **Export** panel
+3. Choose the resolution:
+    - **1x**: current browser resolution
+    - **2x**: double resolution (high quality)
+    - **4x**: quadruple resolution (publication quality)
+4. Click **Export PNG**
 
-**Output**: `fdtd_screenshot_frame_042.png`
+**Output**: a PNG file of the 3D or slice canvas.
 
-### Animated GIF
+### Animation
 
-Export frame sequence as animated GIF:
+Export a frame range as a GIF or as a sequence of PNG files packed into a ZIP archive:
 
-1. Set frame range (e.g., frames 0-100)
-2. Click **Export** → **Animated GIF**
-3. Configure:
-   - **Frame rate**: 10 FPS (default), 30 FPS, 60 FPS
-   - **Quality**: Low/Medium/High
-   - **Loop**: ✓ Yes or ☐ No
-4. Wait for encoding (uses FFmpeg.wasm in browser)
+1. Expand **Animation**
+2. Pick the **Format** (`png-sequence` or `gif`), the **Resolution** (1x or 2x), the **FPS** (5, 10, 15 or 30) and the **Frame Range**
+3. Click **Export ZIP** or **Export GIF** and wait for the frames to render and encode
 
-**Output**: `fdtd_animation.gif`
+**Performance:** small grids (<100³) take seconds; large grids (>200³) can take minutes. Reduce the frame rate or the resolution to speed things up.
 
-**Performance:**
-- Small grids (<100³): ~10 seconds
-- Large grids (>200³): May take minutes
-- Reduce frame rate or quality for faster export
+In slice mode an extra **Slice Animation** section exports a time animation at a fixed slice position, or a sweep of the slice position at a fixed timestep.
 
 ### Data Export
 
-Export full state or probe data:
+The **Data** section exports the numbers behind the plots:
 
-#### JSON (Full State)
-Complete visualization state for reproducibility:
-```json
-{
-  "frame": 42,
-  "colormap": "diverging",
-  "threshold": 0.1,
-  "camera": { "position": [...], "target": [...] },
-  "probes": { ... },
-  "metadata": { ... }
-}
-```
-
-#### CSV (Probe Data)
-Probe time series for external analysis (Excel, Python, MATLAB).
+- **Current Frame (CSV)**: the pressure field of the frame on screen as a grid
+- **Probe Data (CSV)**: the probe time series for external analysis (Excel, Python, MATLAB)
+- **View State (JSON)**: the current frame and view options, for reproducibility
 
 ## URL State Sharing
 
@@ -537,11 +489,6 @@ Time-frequency analysis of probe data:
 
 For technical details about the visualizer implementation:
 
-- **Source**: `viz/src/` directory
-- **README**: `viz/README.md` (technical documentation)
-- **Performance Benchmarks**: `pnpm benchmark` (see viz/README.md)
-- **Tests**: `pnpm test`
+- **Source**: `strata-web/src/` (viewer page) and `strata-ui/src/` (3D renderer, slice renderer, plots, HDF5 loader)
+- **Tests**: `pnpm --filter strata-ui test` and `pnpm --filter strata-web test`
 
----
-
-**Visualizer Documentation**: This guide describes the FDTD Viewer as it exists in the `viz/` directory. For the latest features and updates, see `viz/README.md`.

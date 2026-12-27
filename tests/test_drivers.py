@@ -23,6 +23,12 @@ def db(x):
     return 20 * np.log10(np.abs(x))
 
 
+def spectrum(samples, dt, freqs):
+    """DFT of a recording at ``freqs``, numbered like ``FarFieldSurface.pressure``."""
+    t = (np.arange(len(samples)) + 1) * dt
+    return np.array([np.sum(samples * np.exp(-2j * np.pi * f * t)) for f in freqs]) * dt
+
+
 def two_boxes(side=0.2, dx=0.01, **kwargs):
     """Woofer in the wall between two equal sealed boxes, so nothing is radiated."""
     a = round(side / dx)
@@ -179,14 +185,60 @@ class TestRadiation:
         for n, s in enumerate(spots):
             solver.add_probe(str(n), position=s)
         solver.run(duration=0.012)
-        t = (np.arange(solver.step_count) + 1) * solver.dt
         got = surface.pressure((np.array(spots) + 0.5) * 0.01)
         for n in range(3):
-            data = solver.get_probe_data(str(n))[str(n)]
-            want = np.array([np.sum(data * np.exp(-2j * np.pi * k * t)) for k in f]) * solver.dt
+            want = spectrum(solver.get_probe_data(str(n))[str(n)], solver.dt, f)
             assert np.all(np.abs(got[:, n] / want - 1) < 0.05), n
         with pytest.raises(ValueError, match="outside"):
             surface.pressure((0.35, 0.3, 0.32))
+
+    def test_piston_on_finite_baffle_far_field_matches_probes(self):
+        """A box round a piston on a finite baffle reproduces probes on axis, off axis and behind.
+
+        The Rayleigh integral is no reference for a finite baffle: its edges move the level
+        by several dB. The pressure the simulation itself records at 0.15 m is, in front and
+        behind the baffle.
+        """
+        dx, a, r0 = 0.0075, 0.05, 0.15
+        q = DriverParameters(Sd=np.pi * a**2, Mmd=0.05, Cms=1e-6, Rms=450, BL=5, Re=6)
+        pml, side, margin = 10, 28, 21  # 0.21 m baffle; the box passes 2 cells outside its edge
+        n = 2 * (margin + 16)  # the 60 deg probe lies 2 cells outside the box
+        y_wall = 26  # leaves room for the probe behind the baffle and the PML
+        shape = (n, y_wall + 33, n)
+        solver = FDTDSolver(shape=shape, resolution=dx)
+        air = np.ones(shape, bool)
+        c = n // 2
+        baffle = slice(c - side // 2, c + side // 2)
+        air[baffle, y_wall : y_wall + 2, baffle] = False
+        solver.set_geometry(air)
+        solver.add_boundary(PML(depth=pml))
+        driver = solver.add_driver(
+            "p", q, (c * dx, (y_wall + 1) * dx, c * dx), "y", gaussian_voltage(4000)
+        )
+        f = np.array([500.0, 1000, 2000, 3000])
+        surface = solver.add_far_field_surface(margin, f)
+        spots = {}
+        for angle in (0, 30, 60, 150):
+            t = np.radians(angle)
+            index = (
+                c + int(round(r0 / dx * np.sin(t))),
+                y_wall + 2 + int(round(r0 / dx * np.cos(t))),
+                c,
+            )
+            solver.add_probe(str(angle), position=index)
+            spots[angle] = (np.array(index) + 0.5) * dx
+        solver.run(duration=0.008)
+
+        velocity = np.abs(driver.record()["velocity"])
+        assert velocity[-1] < 1e-3 * velocity.max()
+
+        got = surface.pressure(np.array(list(spots.values())))
+        for m, angle in enumerate(spots):
+            data = solver.get_probe_data(str(angle))[str(angle)]
+            want = spectrum(data, solver.dt, f)
+            assert np.all(np.abs(got[:, m] / want - 1) < 0.05), angle
+        with pytest.raises(ValueError, match="outside"):
+            surface.pressure((c * dx, (y_wall + 4) * dx, c * dx))
 
 
 class TestPortedBox:

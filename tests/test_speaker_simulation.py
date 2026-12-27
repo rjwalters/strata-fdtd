@@ -1,7 +1,7 @@
 """Comprehensive physics & API verification tests for loudspeaker design and Spinorama.
 
 Covers:
-1. 3D Kirchhoff-Helmholtz near-to-far-field (`NearFieldBox`) monopole isotropy,
+1. 3D Kirchhoff-Helmholtz far-field surface (`FarFieldSurface`) monopole isotropy,
    exact reference in-grid FDTD probe agreement, leapfrog half-step velocity
    phase cancellation, and dipole figure-8 directivity & Directivity Index.
 2. `LoudspeakerEnclosure` free-field domain builder (`origin`, `baffle_rounding`,
@@ -25,18 +25,24 @@ from scipy import ndimage
 from strata_fdtd import PML, FDTDSolver, GaussianPulse, LoudspeakerEnclosure
 from strata_fdtd.analysis import (
     DriverTelemetryRecorder,
-    NearFieldBox,
+    FarFieldSurface,
     PortFluxMonitor,
     ThieleSmallParameters,
     beamwidth_deg,
     classify_chuffing_risk,
     compute_spinorama,
-    compute_waveform_spectrum,
     cta2034_sound_power_weights,
     design_sealed_box,
     design_vented_box,
 )
 from strata_fdtd.geometry.loudspeaker import EnclosureSimulationDomain
+
+
+def probe_spectrum(trace, dt, freqs):
+    """DFT of a probe recording at ``freqs``, numbered like ``FarFieldSurface.pressure``."""
+    t = (np.arange(len(trace)) + 1) * dt
+    return np.array([np.sum(trace * np.exp(-2j * np.pi * f * t)) for f in freqs]) * dt
+
 
 # =============================================================================
 # Test 1: Monopole & Dipole Kirchhoff-Helmholtz Analytical Verification
@@ -44,7 +50,7 @@ from strata_fdtd.geometry.loudspeaker import EnclosureSimulationDomain
 
 
 class TestKirchhoffHelmholtzAndSpinorama:
-    """Analytical & reference-grid verification of NearFieldBox and CTA-2034 Spinorama."""
+    """Analytical & reference-grid verification of FarFieldSurface and CTA-2034 Spinorama."""
 
     def test_monopole_isotropy_analytical_and_reference_probe_agreement(self):
         """Compact 36x36x36 FDTD monopole matches 2 m isotropy (<0.5 dB) & in-grid probe (<0.6 dB)."""
@@ -52,7 +58,7 @@ class TestKirchhoffHelmholtzAndSpinorama:
         pml_depth = 8
         duration = 0.0050
 
-        # 1. Compact 36x36x36 FDTD domain with NearFieldBox
+        # 1. Compact 36x36x36 FDTD domain with a far-field surface
         solver = FDTDSolver(shape=(36, 36, 36), resolution=dx)
         solver.add_boundary(PML(depth=pml_depth, axis="all"))
         src_idx = (18, 18, 18)
@@ -64,9 +70,10 @@ class TestKirchhoffHelmholtzAndSpinorama:
         )
         solver.add_source(pulse)
 
-        box = NearFieldBox.from_solver(solver, pml_depth=pml_depth)
-        assert box.bounds == ((10, 25), (10, 25), (10, 25))
-        solver.run(duration=duration, callback=box.make_callback(solver))
+        test_freqs = np.array([600.0, 850.0, 1100.0, 1350.0])
+        surface = solver.add_far_field_surface(pml_depth + 2, test_freqs)
+        solver.run(duration=duration)
+        assert surface.steps == solver.step_count
 
         # Exact cell-center coordinates of point source (18, 18, 18)
         src_center = (
@@ -75,15 +82,12 @@ class TestKirchhoffHelmholtzAndSpinorama:
             float(solver.grid.z_coords[src_idx[2]]),
         )
 
-        test_freqs = np.array([600.0, 850.0, 1100.0, 1350.0])
-        ref_spec = compute_waveform_spectrum(
-            pulse, box.n_samples, solver.dt, freqs=test_freqs
-        )
+        # The drive sampled as the solver injects it, in the convention of the surface
+        ref_spec = surface.drive_spectrum(pulse)
 
         spin = compute_spinorama(
-            box,
+            surface,
             acoustic_center=src_center,
-            freqs=test_freqs,
             distance_m=2.0,
             forward_axis=(0.0, -1.0, 0.0),
             reference_spectrum=ref_spec,
@@ -105,7 +109,7 @@ class TestKirchhoffHelmholtzAndSpinorama:
 
         # Verify exact analytical 3D monopole Green's function agreement at R = 2.0 m
         obs_2m = np.array([[src_center[0] + 2.0, src_center[1], src_center[2]]])
-        _, p_2m = box.project(obs_2m, freqs=test_freqs)
+        p_2m = surface.pressure(obs_2m)[:, 0]
         omega = 2.0 * np.pi * test_freqs
         k = omega / solver.c
         p_analytic_2m = (
@@ -114,7 +118,7 @@ class TestKirchhoffHelmholtzAndSpinorama:
             * np.exp(-1j * k * 2.0)
             / (4.0 * np.pi * 2.0)
         )
-        analytic_err_db = np.abs(20.0 * np.log10(np.abs(p_2m[0]) / np.abs(p_analytic_2m)))
+        analytic_err_db = np.abs(20.0 * np.log10(np.abs(p_2m) / np.abs(p_analytic_2m)))
         assert np.all(analytic_err_db < 0.15), (
             f"Analytical 3D monopole mismatch >= 0.15 dB: {analytic_err_db}"
         )
@@ -131,17 +135,11 @@ class TestKirchhoffHelmholtzAndSpinorama:
                 amplitude=1.0,
             )
         )
-        ext_box = NearFieldBox(
-            ext_solver.grid,
-            ((12, 23), (12, 23), (12, 23)),
-            rho=ext_solver.rho,
-            c=ext_solver.c,
-            dt=ext_solver.dt,
-        )
-        ext_solver.run(steps=box.n_samples, callback=ext_box.make_callback(ext_solver))
-        _, p_ext_null = ext_box.project(obs_2m, freqs=test_freqs)
+        ext_surface = ext_solver.add_far_field_surface(12, test_freqs)
+        ext_solver.run(steps=surface.steps)
+        p_ext_null = ext_surface.pressure(obs_2m)[:, 0]
         extinction_db = 20.0 * np.log10(
-            np.abs(p_2m[0]) / np.maximum(np.abs(p_ext_null[0]), 1e-30)
+            np.abs(p_2m) / np.maximum(np.abs(p_ext_null), 1e-30)
         )
         assert np.all(extinction_db > 35.0), (
             f"Helmholtz exterior-source extinction < 35 dB: {extinction_db}"
@@ -166,19 +164,17 @@ class TestKirchhoffHelmholtzAndSpinorama:
         ref_solver.run(duration=0.0031)
 
         probe_trace = ref_solver.get_probe_data("direct")["direct"]
-        probe_spec = compute_waveform_spectrum(
-            probe_trace, len(probe_trace), ref_solver.dt, freqs=test_freqs
-        )
+        probe_spec = probe_spectrum(probe_trace, ref_solver.dt, test_freqs)
 
-        # Project compact 36^3 NearFieldBox to exact same +0.18 m relative coordinate
+        # Project compact 36^3 surface to exact same +0.18 m relative coordinate
         obs_probe_equiv = np.array(
             [[src_center[0] + probe_offset_cells * dx, src_center[1], src_center[2]]]
         )
-        _, kh_spec = box.project(obs_probe_equiv, freqs=test_freqs)
+        kh_spec = surface.pressure(obs_probe_equiv)[:, 0]
 
-        err_db = np.abs(20.0 * np.log10(np.abs(kh_spec[0]) / np.abs(probe_spec)))
+        err_db = np.abs(20.0 * np.log10(np.abs(kh_spec) / np.abs(probe_spec)))
         assert np.all(err_db < 0.6), (
-            f"NearFieldBox vs direct in-grid FDTD probe error >= 0.6 dB: {err_db}"
+            f"Far-field surface vs direct in-grid FDTD probe error >= 0.6 dB: {err_db}"
         )
 
     def test_dipole_figure_eight_null_and_directivity_index(self):
@@ -206,8 +202,9 @@ class TestKirchhoffHelmholtzAndSpinorama:
             )
         )
 
-        box = NearFieldBox.from_solver(solver, pml_depth=pml_depth)
-        solver.run(duration=0.0055, callback=box.make_callback(solver))
+        freqs = np.array([600.0, 850.0, 1100.0])
+        surface = solver.add_far_field_surface(pml_depth + 2, freqs)
+        solver.run(duration=0.0055)
 
         # Midpoint between j=17 (0.175) and j=19 (0.195) is y = 0.185 (cell 18 center)
         center = (
@@ -215,14 +212,12 @@ class TestKirchhoffHelmholtzAndSpinorama:
             float(solver.grid.y_coords[18]),
             float(solver.grid.z_coords[18]),
         )
-        freqs = np.array([600.0, 850.0, 1100.0])
 
         # No reference_spectrum: relative levels only, flagged by a warning
         with pytest.warns(UserWarning, match="reference_spectrum"):
             spin = compute_spinorama(
-                box,
+                surface,
                 acoustic_center=center,
-                freqs=freqs,
                 distance_m=2.0,
                 forward_axis=(0.0, -1.0, 0.0),
             )
@@ -263,7 +258,6 @@ class TestKirchhoffHelmholtzAndSpinorama:
         assert np.isclose(
             w[9], 0.125 * (np.cos(np.deg2rad(85.0)) - np.cos(np.deg2rad(95.0))), rtol=1e-9
         )
-        assert "does not reproduce" in (cta2034_sound_power_weights.__doc__ or "")
 
         # Asymmetric beamwidth test: +45 deg on positive side, -30 deg on negative side
         signed = ((angles + 180.0) % 360.0) - 180.0
@@ -322,10 +316,13 @@ class TestBaffledSpeakerCabinetSpinorama:
         # True = air, False = solid cabinet walls
         assert np.any(domain.air_mask)
         assert np.any(~domain.air_mask)
-        # Near-field box faces sit entirely in free air
-        (i0, i1), (j0, j1), (k0, k1) = domain.near_field_box_bounds
-        assert np.all(domain.air_mask[i0, j0 : j1 + 1, k0 : k1 + 1])
-        assert np.all(domain.air_mask[i1, j0 : j1 + 1, k0 : k1 + 1])
+        # Far-field surface faces sit entirely in free air, 2 cells outside the PML
+        m = domain.far_field_margin
+        assert m == 10
+        air = domain.air_mask
+        assert air[m, m:-m, m:-m].all() and air[-m - 1, m:-m, m:-m].all()
+        assert air[m:-m, m, m:-m].all() and air[m:-m, -m - 1, m:-m].all()
+        assert air[m:-m, m:-m, m].all() and air[m:-m, m:-m, -m - 1].all()
 
     def test_baffled_cabinet_front_to_back_shadowing_and_monotonic_di(self):
         """3D FDTD cabinet simulation exhibits baffle-step front>rear and rising high-freq DI."""
@@ -362,19 +359,17 @@ class TestBaffledSpeakerCabinetSpinorama:
         for source in domain.enclosure_translated.get_membrane_sources():
             solver.add_source(source)
 
-        box = NearFieldBox.from_solver(solver, bounds=domain.near_field_box_bounds)
-        solver.run(duration=0.0045, callback=box.make_callback(solver))
-
         # Octave-spaced frequency bands from low-frequency diffraction to high-ka beaming
         freqs = np.array([350.0, 750.0, 1500.0, 3200.0])
-        ref_spec = compute_waveform_spectrum(pulse, box.n_samples, solver.dt, freqs=freqs)
+        surface = solver.add_far_field_surface(domain.far_field_margin, freqs)
+        solver.run(duration=0.0045)
+
         spin = compute_spinorama(
-            box,
+            surface,
             acoustic_center=domain.acoustic_center,
-            freqs=freqs,
             distance_m=2.0,
             forward_axis=domain.forward_axis,
-            reference_spectrum=ref_spec,
+            reference_spectrum=surface.drive_spectrum(pulse),
         )
 
         # Mid/high-frequency front-hemisphere radiation exceeds rear-hemisphere shadow by > 4 dB
@@ -696,14 +691,15 @@ class TestThieleSmallAndTelemetry:
         with pytest.raises(ValueError, match="Specify exactly one"):
             PortFluxMonitor(center=(0.1, 0.1, 0.1), normal_axis="y")
 
-    def test_rfft_projection_and_solver_callback_integration(self):
-        """Verify NearFieldBox rfft mode (freqs=None) and DriverTelemetryRecorder solver callback."""
+    def test_far_field_reset_and_solver_callback_integration(self):
+        """Verify ``solver.reset()`` clears a far-field surface and the telemetry callback."""
         solver = FDTDSolver(shape=(24, 24, 24), resolution=0.01)
         solver.add_boundary(PML(depth=5, axis="all"))
         pulse = GaussianPulse(position=(12, 12, 12), frequency=1000.0, bandwidth=1600.0)
         solver.add_source(pulse)
 
-        box = NearFieldBox.from_solver(solver)
+        freqs = np.array([500.0, 1000.0, 2000.0])
+        surface = solver.add_far_field_surface(7, freqs)
         drv = _MockMovingCoilDriver()
         # Attach callable .voltage(t) attribute to test duck-typed callable voltage branch
         drv_with_fn = _MockMovingCoilDriver()
@@ -712,22 +708,21 @@ class TestThieleSmallAndTelemetry:
         drv_with_fn.current = 0.15
         recorder = DriverTelemetryRecorder(drv_with_fn)
 
-        def _cb(step: int) -> None:
-            box.record(solver)
-            recorder.record(solver)
-
-        solver.run(steps=64, callback=_cb)
-        assert box.n_samples == 64
+        solver.run(steps=64, callback=recorder.make_callback(solver))
+        assert surface.steps == 64
         assert recorder.n_samples == 64
 
-        freqs_rfft, p_rfft = box.project(np.array([0.125, -1.5, 0.125]), n_fft=128)
-        assert freqs_rfft.shape == (65,)
-        assert p_rfft.shape == (1, 65)
+        spots = np.array([[0.125, -1.5, 0.125], [0.125, 0.125, 1.5]])
+        pressure = surface.pressure(spots)
+        assert pressure.shape == (3, 2)
+        assert np.all(np.abs(pressure) > 0)
+        assert surface.drive_spectrum(pulse).shape == (3,)
 
-        box.reset()
+        solver.reset()
         recorder.reset()
-        assert box.n_samples == 0
+        assert surface.steps == 0
         assert recorder.n_samples == 0
+        assert np.all(surface.pressure(spots) == 0)
         assert drv.re > 0
 
     def test_piston_trace_and_coupled_driver_duck_typing(self):
@@ -876,57 +871,60 @@ def test_recorder_as_step_callback_on_a_driver_with_its_own_log():
 # =============================================================================
 
 
-def _quick_spinorama_box() -> tuple[NearFieldBox, tuple[float, float, float]]:
+def _quick_spinorama_surface() -> tuple[FarFieldSurface, tuple[float, float, float]]:
     """Record a cheap 24^3 point-source run for Spinorama API tests (no physics claims)."""
     solver = FDTDSolver(shape=(24, 24, 24), resolution=0.01)
     solver.add_boundary(PML(depth=5, axis="all"))
     solver.add_source(
         GaussianPulse(position=(12, 12, 12), frequency=1000.0, bandwidth=1600.0)
     )
-    box = NearFieldBox.from_solver(solver)
-    solver.run(steps=64, callback=box.make_callback(solver))
+    surface = solver.add_far_field_surface(7, np.array([500.0, 1000.0]))
+    solver.run(steps=64)
     center = (
         float(solver.grid.x_coords[12]),
         float(solver.grid.y_coords[12]),
         float(solver.grid.z_coords[12]),
     )
-    return box, center
+    return surface, center
 
 
 class TestSpinoramaReporting:
     """Sound Power weights are not passed off as the standard's table; relative levels are flagged."""
 
     def test_without_reference_spectrum_levels_are_flagged_as_relative(self):
-        box, center = _quick_spinorama_box()
+        surface, center = _quick_spinorama_surface()
         with pytest.warns(UserWarning, match="no reference_spectrum"):
-            spin = compute_spinorama(box, acoustic_center=center, freqs=np.array([500.0, 1000.0]))
+            spin = compute_spinorama(surface, acoustic_center=center)
         assert spin.absolute_spl is False
+        np.testing.assert_array_equal(spin.freqs, surface.frequencies)
 
-    def test_with_reference_spectrum_no_warning_and_levels_unchanged(self):
-        box, center = _quick_spinorama_box()
-        freqs = np.array([500.0, 1000.0])
+    def test_reference_spectrum_normalizes_each_surface_frequency_without_warning(self):
+        surface, center = _quick_spinorama_surface()
         with pytest.warns(UserWarning, match="reference_spectrum"):
-            raw = compute_spinorama(box, acoustic_center=center, freqs=freqs)
+            raw = compute_spinorama(surface, acoustic_center=center)
+        reference = np.array([1.0, 2.0j])
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            unit_ref = compute_spinorama(
-                box, acoustic_center=center, freqs=freqs, reference_spectrum=np.ones(2)
+            normalized = compute_spinorama(
+                surface, acoustic_center=center, reference_spectrum=reference
             )
         assert not caught
-        assert unit_ref.absolute_spl is True
+        assert normalized.absolute_spl is True
+        np.testing.assert_allclose(normalized.horizontal_pressure, raw.horizontal_pressure / reference)
+        np.testing.assert_allclose(normalized.vertical_pressure, raw.vertical_pressure / reference)
+        offset_db = 20.0 * np.log10(np.abs(reference))
         for name in ("on_axis_db", "listening_window_db", "early_reflections_db", "sound_power_db"):
-            np.testing.assert_allclose(getattr(unit_ref, name), getattr(raw, name))
+            np.testing.assert_allclose(getattr(normalized, name), getattr(raw, name) - offset_db)
 
     def test_sound_power_weights_override(self):
-        box, center = _quick_spinorama_box()
-        freqs = np.array([500.0, 1000.0])
+        surface, center = _quick_spinorama_surface()
         with pytest.warns(UserWarning, match="reference_spectrum"):
-            default = compute_spinorama(box, acoustic_center=center, freqs=freqs)
+            default = compute_spinorama(surface, acoustic_center=center)
         weights = cta2034_sound_power_weights(default.angles_deg)
         weights[0] *= 3.0
         with pytest.warns(UserWarning, match="reference_spectrum"):
             custom = compute_spinorama(
-                box, acoustic_center=center, freqs=freqs, sound_power_weights=weights
+                surface, acoustic_center=center, sound_power_weights=weights
             )
         p_sq = np.abs(default.horizontal_pressure) ** 2 + np.abs(default.vertical_pressure) ** 2
         expected_db = 10.0 * np.log10(np.sum(weights[:, np.newaxis] * p_sq, axis=0) / (20e-6) ** 2)
@@ -936,7 +934,7 @@ class TestSpinoramaReporting:
             ValueError, match="sound_power_weights must have shape"
         ):
             compute_spinorama(
-                box, acoustic_center=center, freqs=freqs, sound_power_weights=np.ones(5)
+                surface, acoustic_center=center, sound_power_weights=np.ones(5)
             )
 
 

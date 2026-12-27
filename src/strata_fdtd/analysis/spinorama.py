@@ -1,7 +1,7 @@
 """ANSI/CTA-2034-A (CEA-2034) Spinorama far-field loudspeaker directivity analysis.
 
 Evaluates horizontal and vertical polar orbits around a loudspeaker's acoustic
-center at a standard 2.0 m anechoic measurement sphere via :class:`NearFieldBox`
+center at a standard 2.0 m anechoic measurement sphere via :class:`FarFieldSurface`
 and computes the full suite of CTA-2034 energy-averaged curves, Directivity
 Indices, front-to-back ratio, and -6 dB horizontal/vertical beamwidths.
 """
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from strata_fdtd.analysis.near_to_far import NearFieldBox
+from strata_fdtd.analysis.far_field import FarFieldSurface
 
 P_REF_PA = 20e-6
 
@@ -334,11 +334,9 @@ def beamwidth_deg(
 
 
 def compute_spinorama(
-    near_field_box: NearFieldBox,
+    surface: FarFieldSurface,
     *,
     acoustic_center: tuple[float, float, float],
-    freqs: NDArray[np.floating] | None = None,
-    n_fft: int | None = None,
     distance_m: float = 2.0,
     forward_axis: tuple[float, float, float] = (0.0, -1.0, 0.0),
     up_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
@@ -346,20 +344,21 @@ def compute_spinorama(
     p_ref: float = P_REF_PA,
     sound_power_weights: NDArray[np.floating] | None = None,
 ) -> SpinoramaResult:
-    """Compute ANSI/CTA-2034-A Spinorama curves from a recorded :class:`NearFieldBox`.
+    """Compute ANSI/CTA-2034-A Spinorama curves from a recorded :class:`FarFieldSurface`.
 
     Args:
-        near_field_box: Populated :class:`NearFieldBox` after FDTD simulation.
+        surface: Populated :class:`FarFieldSurface` after the FDTD simulation.
         acoustic_center: 3D reference coordinate ``(x, y, z)`` of the speaker's
             acoustic center in meters.
-        freqs: Optional target frequencies in Hz (e.g. log-spaced bins).
-        n_fft: Optional FFT size when ``freqs`` is ``None``.
         distance_m: Far-field measurement radius in meters (default 2.0 m).
         forward_axis: Unit direction of ``0 deg`` on-axis radiation. Defaults to
             ``(0, -1, 0)``, matching ``LoudspeakerEnclosure`` ``"front"`` face.
         up_axis: Unit vertical upward vector (default ``(0, 0, 1)``).
-        reference_spectrum: Optional source excitation spectrum ``S(omega)`` to
-            normalize broadband pulse/chirp simulations to flat-input SPL.
+        reference_spectrum: Optional drive spectrum ``S(omega)`` of shape
+            ``(n_freqs,)`` in the convention of ``FarFieldSurface.pressure``,
+            e.g. ``driver.spectrum("voltage", surface.frequencies)`` or
+            ``surface.drive_spectrum(waveform)``, to normalize broadband
+            pulse/chirp simulations to flat-input SPL.
             Without it the SPL curves are only relative levels (they scale with
             the source, grid spacing and timestep), a :class:`UserWarning` is
             raised and ``SpinoramaResult.absolute_spl`` is ``False``.
@@ -380,7 +379,7 @@ def compute_spinorama(
             "levels that scale with the source amplitude, grid spacing and timestep, not "
             "absolute dB re 20 uPa (SpinoramaResult.absolute_spl is False). Directivity "
             "Indices, front_to_back_db and beamwidths are unaffected. Pass "
-            "reference_spectrum=compute_waveform_spectrum(...) for flat-input levels.",
+            "reference_spectrum=surface.drive_spectrum(waveform) for flat-input levels.",
             UserWarning,
             stacklevel=2,
         )
@@ -393,14 +392,21 @@ def compute_spinorama(
     )
     n_angles = angles_deg.size
 
-    # Project horizontal and vertical orbits in a single batched Kirchhoff-Helmholtz call
+    # Project horizontal and vertical orbits in a single Kirchhoff-Helmholtz call
     all_pts = np.vstack([horiz_pts, vert_pts])
-    freqs_out, all_pressure = near_field_box.project(
-        all_pts,
-        freqs=freqs,
-        n_fft=n_fft,
-        reference_spectrum=reference_spectrum,
-    )
+    freqs_out = surface.frequencies
+    all_pressure = surface.pressure(all_pts).T
+
+    if reference_spectrum is not None:
+        ref = np.asarray(reference_spectrum, dtype=np.complex128).ravel()
+        if ref.size != freqs_out.size:
+            raise ValueError(
+                f"reference_spectrum length {ref.size} does not match n_freqs {freqs_out.size}"
+            )
+        ref_mag = np.abs(ref)
+        floor = max(float(np.max(ref_mag)) * 1e-12, 1e-30)
+        safe_ref = np.where(ref_mag >= floor, ref, floor)
+        all_pressure = all_pressure / safe_ref[np.newaxis, :]
 
     p_h = all_pressure[:n_angles, :]
     p_v = all_pressure[n_angles:, :]

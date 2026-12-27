@@ -213,14 +213,14 @@ export function ImpulseResponseView({
       .attr("class", "x-axis")
       .call(xAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // X-axis label
     g.append("text")
       .attr("x", width / 2)
       .attr("y", height + 25)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "10px")
       .text("Time (ms)");
 
@@ -228,7 +228,7 @@ export function ImpulseResponseView({
       .attr("class", "y-axis")
       .call(yAxis)
       .selectAll("text")
-      .style("fill", "hsl(var(--muted-foreground))");
+      .style("fill", "var(--color-muted-foreground)");
 
     // Y-axis label
     g.append("text")
@@ -236,12 +236,12 @@ export function ImpulseResponseView({
       .attr("x", -height / 2)
       .attr("y", -35)
       .attr("text-anchor", "middle")
-      .attr("fill", "hsl(var(--muted-foreground))")
+      .attr("fill", "var(--color-muted-foreground)")
       .attr("font-size", "10px")
       .text(yLabel);
 
     // Style axis lines
-    g.selectAll(".domain, .tick line").style("stroke", "hsl(var(--border))");
+    g.selectAll(".domain, .tick line").style("stroke", "var(--color-border)");
 
     // Add grid lines
     g.append("g")
@@ -253,7 +253,7 @@ export function ImpulseResponseView({
       .attr("x2", width)
       .attr("y1", (d) => yScale(d))
       .attr("y2", (d) => yScale(d))
-      .attr("stroke", "hsl(var(--border))")
+      .attr("stroke", "var(--color-border)")
       .attr("stroke-opacity", 0.3);
 
     // Add 0 dB reference line for decay mode
@@ -263,7 +263,7 @@ export function ImpulseResponseView({
         .attr("x2", width)
         .attr("y1", yScale(0))
         .attr("y2", yScale(0))
-        .attr("stroke", "hsl(var(--muted-foreground))")
+        .attr("stroke", "var(--color-muted-foreground)")
         .attr("stroke-width", 1)
         .attr("stroke-dasharray", "4,4");
     }
@@ -287,7 +287,7 @@ export function ImpulseResponseView({
     // Draw waveform/decay line
     g.append("path")
       .attr("fill", "none")
-      .attr("stroke", displayMode === "impulse" ? "hsl(var(--primary))" : "hsl(var(--accent))")
+      .attr("stroke", displayMode === "impulse" ? "var(--color-primary)" : "var(--color-accent)")
       .attr("stroke-width", displayMode === "impulse" ? 1 : 2)
       .attr("d", line(pathData));
 
@@ -299,7 +299,7 @@ export function ImpulseResponseView({
         .attr("x2", width)
         .attr("y1", yScale(-5))
         .attr("y2", yScale(-5))
-        .attr("stroke", "hsl(var(--chart-1))")
+        .attr("stroke", "var(--color-chart-1)")
         .attr("stroke-width", 1)
         .attr("stroke-dasharray", "2,2")
         .attr("stroke-opacity", 0.5);
@@ -310,7 +310,7 @@ export function ImpulseResponseView({
         .attr("x2", width)
         .attr("y1", yScale(-35))
         .attr("y2", yScale(-35))
-        .attr("stroke", "hsl(var(--chart-2))")
+        .attr("stroke", "var(--color-chart-2)")
         .attr("stroke-width", 1)
         .attr("stroke-dasharray", "2,2")
         .attr("stroke-opacity", 0.5);
@@ -324,7 +324,7 @@ export function ImpulseResponseView({
         .append("text")
         .attr("x", 0)
         .attr("y", 0)
-        .attr("fill", "hsl(var(--chart-1))")
+        .attr("fill", "var(--color-chart-1)")
         .attr("font-size", "9px")
         .text("-5 dB (start)");
 
@@ -332,7 +332,7 @@ export function ImpulseResponseView({
         .append("text")
         .attr("x", 0)
         .attr("y", 12)
-        .attr("fill", "hsl(var(--chart-2))")
+        .attr("fill", "var(--color-chart-2)")
         .attr("font-size", "9px")
         .text("-35 dB (T30)");
     }
@@ -340,8 +340,8 @@ export function ImpulseResponseView({
     // Add early/late boundary markers in impulse mode
     if (displayMode === "impulse") {
       const boundaries = [
-        { ms: 50, label: "50ms", color: "hsl(var(--chart-3))" },
-        { ms: 80, label: "80ms", color: "hsl(var(--chart-4))" },
+        { ms: 50, label: "50ms", color: "var(--color-chart-3)" },
+        { ms: 80, label: "80ms", color: "var(--color-chart-4)" },
       ];
 
       for (const { ms, label, color } of boundaries) {
@@ -374,20 +374,20 @@ export function ImpulseResponseView({
 
     tooltip
       .append("rect")
-      .attr("fill", "hsl(var(--popover))")
-      .attr("stroke", "hsl(var(--border))")
+      .attr("fill", "var(--color-popover)")
+      .attr("stroke", "var(--color-border)")
       .attr("rx", 4)
       .attr("ry", 4);
 
     const tooltipText = tooltip
       .append("text")
-      .attr("fill", "hsl(var(--popover-foreground))")
+      .attr("fill", "var(--color-popover-foreground)")
       .attr("font-size", "11px")
       .attr("font-family", "monospace");
 
     const hoverLine = g
       .append("line")
-      .attr("stroke", "hsl(var(--muted-foreground))")
+      .attr("stroke", "var(--color-muted-foreground)")
       .attr("stroke-width", 1)
       .attr("stroke-dasharray", "2,2")
       .style("display", "none");
@@ -421,9 +421,9 @@ export function ImpulseResponseView({
       .attr("class", "brush")
       .call(brush)
       .selectAll(".selection")
-      .style("fill", "hsl(var(--primary))")
+      .style("fill", "var(--color-primary)")
       .style("fill-opacity", 0.2)
-      .style("stroke", "hsl(var(--primary))");
+      .style("stroke", "var(--color-primary)");
 
     // Interaction overlay
     g.append("rect")

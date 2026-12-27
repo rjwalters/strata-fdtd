@@ -27,7 +27,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.signal import find_peaks
 
-from strata_fdtd.analysis.near_to_far import compute_waveform_spectrum
+from strata_fdtd.analysis.far_field import compute_waveform_spectrum
 
 if TYPE_CHECKING:
     from strata_fdtd.core.solver import FDTDSolver

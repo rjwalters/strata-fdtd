@@ -107,8 +107,9 @@ class EnclosureSimulationDomain:
         air_mask: Boolean 3D geometry array (``True`` = air, ``False`` = solid cabinet walls),
             ready for ``solver.set_geometry(domain.air_mask)``.
         enclosure_translated: Copy of the enclosure translated to its free-field ``origin``.
-        near_field_box_bounds: Inclusive cell-index bounds ``((i0, i1), (j0, j1), (k0, k1))``
-            surrounding the speaker inside the non-PML air region for :class:`NearFieldBox`.
+        far_field_margin: Cells between the grid's edge and the box for
+            ``solver.add_far_field_surface``: two outside the PML, with at least two air
+            cells outside the cabinet.
         acoustic_center: 3D coordinates ``(x, y, z)`` of the primary baffle acoustic center.
         forward_axis: Outward unit vector ``(fx, fy, fz)`` perpendicular to the primary baffle.
     """
@@ -116,7 +117,7 @@ class EnclosureSimulationDomain:
     grid: UniformGrid
     air_mask: NDArray[np.bool_]
     enclosure_translated: LoudspeakerEnclosure
-    near_field_box_bounds: tuple[tuple[int, int], tuple[int, int], tuple[int, int]]
+    far_field_margin: int
     acoustic_center: tuple[float, float, float]
     forward_axis: tuple[float, float, float]
 
@@ -397,8 +398,8 @@ class LoudspeakerEnclosure:
         Positions the enclosure inside ``pml_depth * resolution + air_margin`` of
         surrounding free air on all 6 sides, voxelizes the solid cabinet walls into
         an FDTD ``air_mask`` (``True`` = air, ``False`` = solid cabinet walls), and
-        computes ready-to-use :class:`NearFieldBox` cell-index bounds sitting outside
-        the cabinet and safely inside the PML.
+        computes the margin of a far-field recording box sitting outside the
+        cabinet and safely inside the PML.
 
         Args:
             resolution: Uniform grid cell size in meters.
@@ -408,7 +409,7 @@ class LoudspeakerEnclosure:
 
         Returns:
             :class:`EnclosureSimulationDomain` ready for :class:`FDTDSolver` and
-            :class:`NearFieldBox`.
+            ``solver.add_far_field_surface(domain.far_field_margin, frequencies)``.
 
         Warns:
             UserWarning: Voxelization samples cell centers, so a wall thinner
@@ -425,7 +426,7 @@ class LoudspeakerEnclosure:
         if pml_depth < 1:
             raise ValueError(f"pml_depth must be >= 1, got {pml_depth}")
 
-        # Guarantee >= 4 air cells between cabinet and PML so NearFieldBox at pml_depth + 2
+        # Guarantee >= 4 air cells between cabinet and PML so a box at pml_depth + 2
         # has >= 2 free-air cells outside the cabinet (and outside baffle-mounted membranes)
         air_cells = max(4, int(np.ceil(air_margin / resolution)))
         margin_cells = int(pml_depth) + air_cells
@@ -476,13 +477,6 @@ class LoudspeakerEnclosure:
                 stacklevel=2,
             )
 
-        nfb_margin = int(pml_depth) + 2
-        nfb_bounds = (
-            (nfb_margin, nx - 1 - nfb_margin),
-            (nfb_margin, ny - 1 - nfb_margin),
-            (nfb_margin, nz - 1 - nfb_margin),
-        )
-
         primary_face = self._drivers[0]["face"] if self._drivers else "front"
         forward_axis = self._face_to_outward_vector(primary_face)
 
@@ -511,7 +505,7 @@ class LoudspeakerEnclosure:
             grid=grid,
             air_mask=air_mask,
             enclosure_translated=translated_enc,
-            near_field_box_bounds=nfb_bounds,
+            far_field_margin=int(pml_depth) + 2,
             acoustic_center=acoustic_center,
             forward_axis=forward_axis,
         )

@@ -14,8 +14,8 @@ End-to-end loudspeaker engineering workflow using ``strata_fdtd``:
      ``LoudspeakerEnclosure(..., baffle_rounding=...)`` and
      ``build_free_field_domain(...)``.
    - Excites the baffle-mounted drivers in a compact near-field FDTD domain
-     with PML absorbing boundaries while capturing the staggered Huygens
-     surface via ``NearFieldBox``.
+     with PML absorbing boundaries while the solver records a closed Huygens
+     surface (``solver.add_far_field_surface``).
 3. **Kirchhoff-Helmholtz Far-Field Spinorama (ANSI/CTA-2034-A)**:
    - Projects to a 2.0 m anechoic measurement sphere (70 orbit points) and
      computes On-Axis, Listening Window, Early Reflections, Sound Power,
@@ -77,11 +77,9 @@ from strata_fdtd import (  # noqa: E402
     LoudspeakerEnclosure,
 )
 from strata_fdtd.analysis import (  # noqa: E402
-    NearFieldBox,
     PortFluxMonitor,
     ThieleSmallParameters,
     compute_spinorama,
-    compute_waveform_spectrum,
     design_sealed_box,
     design_vented_box,
 )
@@ -206,7 +204,9 @@ def run_two_way_monitor_demo(
     for source in domain.enclosure_translated.get_membrane_sources():
         solver.add_source(source)
 
-    near_box = NearFieldBox.from_solver(solver, bounds=domain.near_field_box_bounds)
+    # Frequencies must be fixed before the run: the solver accumulates them step by step
+    spin_freqs = np.geomspace(250.0, 3500.0, 36)
+    surface = solver.add_far_field_surface(domain.far_field_margin, spin_freqs)
 
     # Monitor rear bass-reflex port air flux during the FDTD run
     ox, oy, oz = domain.enclosure_translated.origin
@@ -217,31 +217,24 @@ def run_two_way_monitor_demo(
         outward_sign=1.0,
     )
 
-    def _combined_callback(step: int) -> None:
-        near_box.record(solver)
+    def _record_port(step: int) -> None:
         port_monitor.record(solver)
 
     print(
         f"FDTD Domain    : shape={solver.shape}, dx={resolution * 1e3:.1f} mm, "
-        f"Huygens patches={near_box.n_patches}"
+        f"Huygens patches={len(surface.points)}"
     )
-    solver.run(duration=duration, callback=_combined_callback)
+    solver.run(duration=duration, callback=_record_port)
 
     # -------------------------------------------------------------------------
     # 3. Kirchhoff-Helmholtz 2.0 m CTA-2034 Spinorama Projection
     # -------------------------------------------------------------------------
-    spin_freqs = np.geomspace(250.0, 3500.0, 36)
-    ref_spec = compute_waveform_spectrum(
-        pulse, near_box.n_samples, solver.dt, freqs=spin_freqs
-    )
-
     spin = compute_spinorama(
-        near_box,
+        surface,
         acoustic_center=domain.acoustic_center,
-        freqs=spin_freqs,
         distance_m=2.0,
         forward_axis=domain.forward_axis,
-        reference_spectrum=ref_spec,
+        reference_spectrum=surface.drive_spectrum(pulse),
     )
 
     print(

@@ -17,6 +17,11 @@ Strata FDTD is a comprehensive Python package for 3D acoustic simulation using t
 - **Advanced boundary conditions**: PML (Perfectly Matched Layer), rigid walls, radiation impedance
 - **Frequency-dependent materials** that follow their models in the time domain and can only absorb energy
 
+### Electromagnetic Solver
+- **Yee-grid FDTD for Maxwell's equations** in 1D, 2D and 3D (`strata_fdtd.em`), sharing the staggered grid, CPML and pole-based materials of the acoustic solver
+- **Dielectric, conducting, Debye and Lorentz media** with one auxiliary equation per pole, checked against Fresnel coefficients and the exact reflection of the scheme
+- **Current sheet and dipole sources** for plane waves, line currents and point dipoles
+
 ### Loudspeaker Drivers
 - **Moving-coil drivers** from Thiele-Small values, coupled both ways to the air: box, port and cabinet effects come out of the simulation
 - **Electrical impedance, cone movement and level per volt** from one run
@@ -132,23 +137,34 @@ Strata FDTD delivers exceptional performance through optimized native kernels:
 - [Getting Started](docs/getting-started.md) - Installation and first simulation
 - [API Reference](docs/api-reference.md) - Complete API documentation
 - [CLI Reference](docs/cli-reference.md) - Command-line tool usage
-- [Viewer Guide](docs/viewer-guide.md) - Visualization desktop app
+- [Viewer Guide](docs/viewer-guide.md) - Web viewer for HDF5 results
 - [Troubleshooting](docs/troubleshooting.md) - Common issues and solutions
+- [Electromagnetic Solver](docs/em-solver.md) - Maxwell's equations on the Yee grid in 1D, 2D and 3D
 
 ## Examples
 
 Check out the `examples/` directory for complete examples:
 
 - **basic_pulse.py** - Simple Gaussian pulse propagation
+- **em/plane_wave_1d.py** - Electromagnetic plane wave in free space against the analytic solution
+- **em/dielectric_slab.py** - Fresnel coefficients of a dielectric slab from two runs of one pulse
 - **sdf_csg/helmholtz_resonator.py** - Helmholtz resonator design
 - **loudspeaker_response.py** - Sealed and ported box: level at 1 m, impedance, cone movement
 - **sdf_csg/ported_enclosure.py** - Loudspeaker enclosure with port
 
-Run examples via CLI:
+Run examples via CLI. Pass `--snapshot-interval` so the HDF5 file contains pressure snapshots that the viewer can play back:
 
 ```bash
-fdtd-compute examples/basic_pulse.py --output results.h5
+fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
 ```
+
+The snapshots of `basic_pulse.py` show the pulse expanding from the source at x = 25 mm towards the probe at x = 75 mm:
+
+![basic_pulse pressure field at steps 50, 100 and 150 on the mid-plane through source and probe: red and blue rings expanding and reflecting off the rigid domain walls](docs/images/basic-pulse-pressure-field.png)
+
+Load the same file into the [web viewer](docs/viewer-guide.md) to scrub through the frames in 3D or on a slice, and to plot the probe data:
+
+![The web viewer with basic_pulse.h5 loaded: pressure field point cloud, playback controls and the probe time series](docs/images/viewer-3d-pressure-field.png)
 
 ## Command-Line Interface
 
