@@ -137,30 +137,38 @@ fn main() {
     let args = parse_args();
     let backend = args.backend.as_str();
     let result = match backend {
-        "ndarray" => run::<burn::backend::NdArray>(&args, NdArrayDevice::Cpu),
+        "ndarray" => run::<burn::backend::NdArray>(&args, NdArrayDevice::Cpu, "Cpu"),
         #[cfg(feature = "wgpu")]
         "wgpu" => {
             let dev = match args.device.as_str() {
                 "" => burn::backend::wgpu::WgpuDevice::DefaultDevice,
                 "DefaultDevice" => burn::backend::wgpu::WgpuDevice::DefaultDevice,
                 "Cpu" => burn::backend::wgpu::WgpuDevice::Cpu,
-                d if d.starts_with("DiscreteGpu") => {
+                d if d.starts_with("DiscreteGpu(") => {
                     burn::backend::wgpu::WgpuDevice::DiscreteGpu(idx(d))
                 }
-                d if d.starts_with("IntegratedGpu") => {
+                d if d.starts_with("IntegratedGpu(") => {
                     burn::backend::wgpu::WgpuDevice::IntegratedGpu(idx(d))
                 }
-                d if d.starts_with("VirtualGpu") => {
+                d if d.starts_with("VirtualGpu(") => {
                     burn::backend::wgpu::WgpuDevice::VirtualGpu(idx(d))
                 }
                 _ => usage(),
             };
-            run::<burn::backend::Wgpu>(&args, dev)
+            use burn::backend::wgpu::{graphics::AutoGraphicsApi, init_setup};
+            let setup = init_setup::<AutoGraphicsApi>(&dev, Default::default());
+            let adapter_type = format!("{:?}", setup.adapter.get_info().device_type);
+            run::<burn::backend::Wgpu>(&args, dev, &adapter_type)
         }
         #[cfg(feature = "cuda")]
         "cuda" => run::<burn::backend::Cuda>(
             &args,
-            burn::backend::cuda::CudaDevice::new(idx(&args.device)),
+            burn::backend::cuda::CudaDevice::new(match args.device.as_str() {
+                "" => 0,
+                d if d.starts_with("Cuda(") => idx(d),
+                ordinal => ordinal.parse().unwrap_or_else(|_| usage()),
+            }),
+            "Cuda",
         ),
         other => {
             eprintln!(
@@ -177,10 +185,10 @@ fn main() {
 
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 fn idx(s: &str) -> usize {
-    s.chars()
-        .skip_while(|c| *c != '(')
-        .filter_map(|c| c.to_digit(10))
-        .fold(0, |a, d| a * 10 + d as usize)
+    s.split_once('(')
+        .and_then(|(_, i)| i.strip_suffix(')'))
+        .and_then(|i| i.parse().ok())
+        .unwrap_or_else(|| usage())
 }
 
 fn tensor<B: Backend>(v: Vec<f32>, shape: Shape3, device: &Device<B>) -> Tensor<B, 3> {
@@ -236,19 +244,22 @@ fn cells(shape: Shape3) -> f64 {
     shape.iter().product::<usize>() as f64
 }
 
-fn run<B: Backend>(args: &Args, device: Device<B>) -> Result<(), String> {
+fn run<B: Backend>(args: &Args, device: Device<B>, adapter_type: &str) -> Result<(), String> {
     B::sync(&device).map_err(|e| format!("sync failed: {e:?}"))?;
-    eprintln!("backend: {} | device: {:?}", B::name(&device), device);
+    eprintln!(
+        "backend: {} | device: {:?} | adapter type: {adapter_type}",
+        B::name(&device),
+        device
+    );
     match args.mode {
-        Mode::Bench => bench::<B>(args, &device),
+        Mode::Bench => bench::<B>(args, &device, adapter_type),
         Mode::Selftest => selftest::<B>(args, &device),
         Mode::Ir => ir::<B>(args, &device),
         Mode::Fusion => fusion::<B>(args, &device),
     }
 }
 
-/// `fusion` mode: run the step under a `FusionInspector` and report what the fusion
-/// middleware actually launched — how many ops, how many kernels, which were fused.
+/// Report the blocks and operations the fusion middleware planned for this step.
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 fn fusion<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
     use burn::tensor::StreamId;
@@ -280,21 +291,23 @@ fn fusion<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
             let blocks: Vec<_> = reports
                 .iter()
                 .flat_map(|r| r.blocks.iter())
-                // Dropping a handle releases memory; it is not a kernel launch.
+                // Exclude standalone cleanup. Mixed blocks retain their Drop operations.
                 .filter(|b| !b.operations.iter().all(is_drop))
                 .collect();
             let steps = args.steps.max(1) as f64;
-            // A fused block is one kernel; an unfused block launches each of its ops.
-            let launches: usize = blocks
-                .iter()
-                .map(|b| match b.fuser_name() {
-                    Some(_) => 1,
-                    None => b.operations.len(),
-                })
-                .sum();
             let fused = blocks.iter().filter(|b| b.fuser_name().is_some()).count();
+            let unfused_ops: usize = blocks
+                .iter()
+                .filter(|b| b.fuser_name().is_none())
+                .map(|b| b.operations.len())
+                .sum();
             let ops: usize = blocks.iter().map(|b| b.operations.len()).sum();
-            let max_ops = blocks.iter().map(|b| b.operations.len()).max().unwrap_or(0);
+            let max_fused = blocks
+                .iter()
+                .filter(|b| b.fuser_name().is_some())
+                .map(|b| b.operations.len())
+                .max()
+                .unwrap_or(0);
             let views = blocks
                 .iter()
                 .flat_map(|b| b.operations.iter())
@@ -314,7 +327,7 @@ fn fusion<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
                 grid_label(shape),
                 args.steps
             );
-            if launches == 0 {
+            if blocks.is_empty() {
                 println!(
                     "- no fusion reports: {} is not wrapped in a fusion backend",
                     B::name(device)
@@ -326,27 +339,26 @@ fn fusion<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
                 reports.len() as f64 / steps
             );
             println!(
-                "- backend launches per step: {:.1} for {:.1} ops ({:.1} are Slice views/copies)",
-                launches as f64 / steps,
+                "- fused blocks + individual unfused ops per step: {:.1} for {:.1} plan ops ({:.1} Slice)",
+                (fused + unfused_ops) as f64 / steps,
                 ops as f64 / steps,
                 views as f64 / steps
             );
             println!(
-                "- fused kernels per step: {:.1} (largest: {} ops, fusers: {}); unfused ops per step: {:.1}",
+                "- fused blocks per step: {:.1} (largest: {} plan ops); unfused ops per step: {:.1}",
                 fused as f64 / steps,
-                max_ops,
-                if fusers.is_empty() { "none".to_string() } else { fusers.join(", ") },
-                (launches - fused) as f64 / steps
+                max_fused,
+                unfused_ops as f64 / steps
             );
             println!("- fusers used: {}", fusers.join(", "));
             if args.dump_ops {
-                let per_step = (launches / args.steps).max(1);
-                let start = blocks.len().saturating_sub(per_step);
-                for (i, b) in blocks.iter().enumerate().skip(start) {
+                let sample_len = blocks.len().div_ceil(args.steps.max(1));
+                println!("- sample of the last {sample_len} plan blocks:");
+                for (i, b) in blocks[blocks.len() - sample_len..].iter().enumerate() {
                     let names: Vec<String> = b.operations.iter().map(op_name).collect();
                     println!(
-                        "  kernel {:>3}: {:<12} {:>2} ops  [{}]",
-                        i + 1 - start,
+                        "  block {:>3}: {:<12} {:>2} ops  [{}]",
+                        i + 1,
                         b.fuser_name().unwrap_or("unfused"),
                         b.operations.len(),
                         names.join(", ")
@@ -366,13 +378,14 @@ fn fusion<B: Backend>(_args: &Args, _device: &Device<B>) -> Result<(), String> {
 struct Row {
     backend: String,
     device: String,
+    adapter_type: String,
     grid: String,
     variant: &'static str,
     ms_per_step: f64,
     mcells_per_s: f64,
 }
 
-fn bench<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
+fn bench<B: Backend>(args: &Args, device: &Device<B>, adapter_type: &str) -> Result<(), String> {
     let coeffs = Coeffs::acoustic(C_AIR, RHO_AIR, DX);
     let mut rows = Vec::new();
     println!("| backend | grid | variant | ms/step | Mcells/s |");
@@ -408,8 +421,9 @@ fn bench<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
                 mcells
             );
             rows.push(Row {
-                backend: short_backend_name::<B>(device),
+                backend: format!("burn-{}", args.backend),
                 device: format!("{:?}", device),
+                adapter_type: adapter_type.to_owned(),
                 grid: grid_label(shape),
                 variant: variant.name(),
                 ms_per_step: ms,
@@ -420,21 +434,6 @@ fn bench<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
     write_json(args, &rows)
 }
 
-/// Stable label for the JSON results, independent of the backend's full type name.
-fn short_backend_name<B: Backend>(device: &Device<B>) -> String {
-    let name = B::name(device);
-    let target = if name.contains("wgpu") {
-        "wgpu"
-    } else if name.contains("cuda") {
-        "cuda"
-    } else if name.contains("hip") {
-        "rocm"
-    } else {
-        "ndarray"
-    };
-    format!("burn-{target}")
-}
-
 fn write_json(args: &Args, rows: &[Row]) -> Result<(), String> {
     let Some(path) = &args.json else {
         return Ok(());
@@ -443,8 +442,8 @@ fn write_json(args: &Args, rows: &[Row]) -> Result<(), String> {
     for r in rows {
         let _ = writeln!(
             out,
-            "{{\"impl\":\"{}\",\"device\":\"{}\",\"grid\":\"{}\",\"variant\":\"{}\",\"ms_per_step\":{:.6},\"mcells_per_s\":{:.3}}}",
-            r.backend, r.device, r.grid, r.variant, r.ms_per_step, r.mcells_per_s
+            "{{\"impl\":\"{}\",\"device\":\"{}\",\"adapter_type\":\"{}\",\"grid\":\"{}\",\"variant\":\"{}\",\"ms_per_step\":{:.6},\"mcells_per_s\":{:.3}}}",
+            r.backend, r.device, r.adapter_type, r.grid, r.variant, r.ms_per_step, r.mcells_per_s
         );
     }
     std::fs::write(path, out).map_err(|e| format!("write {path}: {e}"))
@@ -456,6 +455,35 @@ fn max_abs(v: &[f32]) -> f32 {
 
 fn checksum(v: &[f32]) -> f64 {
     v.iter().map(|x| *x as f64).sum()
+}
+
+/// Maximum relative error, normalized by the peak of each reference field.
+fn field_error(got: &[Vec<f32>; 4], reference: &[Vec<f32>; 4]) -> Result<(f64, f64), String> {
+    let mut worst = 0.0_f64;
+    let mut scale = 0.0_f64;
+    for ((g, r), field) in got.iter().zip(reference).zip(["p", "vx", "vy", "vz"]) {
+        if g.len() != r.len() {
+            return Err(format!(
+                "{field}: field length {} differs from reference {}",
+                g.len(),
+                r.len()
+            ));
+        }
+        let mut peak_error = 0.0_f64;
+        let mut peak_ref = 1e-30_f64;
+        for (i, (&value, &expected)) in g.iter().zip(r).enumerate() {
+            if !value.is_finite() || !expected.is_finite() {
+                return Err(format!(
+                    "{field}[{i}]: non-finite value (got {value}, reference {expected})"
+                ));
+            }
+            peak_error = peak_error.max((f64::from(value) - f64::from(expected)).abs());
+            peak_ref = peak_ref.max(f64::from(expected).abs());
+        }
+        worst = worst.max(peak_error / peak_ref);
+        scale = scale.max(peak_ref);
+    }
+    Ok((worst, scale))
 }
 
 fn selftest<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
@@ -471,7 +499,13 @@ fn selftest<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
             zeros_v.clone(),
             zeros_v.clone(),
         ];
-        let masks: [Vec<f32>; 4] = std::array::from_fn(|_| vec![1.0f32; n]);
+        let [nx, ny, nz] = shape;
+        let masks = [
+            vec![1.0; (nx - 1) * ny * nz],
+            vec![1.0; nx * (ny - 1) * nz],
+            vec![1.0; nx * ny * (nz - 1)],
+            vec![1.0; n],
+        ];
         for _ in 0..args.steps {
             yee::step_reference(shape, &coeffs, &mut ref_state, &masks);
         }
@@ -518,19 +552,8 @@ fn selftest<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
                     .to_vec::<f32>()
                     .map_err(|e| e.to_string())?,
             ];
-            let refs = [&ref_state[0], &ref_state[1], &ref_state[2], &ref_state[3]];
-            let mut worst = 0.0f64;
-            let mut scale = 0.0f64;
-            for (g, r) in got.iter().zip(refs) {
-                let m = g
-                    .iter()
-                    .zip(r.iter())
-                    .map(|(a, b)| (a - b).abs())
-                    .fold(0.0f32, |m, x| m.max(x));
-                let s = max_abs(r).max(1e-30);
-                worst = worst.max(m as f64 / s as f64);
-                scale = scale.max(s as f64);
-            }
+            let (worst, scale) = field_error(&got, &ref_state)
+                .map_err(|e| format!("{} | {} | {e}", grid_label(shape), variant.name()))?;
             if args.checksum {
                 println!(
                     "burn {} | {} | steps {} | sum(p)={:.9e} | max|p|={:.9e} | max|vx|={:.9e}",
@@ -582,24 +605,25 @@ fn ir<B: Backend>(args: &Args, _device: &Device<B>) -> Result<(), String> {
             st.step(variant, &Coeffs::acoustic(C_AIR, RHO_AIR, DX));
             let ops = log.take();
             let summary = OpSummary::of(&ops);
-            let ideal = yee::IDEAL_BYTES_PER_CELL * n;
+            let two_pass = yee::TWO_PASS_BYTES_PER_CELL * n;
             println!(
                 "\n## {} — tensor-IR ops per step (grid {})\n",
                 variant.name(),
                 grid_label(shape)
             );
             println!(
-                "- dispatches (backend ops): {} of which views: {}",
-                summary.dispatches, summary.views
+                "- backend ops: {} of which modeled as views: {}",
+                summary.ops, summary.views
             );
             println!(
-                "- bytes moved per step (unfused, f32): {:.1} MiB",
+                "- modeled unfused traffic per step (f32): {:.1} MiB",
                 summary.bytes as f64 / 1048576.0
             );
             println!(
-                "- ideal fused two-pass traffic: {:.1} MiB → amplification {:.1}x",
-                ideal as f64 / 1048576.0,
-                summary.bytes as f64 / ideal as f64
+                "- two-pass field traffic ({} B/cell): {:.1} MiB → amplification {:.1}x",
+                yee::TWO_PASS_BYTES_PER_CELL,
+                two_pass as f64 / 1048576.0,
+                summary.bytes as f64 / two_pass as f64
             );
             if args.dump_ops {
                 println!("\n| # | op | out shape | elems | MiB read | MiB written |");
@@ -680,14 +704,58 @@ mod tests {
     }
 
     #[test]
-    fn ir_listing_matches_hand_counted_dispatches() {
+    fn non_finite_outputs_and_references_fail_the_selftest_comparison() {
+        let reference = std::array::from_fn(|_| vec![1.0, 2.0]);
+        assert_eq!(field_error(&reference, &reference).unwrap(), (0.0, 2.0));
+        for field in 0..4 {
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut invalid = reference.clone();
+                invalid[field][1] = value;
+                assert!(field_error(&invalid, &reference).is_err());
+                assert!(field_error(&reference, &invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn reference_uses_each_face_grids_strides() {
+        let shape = [4, 3, 2];
+        let mut fields = [
+            (0..24).map(|i| i as f32).collect(),
+            vec![0.; 24],
+            vec![0.; 24],
+            vec![0.; 24],
+        ];
+        let mut masks = [vec![1.; 18], vec![1.; 16], vec![1.; 12], vec![1.; 24]];
+        // The three faces at (2, 1, 0) have different offsets in their compact masks.
+        masks[0][14] = 0.;
+        masks[1][10] = 0.;
+        masks[2][7] = 0.;
+        yee::step_reference(
+            shape,
+            &Coeffs {
+                coeff_v: 1.,
+                coeff_p: 0.,
+            },
+            &mut fields,
+            &masks,
+        );
+        for (v, slope) in fields[1..].iter().zip([6., 2., 1.]) {
+            assert_eq!(v[14], 0., "blocked face");
+            assert_eq!(v[8], slope, "open face at (1, 1, 0)");
+        }
+    }
+
+    #[test]
+    fn ir_listing_matches_hand_counted_ops_and_traffic() {
         let shape = [8, 8, 8];
         let expected = [
             (Variant::Mirror, 67),
             (Variant::Minimal, 61),
             (Variant::Padded, 38),
         ];
-        for (variant, dispatches) in expected {
+        assert_eq!(yee::TWO_PASS_BYTES_PER_CELL, 44);
+        for (variant, count) in expected {
             let log = yee::OpLog::new(shape);
             let mut st: YeeState<yee::OpLog> = YeeState {
                 p: log.clone(),
@@ -701,11 +769,13 @@ mod tests {
             };
             st.step(variant, &Coeffs::acoustic(C_AIR, RHO_AIR, DX));
             let ops = log.take();
-            assert_eq!(ops.len(), dispatches, "{variant:?}");
+            assert_eq!(ops.len(), count, "{variant:?}");
             let traffic: usize = ops.iter().map(|o| o.bytes_read + o.bytes_written).sum();
-            // Unfused traffic must be a multiple of the ideal fused traffic for the same grid.
+            for pad in ops.iter().filter(|o| o.op == "pad") {
+                assert_eq!(pad.bytes_written, 9 * 8 * 8 * size_of::<f32>());
+            }
             assert!(
-                traffic > yee::IDEAL_BYTES_PER_CELL * 512,
+                traffic > yee::TWO_PASS_BYTES_PER_CELL * 512,
                 "{variant:?} traffic {traffic}"
             );
         }

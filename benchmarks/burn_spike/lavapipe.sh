@@ -7,7 +7,7 @@
 # Timings on lavapipe are CPU-rasteriser numbers and must not be reported as GPU results.
 set -euo pipefail
 
-DIR="${1:-${CARGO_TARGET_DIR:-$PWD/../../../target}/lavapipe}"
+DIR="${1:-${CARGO_TARGET_DIR:-$PWD/../../target}/lavapipe}"
 if [[ ! -f "$DIR/root/usr/share/vulkan/icd.d/lvp_icd.json" ]]; then
     mkdir -p "$DIR/deb"
     (cd "$DIR/deb" && apt-get download mesa-vulkan-drivers)
@@ -15,5 +15,4 @@ if [[ ! -f "$DIR/root/usr/share/vulkan/icd.d/lvp_icd.json" ]]; then
 fi
 export VK_ICD_FILENAMES="$DIR/root/usr/share/vulkan/icd.d/lvp_icd.json"
 export LD_LIBRARY_PATH="$DIR/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export BURN_SPIKE_SOFTWARE_VULKAN=1
 echo "lavapipe ICD: $VK_ICD_FILENAMES" >&2

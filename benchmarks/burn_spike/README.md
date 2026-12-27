@@ -7,31 +7,29 @@ could it back a `wave-core` crate shared with geode-fem?
 
 **TL;DR — recommendation: (c) Defer.** Burn (0.21) runs the stencil correctly on every backend we
 could reach (CPU `ndarray`, `wgpu`→SPIR-V), but on CPU it is roughly 30–60× slower than the
-existing C++ kernel and 2–5× slower than NumPy/PyTorch-CPU, because the tensor-IR form of the
-step does ~9× the memory traffic of the fused C++ kernel and its CPU elementwise ops are
-single-threaded. On the
-GPU path the fusion middleware only merges 2-op chains for the natural (PyTorch-shaped)
-formulation; a tensor-native rewrite (`padded`) cuts launches from 58 to 28 per step and fuses the
-whole divergence into one 9-op kernel. Whether that is competitive with the PyTorch CUDA backend
-could not be measured here: **the benchmark host has no GPU** (see [What was not measured](#what-was-not-measured)).
+existing C++ kernel and 2–5× slower than NumPy/PyTorch-CPU. The unfused tensor operations model
+6.2–7.1× the traffic of a two-pass field update at 200³. Burn's CPU elementwise ops are
+single-threaded. On wgpu the fusion planner groups the padded divergence into a single block.
+Counting each fused block and each remaining unfused operation gives about 58 entries per step
+for the PyTorch-shaped formulation and 28 for `padded`. Physical GPU timings remain open.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `Cargo.toml`, `src/yee.rs` | The Yee step written once against an 8-method `StepOps` trait; runs on `Tensor<B, 3>` for any Burn backend, or records an op listing (`OpLog`). Also a scalar reference implementation. |
-| `src/main.rs` | Harness: `bench`, `selftest`, `ir` (pre-fusion op/traffic listing), `fusion` (post-fusion kernel inventory via `FusionInspector`). |
+| `src/main.rs` | `bench`, `selftest`, `ir` (pre-fusion ops and modeled traffic), and `fusion` (execution plans from `FusionInspector`). |
 | `baseline.py` | C++ (OpenMP) and PyTorch/NumPy baselines driving the *same* kernels the solvers use; merges all results into one table. |
 | `run_all.sh`, `lavapipe.sh` | Reproduce everything on a new host; `lavapipe.sh` provides a software Vulkan ICD without root. |
 | `results/` | Raw outputs from the host described below (`comparison.md`, `scaling.txt`, `ir_ops_200.txt`, `fusion_wgpu_32.txt`, `selftest.txt`, JSON lines). |
 
 ## The kernel
 
-Identical update to `FDTDGPUSolver.step()` (`src/strata_fdtd/core/solver_gpu.py`) and
-`fdtd::update_velocity`/`update_pressure` (`src/strata_fdtd/_kernels/src/fdtd_step.cpp`), row-major
-`[nx, ny, nz]`, float32, all-air geometry with rigid-face and geometry masks applied exactly as the
-PyTorch backend applies them. Three formulations were written to separate "cost of the op-for-op
-translation" from "cost of Burn itself":
+All variants use row-major float32 fields of shape `[nx, ny, nz]`. The Burn, PyTorch, and NumPy
+steps apply the rigid-face and geometry masks as in `FDTDGPUSolver.step()`. The native timing
+covers only `fdtd::update_velocity` and `update_pressure` (including the geometry mask). It omits
+the separate rigid-face pass. Those masks are ones on the benchmark's all-air grid, so the native
+baseline produces equivalent fields with fewer memory accesses.
 
 | Variant | Description | Source-level analogue |
 |---|---|---|
@@ -52,7 +50,8 @@ translation" from "cost of Burn itself":
 
 Host: Intel Xeon Platinum 8488C (shared dispatch worker, **no GPU, no Vulkan driver**), Ubuntu
 24.04, rustc 1.100.0, burn 0.21.0 / cubecl 0.10.0 / wgpu 29, torch 2.16.0+cpu, numpy 2.5.5, C++
-kernels built with g++ 13 + OpenMP. Every backend got **2 threads**. All-air grid, `c = 343`,
+kernels built with g++ 13 + OpenMP. OpenMP, Rayon and PyTorch CPU were set to **2 threads**.
+All-air grid, `c = 343`,
 `ρ = 1.2`, `dx = 1 mm`, CFL 0.5 (the solvers' defaults). Best of 5 timed runs; 20 steps per run.
 The host is shared and its 1-minute load average sat between 12 and 30 during the runs, so absolute
 numbers move by ±30% between repetitions (two full `run_all.sh` passes are reflected in the ratio
@@ -69,32 +68,32 @@ Merged from the JSON lines in `results/` (`baseline.py --table`); `results/compa
 | burn-ndarray | 50 | minimal | 6.407 | 19.5 |
 | burn-ndarray | 50 | mirror | 7.553 | 16.6 |
 | burn-ndarray | 50 | padded | 5.229 | 23.9 |
-| burn-wgpu (lavapipe) | 50 | minimal | 33.894 | 3.7 |
-| burn-wgpu (lavapipe) | 50 | mirror | 34.995 | 3.6 |
-| burn-wgpu (lavapipe) | 50 | padded | 18.883 | 6.6 |
+| burn-wgpu (software CPU) | 50 | minimal | 33.894 | 3.7 |
+| burn-wgpu (software CPU) | 50 | mirror | 34.995 | 3.6 |
+| burn-wgpu (software CPU) | 50 | padded | 18.883 | 6.6 |
 | numpy | 100 | - | 24.464 | 40.9 |
 | torch-cpu | 100 | - | 17.662 | 56.6 |
 | native | 100 | - | 1.486 | 673.1 |
 | burn-ndarray | 100 | minimal | 54.111 | 18.5 |
 | burn-ndarray | 100 | mirror | 65.363 | 15.3 |
 | burn-ndarray | 100 | padded | 44.221 | 22.6 |
-| burn-wgpu (lavapipe) | 100 | minimal | 71.084 | 14.1 |
-| burn-wgpu (lavapipe) | 100 | mirror | 71.656 | 14.0 |
-| burn-wgpu (lavapipe) | 100 | padded | 48.156 | 20.8 |
+| burn-wgpu (software CPU) | 100 | minimal | 71.084 | 14.1 |
+| burn-wgpu (software CPU) | 100 | mirror | 71.656 | 14.0 |
+| burn-wgpu (software CPU) | 100 | padded | 48.156 | 20.8 |
 | numpy | 200 | - | 151.390 | 52.8 |
 | torch-cpu | 200 | - | 157.744 | 50.7 |
 | native | 200 | - | 15.630 | 511.8 |
 | burn-ndarray | 200 | minimal | 609.347 | 13.1 |
 | burn-ndarray | 200 | mirror | 715.184 | 11.2 |
 | burn-ndarray | 200 | padded | 609.100 | 13.1 |
-| burn-wgpu (lavapipe) | 200 | minimal | 186.903 | 42.8 |
-| burn-wgpu (lavapipe) | 200 | mirror | 248.888 | 32.1 |
-| burn-wgpu (lavapipe) | 200 | padded | 234.748 | 34.1 |
+| burn-wgpu (software CPU) | 200 | minimal | 186.903 | 42.8 |
+| burn-wgpu (software CPU) | 200 | mirror | 248.888 | 32.1 |
+| burn-wgpu (software CPU) | 200 | padded | 234.748 | 34.1 |
 
-Columns are grid cells updated per second (`Mcells/s` = grid size / step time), the metric used in
-the top-level README. `burn-wgpu (lavapipe)` rows ran on Mesa's software Vulkan rasteriser (the only
-adapter on this host): they show the stack works and how the variants rank, they are **not GPU
-numbers**.
+Throughput is millions of grid cells updated per second. The wgpu rows here ran on Mesa's
+lavapipe software rasteriser, the only adapter on the benchmark host. New JSON rows record the
+adapter type reported by wgpu alongside the requested device. The table uses that type even when
+a system-installed software adapter is selected through `DefaultDevice`.
 
 Observations:
 
@@ -110,77 +109,77 @@ Observations:
    The CPU gap is memory traffic and threads, not dispatch.
 4. **Burn-ndarray degrades with grid size** (23.9 → 22.6 → 13.1 Mcells/s for `padded` from 50³
    to 200³, −45%) while torch (44 → 57 → 51) and the C++ kernel (648 → 673 → 512) hold up far
-   better: the unfused formulation streams ~9× more bytes than the fused kernel and stops fitting
-   in cache. (A single-sample run taken while the host was saturated showed NumPy at 10 Mcells/s for
+   better. The modeled traffic for `padded` is 6.2× the two-pass model at 200³. (A single-sample
+   run taken while the host was saturated showed NumPy at 10 Mcells/s for
    200³; with best-of-5 it is 53, which is why every number here is a minimum over 5 runs.)
 
 ## Tensor-IR overhead and kernel fusion
 
 ### Before fusion — what the step looks like at the backend boundary (`burn-spike ir`)
 
-The step is executed against `OpLog`, which records every op the real code emits, with the bytes
-each op reads and writes (`results/ir_ops_200.txt`). "Ideal" is a fused two-pass step: read `p`
-once, read+write the three velocities, read them back, write `p` (32 B/cell).
+The step runs against `OpLog`, which counts logical reads and writes for materialized
+intermediates and treats slices as views (`results/ir_ops_200.txt`). The two-pass reference model
+reads pressure once, reads and writes three velocities, rereads those three velocities in the
+pressure pass, and writes pressure. That is (1 + 3 + 3 + 3 + 1) × 4 = **44 B/cell**. It assumes
+neighboring cells reuse cached field values within each pass and pressure stays cached across
+passes. It excludes masks, reduced boundary work, and write allocation. Both columns are modeled
+traffic. Measuring DRAM traffic would require hardware counters.
 
-| Variant | Ops / step | of which views | Unfused traffic / step (200³) | vs. ideal |
+| Variant | Ops / step | of which views | Modeled traffic / step (200³) | vs. two-pass |
 |---|---:|---:|---:|---:|
-| `mirror` | 67 | 27 | 2372 MiB | 9.7× |
-| `minimal` | 61 | 24 | 2190 MiB | 9.0× |
-| `padded`  | 38 | 12 | 2069 MiB | 8.5× |
-| C++ `fdtd_step` | 2 passes | — | 244 MiB | 1.0× |
+| `mirror` | 67 | 27 | 2372 MiB | 7.1× |
+| `minimal` | 61 | 24 | 2190 MiB | 6.5× |
+| `padded`  | 38 | 12 | 2070 MiB | 6.2× |
+| Two-pass field model | 2 passes | — | 335.7 MiB | 1.0× |
 
-Every intermediate (`p[1:] - p[:-1]`, `* coeff`, `+ vx`, …) is a full temporary. On a CPU backend
-with no fusion this is literally what executes, which is where the ~30–60× comes from. Note that
-`padded` barely reduces *unfused* traffic (its temporaries are full-grid); its win is fusion.
+The padded form saves few logical bytes before fusion because its intermediates span the grid.
+Its larger effect is on the operations the planner can group.
 
-### After fusion — what cubecl actually launches (`burn-spike fusion`, wgpu/SPIR-V path)
+### After fusion — the cubecl execution plan (`burn-spike fusion`, wgpu/SPIR-V path)
 
-Burn's `FusionInspector` reports every execution plan. Steady state per step, 32³
-(`results/fusion_wgpu_32.txt`):
+Burn's `FusionInspector` reports blocks of operations. The table averages ten steps at 32³
+and excludes drop-only blocks. The entry count adds one per fused block and one per unfused
+operation. An aligned `Slice` can return a view, and a mixed block can contain a handle
+`Drop`. The physical dispatch count requires a device trace. See `results/fusion_wgpu_32.txt`.
 
-| Variant | IR ops | Backend launches | Slice views/copies | Fused kernels | Largest fused kernel |
+| Variant | Plan ops / step | Entries / step | Slice ops / step | Fused blocks / step | Largest fused block |
 |---|---:|---:|---:|---:|---|
-| `mirror` | 67 | **58** | 27 | 10 | 2 ops |
-| `minimal` | 61 | **49** | 24 | 13 | 2 ops |
-| `padded`  | 41 | **28** | 12 | 7 | **9 ops** (`Sub×3, Add×2, MulScalar, Add, Mul`) |
+| `mirror` | 67.8 | 57.9 | 27 | 9.9 | 2 ops |
+| `minimal` | 61.8 | 48.9 | 24 | 12.9 | 2 ops |
+| `padded`  | 41.0 | 27.9 | 12 | 6.9 | 9 ops including `Drop` |
 
 * Only the `ElementWise` fuser fires. It merges adjacent elementwise pairs such as
   `Sub → MulScalar` and `Add → Mul`, but `SliceAssign` (and `Pad`, which lowers to `Full` +
-  `SliceAssign`) breaks the chain, so the PyTorch-shaped step stays at ~58 launches. For a
-  bandwidth-bound stencil that is 58 kernel launches where the C++ kernel needs 2 passes.
-* `padded` lets the fuser see the whole divergence as one expression and emits it as a single
-  9-op kernel; the three velocity updates become 3 × (`Slice`×2, fused `Sub, MulScalar`, `Slice`,
+  `SliceAssign`) breaks the chain.
+* The largest `padded` block groups eight arithmetic ops for the divergence and pressure update
+  with a final `Drop`. The three velocity updates become 3 × (`Slice`×2, fused `Sub, MulScalar`, `Slice`,
   fused `Add, Mul`, `SliceAssign`).
 * `slice` is a view on cubecl only while its byte offsets are multiples of the device alignment
   (`burn-cubecl/src/kernel/index/slice.rs`); the k-axis boundary slices (`[..., :-1]`, `[..., :1]`)
   are not, and become copy kernels (`SliceKernel` appears in the compile log).
 * **Fusion is a cargo feature.** With `burn = { default-features = false }` and no `fusion`
-  feature, `Wgpu` is the bare `CubeBackend`: every op compiled to its own primitive kernel and no
-  fused kernel appeared in the cubecl log (first build of this spike; `Cargo.toml` now requests
+  feature, `Wgpu` is the bare `CubeBackend`. The first build of this spike showed no
+  fused kernel in the cubecl log (`Cargo.toml` now requests
   `burn/fusion` + `burn/autotune` explicitly). A lean build silently loses all fusion.
-* `slice_assign` consumes `self`, so a step mutates state via `field = field.clone().slice_assign(..)`.
-  The clones are handle clones, but on cubecl `slice_assign` copies the whole tensor before writing
-  the slice (`burn-cubecl/src/kernel/index/slice_assign.rs`): every in-place update in the
-  PyTorch formulation is a full-grid copy plus a patch. On `ndarray` it is in-place when the
-  handle is uniquely owned.
+* One `SliceAssign` entry can involve a copy. Cubecl reuses mutable, non-overlapping storage and
+  otherwise copies the tensor before writing the slice (`burn-cubecl/src/kernel/index/slice_assign.rs`).
 
 ## What was not measured
 
-* **No CUDA and no real GPU.** The host has no NVIDIA driver and no Vulkan ICD; CUDA (burn-cuda)
-  could not be built or run, and the wgpu path ran on lavapipe (CPU). The GPU comparison the issue
-  asks for — Burn vs. the PyTorch CUDA backend at 50³/100³/200³ — is still open. The harness is
-  ready for it:
+* **Physical GPU performance is still open.** The benchmark host ran wgpu on lavapipe and had
+  no NVIDIA driver. The Linux command compares Burn and PyTorch CUDA at 50³/100³/200³.
+  The macOS command exercises the wgpu Metal backend.
 
   ```bash
   cd benchmarks/burn_spike
-  BURN_SPIKE_CUDA=1 WGPU_DEVICE=DiscreteGpu(0) THREADS=8 ./run_all.sh   # Linux + NVIDIA
+  BURN_SPIKE_CUDA=1 CUDA_DEVICE=0 WGPU_DEVICE='DiscreteGpu(0)' THREADS=8 ./run_all.sh   # Linux + NVIDIA
   WGPU_DEVICE=DefaultDevice ./run_all.sh                                  # macOS (Metal via cubecl-msl)
   ```
 
-  Expected shape of the answer, from the inventory above: `mirror`/`minimal` will pay ~50–58
-  launches per step, which is likely to dominate at 50³ on a discrete GPU; `padded` pays 28 with
-  one 9-op fused kernel and is the formulation to benchmark against PyTorch's eager step (which
-  issues the same 67 ops as `mirror`).
+  With CUDA enabled, the script benchmarks and self-tests Burn CUDA, writes `burn_cuda.jsonl`,
+  and merges its rows with wgpu and PyTorch. Burn CUDA and PyTorch use the same CUDA ordinal.
+  Select the corresponding wgpu adapter separately. Both GPU timers drain the selected device
+  before each timed batch and after its last step.
 * Autotune was enabled on the wgpu path but not studied separately.
 * Materials, PML, sources and probes are out of scope: this is the bare update step only, same
   scope as `benchmarks/profile_fdtd.py --benchmark`.
@@ -191,10 +190,10 @@ Burn's `FusionInspector` reports every execution plan. Steady state per step, 32
 [#137](https://github.com/2AMLogic/strata-fdtd/issues/137):
 
 1. Burn's CPU backend is not a candidate for the native path (single-threaded elementwise ops,
-   ~9× traffic). The C++ kernels stay.
-2. The GPU question is open and cheap to answer with `run_all.sh` on one CUDA box and one Apple
-   Silicon box: measure `padded` against `torch.cuda` before deciding anything about a shared
-   `wave-core` crate. If Burn lands within ~1.5× of PyTorch on the `padded` formulation, the
+   6.2–7.1× modeled traffic). The C++ kernels stay.
+2. Use `run_all.sh` to compare `padded` with `torch.cuda` on an NVIDIA GPU, and collect wgpu
+   Metal results on Apple Silicon before deciding on a shared `wave-core` crate.
+   If Burn lands within ~1.5× of PyTorch on the `padded` formulation, the
    "Share crate" option becomes worth a real design; if it is ≥3× slower, Burn's fusion story
    needs to improve for dense stencils before it is worth revisiting.
 3. Two upstream findings worth raising with the Burn/cubecl maintainers: elementwise ops on
@@ -205,6 +204,7 @@ Burn's `FusionInspector` reports every execution plan. Steady state per step, 32
 
 ```bash
 cd benchmarks/burn_spike
+export CARGO_TARGET_DIR="$PWD/../../target"
 cargo build --release --features wgpu          # ndarray is always built in
 cargo test --release                           # correctness + op-count pins
 ./../../target/release/burn-spike selftest --checksum --sizes 32 --steps 20

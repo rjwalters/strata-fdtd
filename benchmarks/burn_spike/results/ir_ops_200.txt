@@ -1,9 +1,9 @@
 
 ## mirror — tensor-IR ops per step (grid 200)
 
-- dispatches (backend ops): 67 of which views: 27
-- bytes moved per step (unfused, f32): 2372.1 MiB
-- ideal fused two-pass traffic: 244.1 MiB → amplification 9.7x
+- backend ops: 67 of which modeled as views: 27
+- modeled unfused traffic per step (f32): 2372.1 MiB
+- two-pass field traffic (44 B/cell): 335.7 MiB → amplification 7.1x
 
 | # | op | out shape | elems | MiB read | MiB written |
 |---:|---|---|---:|---:|---:|
@@ -77,9 +77,9 @@
 
 ## minimal — tensor-IR ops per step (grid 200)
 
-- dispatches (backend ops): 61 of which views: 24
-- bytes moved per step (unfused, f32): 2189.9 MiB
-- ideal fused two-pass traffic: 244.1 MiB → amplification 9.0x
+- backend ops: 61 of which modeled as views: 24
+- modeled unfused traffic per step (f32): 2189.9 MiB
+- two-pass field traffic (44 B/cell): 335.7 MiB → amplification 6.5x
 
 | # | op | out shape | elems | MiB read | MiB written |
 |---:|---|---|---:|---:|---:|
@@ -147,9 +147,9 @@
 
 ## padded — tensor-IR ops per step (grid 200)
 
-- dispatches (backend ops): 38 of which views: 12
-- bytes moved per step (unfused, f32): 2069.2 MiB
-- ideal fused two-pass traffic: 244.1 MiB → amplification 8.5x
+- backend ops: 38 of which modeled as views: 12
+- modeled unfused traffic per step (f32): 2069.7 MiB
+- two-pass field traffic (44 B/cell): 335.7 MiB → amplification 6.2x
 
 | # | op | out shape | elems | MiB read | MiB written |
 |---:|---|---|---:|---:|---:|
@@ -177,11 +177,11 @@
 | 22 | add | [200, 200, 199] | 7960000 | 60.73 | 30.36 |
 | 23 | mul | [200, 200, 199] | 7960000 | 60.73 | 30.36 |
 | 24 | slice_assign | [200, 200, 200] | 8000000 | 30.36 | 30.36 |
-| 25 | pad | [201, 200, 200] | 8040000 | 30.52 | 30.52 |
+| 25 | pad | [201, 200, 200] | 8040000 | 30.52 | 30.67 |
 | 26 | slice | [200, 200, 200] | 8000000 | 0.00 | 0.00 |
-| 27 | pad | [200, 201, 200] | 8040000 | 30.52 | 30.52 |
+| 27 | pad | [200, 201, 200] | 8040000 | 30.52 | 30.67 |
 | 28 | slice | [200, 200, 200] | 8000000 | 0.00 | 0.00 |
-| 29 | pad | [200, 200, 201] | 8040000 | 30.52 | 30.52 |
+| 29 | pad | [200, 200, 201] | 8040000 | 30.52 | 30.67 |
 | 30 | slice | [200, 200, 200] | 8000000 | 0.00 | 0.00 |
 | 31 | sub | [200, 200, 200] | 8000000 | 61.04 | 30.52 |
 | 32 | sub | [200, 200, 200] | 8000000 | 61.04 | 30.52 |

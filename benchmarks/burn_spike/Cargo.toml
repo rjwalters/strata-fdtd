@@ -13,9 +13,9 @@ burn-fusion = { version = "0.21", optional = true, features = ["test-util"] }
 default = []
 # wgpu: Vulkan on Linux (cubecl-spirv) and Metal on macOS (cubecl-msl); adapter chosen at runtime.
 # `fusion` and `autotune` are part of burn's defaults but are opt-in once defaults are
-# disabled — without `fusion` every tensor op compiles to its own kernel (see README).
+# disabled. Enable them here to inspect the fused plans described in the README.
 wgpu = ["burn/wgpu", "burn/vulkan", "burn/metal", "burn/fusion", "burn/autotune", "dep:burn-fusion"]
-# CUDA via cubecl-cuda. Needs the CUDA driver + toolkit at build time.
+# Running cubecl-cuda needs a CUDA-capable device, driver and toolkit.
 cuda = ["burn/cuda", "burn/fusion", "burn/autotune", "dep:burn-fusion"]
 
 [profile.release]

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """C++ (OpenMP), PyTorch and NumPy Yee-step baselines for the Burn spike.
 
-Times the bare update step of each existing strata-fdtd backend on an all-air grid, i.e. the
-same work `burn-spike bench` does (see README.md):
+Times the bare update step of each existing strata-fdtd backend on an all-air grid:
 
 * ``native``: ``_kernels.update_velocity`` + ``_kernels.update_pressure``, the pybind11 kernels
-  used by ``FDTDSolver(backend="native")`` (two fused C++ passes with OpenMP).
+  used by ``FDTDSolver(backend="native")`` (two C++ passes with OpenMP, omitting the rigid-face pass).
 * ``torch``: the slice ops of ``FDTDGPUSolver.step()`` without materials/PML/sources, on CUDA
   when available (``--device``) or CPU.
 * ``numpy``: the same slice ops in NumPy (the ``backend="python"`` path).
@@ -14,7 +13,7 @@ Usage::
 
     python baseline.py --sizes 50,100,200 --steps 30 --threads 2 --json results/baseline.jsonl
     python baseline.py --checksum --sizes 32 --steps 20      # cross-check against burn-spike
-    python baseline.py --software-vulkan --table results/*.jsonl   # merged markdown table
+    python baseline.py --table results/*.jsonl   # merged markdown table
 
 Set ``OMP_NUM_THREADS`` / ``torch.set_num_threads`` through ``--threads`` so every backend gets
 the same core budget.
@@ -27,11 +26,11 @@ import json
 import os
 import sys
 import time
+from functools import partial
 
 import numpy as np
 
 REPEAT = 1
-SOFTWARE_VULKAN = False
 C_AIR = 343.0
 RHO_AIR = 1.2
 DX = 1e-3
@@ -91,11 +90,6 @@ def make_arrays(xp, shape, device=None):
     return fields, masks
 
 
-def sync(xp, device):
-    if device is not None and device.type == "cuda":
-        xp.cuda.synchronize()
-
-
 # --------------------------------------------------------------------------------------
 # native C++ step: the two pybind kernels behind FDTDSolver(backend="native")
 # --------------------------------------------------------------------------------------
@@ -106,15 +100,19 @@ def native_step(kernels, p, vx, vy, vz, geometry, coeff_v, coeff_p):
     kernels.update_pressure(p, vx, vy, vz, geometry, coeff_p)
 
 
-def timeit(fn, steps: int, warmup: int, repeat: int = 1) -> float:
+def timeit(fn, steps: int, warmup: int, repeat: int = 1, synchronize=None) -> float:
     """Best of `repeat` timed runs; the minimum is the least noise-contaminated estimate."""
     for _ in range(warmup):
         fn()
     best = float("inf")
     for _ in range(max(1, repeat)):
+        if synchronize:
+            synchronize()
         start = time.perf_counter()
         for _ in range(steps):
             fn()
+        if synchronize:
+            synchronize()
         best = min(best, time.perf_counter() - start)
     return best
 
@@ -141,11 +139,12 @@ def run_torch(shape, steps, warmup, threads, device_name):
     def step():
         step_arrays(torch, *fields, *masks, coeff_v, coeff_p)
 
-    def timed():
-        step()
-        sync(torch, device)
-
-    return timeit(timed, steps, warmup, REPEAT), device
+    synchronize = None
+    if device.type == "cuda":
+        synchronize = partial(torch.cuda.synchronize, device)
+    elif device.type == "mps":
+        synchronize = torch.mps.synchronize
+    return timeit(step, steps, warmup, REPEAT, synchronize), device
 
 
 def run_native(shape, steps, warmup, threads):
@@ -178,7 +177,7 @@ def native_checksum(shape, steps, threads):
     return p, vx
 
 
-def merge_tables(paths):
+def merge_tables(paths, legacy_software_vulkan=False):
     rows = []
     for path in paths:
         with open(path) as fh:
@@ -199,8 +198,13 @@ def merge_tables(paths):
 
     def label(r):
         impl = r["impl"]
-        if impl.startswith("burn-wgpu") and SOFTWARE_VULKAN:
-            impl += " (lavapipe)"
+        if impl == "burn-wgpu":
+            adapter_type = r.get("adapter_type")
+            if adapter_type == "Cpu":
+                return f"{impl} (software CPU)"
+            if adapter_type is None and legacy_software_vulkan:
+                return f"{impl} (lavapipe)"
+            return f"{impl} ({adapter_type or 'unknown adapter'})"
         return impl
 
     rows.sort(key=key)
@@ -236,15 +240,14 @@ def main() -> int:
     parser.add_argument(
         "--software-vulkan",
         action="store_true",
-        help="With --table (pass before it): mark burn-wgpu rows as lavapipe software-rasteriser numbers",
+        help="Mark legacy wgpu rows without an adapter type as lavapipe",
     )
     args = parser.parse_args()
-    global REPEAT, SOFTWARE_VULKAN
+    global REPEAT
     REPEAT = args.repeat
-    SOFTWARE_VULKAN = args.software_vulkan
 
     if args.table is not None:
-        merge_tables(args.table)
+        merge_tables(args.table, args.software_vulkan)
         return 0
 
     sizes = [int(s) for s in args.sizes.split(",")]

@@ -217,7 +217,7 @@ impl StepOps for OpLog {
         let n = elems(self.shape) * 4;
         let mut out = self.shape;
         out[axis] += 1;
-        self.record("pad", out, n, n, false)
+        self.record("pad", out, n, elems(out) * size_of::<f32>(), false)
     }
 }
 
@@ -517,30 +517,6 @@ pub fn step_reference(
             for k in 0..nz {
                 let idx = at(i, j, k);
                 vx[idx] += c.coeff_v * (p[at(i + 1, j, k)] - p[idx]);
-            }
-        }
-    }
-    for i in 0..nx {
-        for j in 0..ny - 1 {
-            for k in 0..nz {
-                let idx = at(i, j, k);
-                vy[idx] += c.coeff_v * (p[at(i, j + 1, k)] - p[idx]);
-            }
-        }
-    }
-    for i in 0..nx {
-        for j in 0..ny {
-            for k in 0..nz - 1 {
-                let idx = at(i, j, k);
-                vz[idx] += c.coeff_v * (p[at(i, j, k + 1)] - p[idx]);
-            }
-        }
-    }
-
-    for i in 0..nx - 1 {
-        for j in 0..ny {
-            for k in 0..nz {
-                let idx = at(i, j, k);
                 vx[idx] *= rigid_x[idx];
             }
         }
@@ -549,7 +525,8 @@ pub fn step_reference(
         for j in 0..ny - 1 {
             for k in 0..nz {
                 let idx = at(i, j, k);
-                vy[idx] *= rigid_y[idx];
+                vy[idx] += c.coeff_v * (p[at(i, j + 1, k)] - p[idx]);
+                vy[idx] *= rigid_y[(i * (ny - 1) + j) * nz + k];
             }
         }
     }
@@ -557,7 +534,8 @@ pub fn step_reference(
         for j in 0..ny {
             for k in 0..nz - 1 {
                 let idx = at(i, j, k);
-                vz[idx] *= rigid_z[idx];
+                vz[idx] += c.coeff_v * (p[at(i, j, k + 1)] - p[idx]);
+                vz[idx] *= rigid_z[(i * ny + j) * (nz - 1) + k];
             }
         }
     }
@@ -603,13 +581,14 @@ pub fn test_field(shape: Shape3) -> Vec<f32> {
     v
 }
 
-/// Ideal traffic of a fused two-pass Yee step, in bytes per cell:
-/// read p once, read+write the three velocities, read them back, write p.
-pub const IDEAL_BYTES_PER_CELL: usize = 32;
+/// Two-pass field traffic model (f32). Neighboring loads reuse cache and p stays
+/// cached for the pressure pass, while the three updated velocities are reread.
+/// Excludes masks, boundary savings and write-allocation traffic.
+pub const TWO_PASS_BYTES_PER_CELL: usize = (1 + 3 + 3 + 3 + 1) * size_of::<f32>();
 
-/// One recorded step summarised: dispatches and bytes moved before any fusion.
+/// Backend operations and modeled bytes for one unfused step.
 pub struct OpSummary {
-    pub dispatches: usize,
+    pub ops: usize,
     pub views: usize,
     pub bytes: usize,
 }
@@ -617,7 +596,7 @@ pub struct OpSummary {
 impl OpSummary {
     pub fn of(ops: &[Op]) -> Self {
         Self {
-            dispatches: ops.len(),
+            ops: ops.len(),
             views: ops.iter().filter(|o| o.is_view).count(),
             bytes: ops.iter().map(|o| o.bytes_read + o.bytes_written).sum(),
         }
