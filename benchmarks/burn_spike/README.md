@@ -8,7 +8,7 @@ could it back a `wave-core` crate shared with geode-fem?
 **TL;DR — recommendation: (c) Defer.** Burn (0.21) runs the stencil correctly on every backend we
 could reach (CPU `ndarray`, `wgpu`→SPIR-V), but on CPU it is roughly 30–60× slower than the
 existing C++ kernel and 2–5× slower than NumPy/PyTorch-CPU. The unfused tensor operations model
-6.2–7.1× the traffic of a two-pass field update at 200³. Burn's CPU elementwise ops are
+6.4–7.1× the traffic of a two-pass field update at 200³. Burn's CPU elementwise ops are
 single-threaded. On wgpu the fusion planner groups the padded divergence into a single block.
 Counting each fused block and each remaining unfused operation gives about 58 entries per step
 for the PyTorch-shaped formulation and 28 for `padded`. Physical GPU timings remain open.
@@ -44,7 +44,7 @@ baseline produces equivalent fields with fewer memory accesses.
   shares the reference's operation order. Enforced by `cargo test`.
 * Burn (ndarray) **and** Burn (wgpu → SPIR-V) vs. the shipped C++ kernels on the same deterministic
   field, 10 steps: `sum(p)` agrees to ~1e-7 relative at 32³ and 48³.
-* `cargo test` also pins the pre-fusion op counts (67 / 61 / 38) so the IR listing cannot drift.
+* `cargo test` also pins the pre-fusion op counts (67 / 61 / 41) so the IR listing cannot drift.
 
 ## Results
 
@@ -109,7 +109,7 @@ Observations:
    The CPU gap is memory traffic and threads, not dispatch.
 4. **Burn-ndarray degrades with grid size** (23.9 → 22.6 → 13.1 Mcells/s for `padded` from 50³
    to 200³, −45%) while torch (44 → 57 → 51) and the C++ kernel (648 → 673 → 512) hold up far
-   better. The modeled traffic for `padded` is 6.2× the two-pass model at 200³. (A single-sample
+   better. The modeled traffic for `padded` is 6.4× the two-pass model at 200³. (A single-sample
    run taken while the host was saturated showed NumPy at 10 Mcells/s for
    200³; with best-of-5 it is 53, which is why every number here is a minimum over 5 runs.)
 
@@ -118,7 +118,8 @@ Observations:
 ### Before fusion — what the step looks like at the backend boundary (`burn-spike ir`)
 
 The step runs against `OpLog`, which counts logical reads and writes for materialized
-intermediates and treats slices as views (`results/ir_ops_200.txt`). The two-pass reference model
+intermediates and treats slices as views (`results/ir_ops_200.txt`). Constant padding counts as
+the two ops Burn lowers it to: a `Full` fill and a `SliceAssign` copy. The two-pass reference model
 reads pressure once, reads and writes three velocities, rereads those three velocities in the
 pressure pass, and writes pressure. That is (1 + 3 + 3 + 3 + 1) × 4 = **44 B/cell**. It assumes
 neighboring cells reuse cached field values within each pass and pressure stays cached across
@@ -129,7 +130,7 @@ traffic. Measuring DRAM traffic would require hardware counters.
 |---|---:|---:|---:|---:|
 | `mirror` | 67 | 27 | 2372 MiB | 7.1× |
 | `minimal` | 61 | 24 | 2190 MiB | 6.5× |
-| `padded`  | 38 | 12 | 2070 MiB | 6.2× |
+| `padded`  | 41 | 12 | 2161 MiB | 6.4× |
 | Two-pass field model | 2 passes | — | 335.7 MiB | 1.0× |
 
 The padded form saves few logical bytes before fusion because its intermediates span the grid.
@@ -138,15 +139,15 @@ Its larger effect is on the operations the planner can group.
 ### After fusion — the cubecl execution plan (`burn-spike fusion`, wgpu/SPIR-V path)
 
 Burn's `FusionInspector` reports blocks of operations. The table averages ten steps at 32³
-and excludes drop-only blocks. The entry count adds one per fused block and one per unfused
+and excludes drop-only blocks, so plan ops include the `Drop` handles in mixed blocks. The entry count adds one per fused block and one per unfused
 operation. An aligned `Slice` can return a view, and a mixed block can contain a handle
 `Drop`. The physical dispatch count requires a device trace. See `results/fusion_wgpu_32.txt`.
 
 | Variant | Plan ops / step | Entries / step | Slice ops / step | Fused blocks / step | Largest fused block |
 |---|---:|---:|---:|---:|---|
-| `mirror` | 67.8 | 57.9 | 27 | 9.9 | 2 ops |
-| `minimal` | 61.8 | 48.9 | 24 | 12.9 | 2 ops |
-| `padded`  | 41.0 | 27.9 | 12 | 6.9 | 9 ops including `Drop` |
+| `mirror` | 68.0 | 58.0 | 27 | 10.0 | 2 ops |
+| `minimal` | 62.0 | 49.0 | 24 | 13.0 | 2 ops |
+| `padded`  | 41.9 | 28.0 | 12 | 7.0 | 9 ops including `Drop` |
 
 * Only the `ElementWise` fuser fires. It merges adjacent elementwise pairs such as
   `Sub → MulScalar` and `Add → Mul`, but `SliceAssign` (and `Pad`, which lowers to `Full` +
@@ -190,7 +191,7 @@ operation. An aligned `Slice` can return a view, and a mixed block can contain a
 [#137](https://github.com/2AMLogic/strata-fdtd/issues/137):
 
 1. Burn's CPU backend is not a candidate for the native path (single-threaded elementwise ops,
-   6.2–7.1× modeled traffic). The C++ kernels stay.
+   6.4–7.1× modeled traffic). The C++ kernels stay.
 2. Use `run_all.sh` to compare `padded` with `torch.cuda` on an NVIDIA GPU, and collect wgpu
    Metal results on Apple Silicon before deciding on a shared `wave-core` crate.
    If Burn lands within ~1.5× of PyTorch on the `padded` formulation, the
@@ -207,6 +208,7 @@ cd benchmarks/burn_spike
 export CARGO_TARGET_DIR="$PWD/../../target"
 cargo build --release --features wgpu          # ndarray is always built in
 cargo test --release                           # correctness + op-count pins
+(source ./lavapipe.sh; cargo test --release --features wgpu -- --ignored)   # one-step fusion reports
 ./../../target/release/burn-spike selftest --checksum --sizes 32 --steps 20
 ./../../target/release/burn-spike ir --sizes 200 --dump-ops
 source ./lavapipe.sh                           # only on a Linux box without a Vulkan driver

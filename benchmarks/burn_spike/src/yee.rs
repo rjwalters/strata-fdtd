@@ -214,10 +214,12 @@ impl StepOps for OpLog {
         self.record("mul_scalar", self.shape, n, n, false)
     }
     fn pad_ghost(self, axis: usize) -> Self {
-        let n = elems(self.shape) * 4;
+        // Burn lowers constant padding to `Full` followed by `SliceAssign`.
         let mut out = self.shape;
         out[axis] += 1;
-        self.record("pad", out, n, elems(out) * size_of::<f32>(), false)
+        let filled = self.record("full", out, 0, elems(out) * size_of::<f32>(), false);
+        let n = elems(self.shape) * 4;
+        filled.record("slice_assign", out, n, n, false)
     }
 }
 

@@ -262,31 +262,11 @@ fn run<B: Backend>(args: &Args, device: Device<B>, adapter_type: &str) -> Result
 /// Report the blocks and operations the fusion middleware planned for this step.
 #[cfg(any(feature = "wgpu", feature = "cuda"))]
 fn fusion<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
-    use burn::tensor::StreamId;
-    use burn_fusion::inspect::FusionInspector;
-
     let coeffs = Coeffs::acoustic(C_AIR, RHO_AIR, DX);
     for &shape in &args.sizes {
         for &variant in &args.variants {
-            let mut st = zeros::<B>(shape, device);
-            for _ in 0..args.warmup {
-                st.step(variant, &coeffs);
-            }
-            B::sync(device).map_err(|e| format!("sync failed: {e:?}"))?;
-
-            let stream = StreamId {
-                value: 0x5750_0000 + shape[0] as u64 * 10 + variant as u64,
-            };
-            let inspector = FusionInspector::install(stream);
-            stream.executes(|| {
-                for _ in 0..args.steps {
-                    st.step(variant, &coeffs);
-                }
-            });
-            B::sync(device).map_err(|e| format!("sync failed: {e:?}"))?;
-            let reports = inspector.drain();
-            let sink = st.p.clone().slice([0..1, 0..1, 0..1]).into_scalar();
-            std::hint::black_box(sink);
+            let reports =
+                inspect_steps::<B>(device, shape, variant, &coeffs, args.warmup, args.steps)?;
 
             let blocks: Vec<_> = reports
                 .iter()
@@ -368,6 +348,45 @@ fn fusion<B: Backend>(args: &Args, device: &Device<B>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Run `steps` steps on a dedicated stream and return the fusion reports for that stream.
+#[cfg(any(feature = "wgpu", feature = "cuda"))]
+fn inspect_steps<B: Backend>(
+    device: &Device<B>,
+    shape: Shape3,
+    variant: Variant,
+    coeffs: &Coeffs,
+    warmup: usize,
+    steps: usize,
+) -> Result<Vec<burn_fusion::inspect::FusionReport>, String> {
+    use burn::tensor::StreamId;
+    use burn_fusion::inspect::FusionInspector;
+
+    let mut st = zeros::<B>(shape, device);
+    for _ in 0..warmup {
+        st.step(variant, coeffs);
+    }
+    B::sync(device).map_err(|e| format!("sync failed: {e:?}"))?;
+
+    let stream = StreamId {
+        value: 0x5750_0000 + shape[0] as u64 * 10 + variant as u64,
+    };
+    let inspector = FusionInspector::install(stream);
+    // `sync` drains only the current stream, so it has to run inside `executes`;
+    // otherwise the tail of the last step is never planned or reported.
+    stream
+        .executes(|| {
+            for _ in 0..steps {
+                st.step(variant, coeffs);
+            }
+            B::sync(device)
+        })
+        .map_err(|e| format!("sync failed: {e:?}"))?;
+    let reports = inspector.drain();
+    let sink = st.p.clone().slice([0..1, 0..1, 0..1]).into_scalar();
+    std::hint::black_box(sink);
+    Ok(reports)
 }
 
 #[cfg(not(any(feature = "wgpu", feature = "cuda")))]
@@ -746,13 +765,41 @@ mod tests {
         }
     }
 
+    /// One step leaves the final divergence and pressure ops queued until the stream is synced.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    #[ignore = "needs a Vulkan or Metal adapter (on GPU-less Linux: source ./lavapipe.sh)"]
+    fn fusion_reports_cover_a_single_step() {
+        use burn::backend::wgpu::WgpuDevice;
+
+        let coeffs = Coeffs::acoustic(C_AIR, RHO_AIR, DX);
+        for (variant, expected) in Variant::ALL.into_iter().zip([67, 61, 41]) {
+            let reports = inspect_steps::<burn::backend::Wgpu>(
+                &WgpuDevice::DefaultDevice,
+                [32, 32, 32],
+                variant,
+                &coeffs,
+                3,
+                1,
+            )
+            .unwrap();
+            let ops = reports
+                .iter()
+                .flat_map(|r| r.blocks.iter())
+                .flat_map(|b| b.operations.iter())
+                .filter(|o| !is_drop(o))
+                .count();
+            assert_eq!(ops, expected, "{variant:?}");
+        }
+    }
+
     #[test]
     fn ir_listing_matches_hand_counted_ops_and_traffic() {
         let shape = [8, 8, 8];
         let expected = [
             (Variant::Mirror, 67),
             (Variant::Minimal, 61),
-            (Variant::Padded, 38),
+            (Variant::Padded, 41),
         ];
         assert_eq!(yee::TWO_PASS_BYTES_PER_CELL, 44);
         for (variant, count) in expected {
@@ -771,8 +818,14 @@ mod tests {
             let ops = log.take();
             assert_eq!(ops.len(), count, "{variant:?}");
             let traffic: usize = ops.iter().map(|o| o.bytes_read + o.bytes_written).sum();
-            for pad in ops.iter().filter(|o| o.op == "pad") {
-                assert_eq!(pad.bytes_written, 9 * 8 * 8 * size_of::<f32>());
+            // Each constant pad is a fill of the padded tensor and a copy of the input into it.
+            let pads: Vec<_> = ops.windows(2).filter(|w| w[0].op == "full").collect();
+            assert_eq!(pads.len(), if variant == Variant::Padded { 3 } else { 0 });
+            for pad in pads {
+                assert_eq!(pad[0].bytes_read, 0);
+                assert_eq!(pad[0].bytes_written, 9 * 8 * 8 * size_of::<f32>());
+                assert_eq!(pad[1].op, "slice_assign");
+                assert_eq!(pad[1].bytes_written, 8 * 8 * 8 * size_of::<f32>());
             }
             assert!(
                 traffic > yee::TWO_PASS_BYTES_PER_CELL * 512,
