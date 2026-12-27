@@ -7,7 +7,7 @@
 
 import { useState, useCallback, useRef } from "react";
 import * as h5wasm from "h5wasm";
-import { readFile } from "@tauri-apps/plugin-fs";
+import { invoke } from "@tauri-apps/api/core";
 import {
   loadHDF5File,
   loadHDF5FromBuffer,
@@ -197,11 +197,11 @@ export function useHDF5Simulation(): UseHDF5SimulationResult {
       setError(null);
 
       try {
-        // Read file from filesystem using Tauri's fs plugin
-        const buffer = await readFile(path);
+        const bytes = await invoke<ArrayBuffer | number[]>("read_simulation_file", { path });
+        const buffer = new Uint8Array(bytes);
 
         // Extract filename from path
-        const filename = path.split("/").pop() || path.split("\\").pop() || "simulation.h5";
+        const filename = path.split(/[\\/]/).pop() || "simulation.h5";
 
         // Parse HDF5 data from buffer
         const data = await loadHDF5FromBuffer(buffer, filename);
@@ -220,10 +220,11 @@ export function useHDF5Simulation(): UseHDF5SimulationResult {
         setHDF5Data(data);
         initializeStore(data);
         setProgress(1);
+        await invoke("record_recent_file", { path }).catch((error) => {
+          console.error("Failed to save recent file", error);
+        });
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : "Failed to load HDF5 from path";
-        setError(message);
+        setError(`Could not open ${path}: ${err instanceof Error ? err.message : String(err)}`);
         throw err;
       } finally {
         setIsLoading(false);
