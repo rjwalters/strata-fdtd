@@ -235,9 +235,14 @@ describe("welchPSD", () => {
     const sampleRate = 1000;
     const data = new Float32Array(16384);
 
-    // Create noisy sine wave
+    // Create noisy sine wave, with the same noise on every run
+    let seed = 1;
+    const noise = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 2 ** 32 - 0.5;
+    };
     for (let i = 0; i < data.length; i++) {
-      data[i] = Math.sin((2 * Math.PI * 100 * i) / sampleRate) + (Math.random() - 0.5) * 0.5;
+      data[i] = Math.sin((2 * Math.PI * 100 * i) / sampleRate) + noise() * 0.5;
     }
 
     const welchResult = welchPSD(data, sampleRate, { segmentSize: 4096, overlap: 0.5 });
@@ -246,20 +251,21 @@ describe("welchPSD", () => {
     // Welch averaging should have smoother spectrum
     // Calculate variance of non-peak bins
     const welchPsdSlice = Array.from(welchResult.psd.slice(10, 50));
-    const singleMagSlice = Array.from(singleResult.magnitude.slice(10, 50));
+    // Square the magnitudes, so that power is compared with power
+    const singlePowerSlice = Array.from(singleResult.magnitude.slice(10, 50), (m) => m * m);
 
     const welchMean = welchPsdSlice.reduce((a, b) => a + b, 0) / welchPsdSlice.length;
-    const singleMean = singleMagSlice.reduce((a, b) => a + b, 0) / singleMagSlice.length;
+    const singleMean = singlePowerSlice.reduce((a, b) => a + b, 0) / singlePowerSlice.length;
 
     const welchVar = welchPsdSlice.reduce((a, b) => a + (b - welchMean) ** 2, 0) / welchPsdSlice.length;
-    const singleVar = singleMagSlice.reduce((a, b) => a + (b - singleMean) ** 2, 0) / singleMagSlice.length;
+    const singleVar = singlePowerSlice.reduce((a, b) => a + (b - singleMean) ** 2, 0) / singlePowerSlice.length;
 
     // Normalized variance should be lower for Welch (divided by mean^2 to normalize)
-    const welchNormVar = welchVar / (welchMean ** 2 + 1e-10);
-    const singleNormVar = singleVar / (singleMean ** 2 + 1e-10);
+    const welchNormVar = welchVar / welchMean ** 2;
+    const singleNormVar = singleVar / singleMean ** 2;
 
-    // Welch should reduce variance
-    expect(welchNormVar).toBeLessThan(singleNormVar);
+    // Seven half-overlapping segments reduce the variance several times over
+    expect(welchNormVar).toBeLessThan(singleNormVar / 2);
   });
 
   it("handles short signals with single segment", () => {

@@ -6,6 +6,18 @@ import {
   logBinDownsample,
 } from "./downsample";
 
+/** Result and shortest time (ms) of a few runs, so that other load on the machine does not count. */
+function fastest<T>(run: () => T): { result: T; duration: number } {
+  let result!: T;
+  let duration = Infinity;
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now();
+    result = run();
+    duration = Math.min(duration, performance.now() - start);
+  }
+  return { result, duration };
+}
+
 describe("Downsampling algorithms", () => {
   // Generate test data once
   let smallData: Float32Array;
@@ -65,9 +77,7 @@ describe("Downsampling algorithms", () => {
     });
 
     it("should handle large datasets efficiently", () => {
-      const start = performance.now();
-      const result = lttbDownsample(largeData, 1000, sampleRate);
-      const duration = performance.now() - start;
+      const { result, duration } = fastest(() => lttbDownsample(largeData, 1000, sampleRate));
 
       expect(result.length).toBe(1000);
       // Should complete in under 100ms for 100k points
@@ -75,9 +85,7 @@ describe("Downsampling algorithms", () => {
     });
 
     it("should handle very large datasets", () => {
-      const start = performance.now();
-      const result = lttbDownsample(veryLargeData, 2000, sampleRate);
-      const duration = performance.now() - start;
+      const { result, duration } = fastest(() => lttbDownsample(veryLargeData, 2000, sampleRate));
 
       expect(result.length).toBe(2000);
       // Should complete in under 500ms for 1M points
@@ -111,9 +119,7 @@ describe("Downsampling algorithms", () => {
     });
 
     it("should handle large datasets efficiently", () => {
-      const start = performance.now();
-      const result = minMaxDownsample(largeData, 500, sampleRate);
-      const duration = performance.now() - start;
+      const { result, duration } = fastest(() => minMaxDownsample(largeData, 500, sampleRate));
 
       expect(result.length).toBeGreaterThan(500);
       // Should complete in under 50ms for 100k points
@@ -236,9 +242,7 @@ describe("Downsampling algorithms", () => {
         largeMag[i] = Math.random();
       }
 
-      const start = performance.now();
-      const result = logBinDownsample(largeFreqs, largeMag, 1000, 20, 20000);
-      const duration = performance.now() - start;
+      const { result, duration } = fastest(() => logBinDownsample(largeFreqs, largeMag, 1000, 20, 20000));
 
       const CI_SLOWDOWN = process.env.CI ? 5 : 1;
       expect(result.frequencies.length).toBe(1000);
