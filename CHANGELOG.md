@@ -41,7 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Installed builds now use the compiled kernels; an import error had silently disabled them
 - `PML` was a plain damping sponge. It is now a convolutional PML. With 10 cells, echoes of a 2 kHz pulse on a 10 mm grid
   fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
-  `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
+  `GPUFDTDSolver` and `BatchedGPUFDTDSolver` now use the same layer (they kept the sponge until now, at about -29 dB), so all
+  solvers agree for the same timestep; their `pml_r_target`, `pml_order` and `pml_max_sigma` shape the layer's profile.
+  The layer needs memory variables, 30% of the four fields for 10 cells on a 100-cell axis, per band, and a
+  step takes about 15% longer on the CPU
 - Porous and viscoelastic materials lose energy and match their models; they could amplify sound
 - The `benchmarks/` scripts import and run again: they used module names removed by the reorganization,
   put `src/` ahead of an installed build's compiled kernels, and `benchmark_ade.py` built pole materials

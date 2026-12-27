@@ -71,6 +71,51 @@ except ImportError:
 if TYPE_CHECKING:
     from strata_fdtd.core.solver import FDTDSolver
 
+CPML_ALPHA_MAX = 500.0
+"""Frequency shift at the inner edge of the layer (1/s)."""
+
+Profile = tuple[NDArray[np.float32], NDArray[np.float32]]
+
+
+def layer_profiles(
+    width: NDArray[np.floating],
+    depth: int,
+    c: float,
+    dt: float,
+    order: int = 3,
+    alpha_max: float = CPML_ALPHA_MAX,
+    max_sigma: float | None = None,
+    reflection: float = 1e-6,
+) -> tuple[Profile, Profile]:
+    """Coefficients of a convolutional PML ``depth`` cells thick at both ends of an axis.
+
+    ``width`` holds the widths of the axis's cells. Returns ``(faces, cells)``,
+    each a pair ``(b, a)`` for the velocity and the pressure update. Every array
+    has ``2 * depth`` entries: the low end of the axis first, then the high end.
+    ``b`` is how much of a memory variable survives a step and ``a`` how a new
+    gradient feeds it.
+
+    ``max_sigma`` is the absorption at the outer edge; None chooses it for a
+    theoretical reflection ``reflection`` at normal incidence.
+    """
+    edge = np.concatenate([[0.0], np.cumsum(width)])
+    centre, total, n = (edge[:-1] + edge[1:]) / 2, edge[-1], len(width)
+    low, high = edge[depth], total - edge[n - depth]
+    thickness = np.repeat([low, high], depth)
+
+    def profiles(at_low, at_high):
+        depth_in = np.clip(np.concatenate([(low - at_low) / low, (at_high - (total - high)) / high]), 0.0, 1.0)
+        peak = max_sigma
+        if peak is None:
+            peak = -(order + 1) * c * np.log(reflection) / (2 * thickness)
+        sigma = peak * depth_in**order
+        alpha = alpha_max * (1 - depth_in)
+        b = np.exp(-(sigma + alpha) * dt)
+        a = np.divide(sigma, sigma + alpha, out=np.zeros_like(sigma), where=sigma > 0) * (b - 1)
+        return b.astype(np.float32), a.astype(np.float32)
+
+    return profiles(edge[1:depth + 1], edge[n - depth:n]), profiles(centre[:depth], centre[n - depth:])
+
 
 @dataclass
 class RigidBoundary:
@@ -132,7 +177,7 @@ class PML:
         axis: Literal["all", "x", "y", "z"] | tuple[str, ...] = "all",
         max_sigma: float | None = None,
         order: int = 3,
-        alpha_max: float = 500.0,
+        alpha_max: float = CPML_ALPHA_MAX,
     ):
         if depth < 1:
             raise ValueError(f"PML depth must be at least 1, got {depth}")
@@ -169,26 +214,10 @@ class PML:
                 spacing = solver._spacing_arrays
                 cv = solver._coeff_v_base * spacing[f"inv_d{name}_face"]
                 cp = solver._coeff_p_base * spacing[f"inv_d{name}_cell"]
-            edge = np.concatenate([[0.0], np.cumsum(width)])
-            centre, total = (edge[:-1] + edge[1:]) / 2, edge[-1]
-            low, high = edge[d], total - edge[n - d]
-
-            def coefficients(at_low, at_high, low=low, high=high, total=total):
-                depth_in = np.concatenate([(low - at_low) / low, (at_high - (total - high)) / high])
-                depth_in = np.clip(depth_in, 0.0, 1.0)
-                thickness = np.repeat([low, high], len(at_low))
-                peak = self._max_sigma
-                if peak is None:
-                    peak = -(self.order + 1) * solver.c * np.log(1e-6) / (2 * thickness)
-                sigma = peak * depth_in**self.order
-                alpha = self.alpha_max * (1 - depth_in)
-                b = np.exp(-(sigma + alpha) * solver.dt)
-                a = np.divide(sigma, sigma + alpha, out=np.zeros_like(sigma), where=sigma > 0) * (b - 1)
-                return b.astype(np.float32), a.astype(np.float32)
-
+            faces, cells = layer_profiles(
+                width, d, solver.c, solver.dt, self.order, self.alpha_max, self._max_sigma)
             shape = [2, *solver.shape]
             shape[axis + 1] = d
-            faces, cells = coefficients(edge[1:d + 1], edge[n - d:n]), coefficients(centre[:d], centre[n - d:])
             self._layers.append({
                 "axis": axis,
                 "velocity": (*faces, np.concatenate([cv[:d], cv[n - 1 - d:]]).astype(np.float32)),
