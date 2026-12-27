@@ -59,8 +59,8 @@ from strata_fdtd import Box, Difference, FDTDSolver, GaussianPulse, PML, Uniform
 from strata_fdtd.materials import FIBERGLASS_48
 
 # Impedance tube: 24 mm wide, 52 cm long, at 2 mm resolution (17 cells per wavelength at 10 kHz)
-resolution = 2e-3
-tube_shape = (12, 12, 260)
+grid = UniformGrid(shape=(12, 12, 260), resolution=2e-3)
+tube_shape, resolution = grid.shape, grid.resolution
 backing_cells = 12  # rigid wall closing the far end
 source_z = 12  # plane source just outside the absorbing layer at the near end
 probe_offset = 120  # cells between the probe and the sample surface
@@ -70,8 +70,6 @@ c = 343.0
 material = FIBERGLASS_48
 thicknesses = [0.012, 0.024, 0.048, 0.096]  # layer thicknesses to sweep
 probe_frequencies = [500.0, 1000.0, 2000.0, 4000.0]
-
-grid = UniformGrid(shape=tube_shape, resolution=resolution)
 
 
 def absorption(thickness: float) -> tuple[np.ndarray, np.ndarray]:

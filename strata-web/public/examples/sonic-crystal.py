@@ -57,14 +57,14 @@ lattice_constant = 0.020  # a = 20 mm -> Bragg frequency c/(2a) = 8.6 kHz
 sphere_radius = 0.008  # r/a = 0.4, filling fraction 27 %
 n_cells = 7  # the crystal spans the whole 140 mm width, so no wave slips past it
 n_layers = 4
-resolution = 1e-3  # 1 mm (8.6 cells per wavelength at the Bragg frequency)
-width = int(n_cells * lattice_constant / resolution)  # 140 cells
 source_z = 14  # just in front of the absorbing layer
 crystal_z0 = 35
 probe_z = 130
-length = 150
 
-grid = UniformGrid(shape=(width, width, length), resolution=resolution)
+# 1 mm cells (8.6 per wavelength at the Bragg frequency); 140 = n_cells * a
+grid = UniformGrid(shape=(140, 140, 150), resolution=1e-3)
+resolution = grid.resolution
+width, _, length = grid.shape
 c = 343.0
 frequency = 8e3  # broadband pulse covering 4-12 kHz
 bandwidth = 8e3
