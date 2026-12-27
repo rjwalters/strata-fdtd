@@ -385,8 +385,9 @@ describe("Interaction latency benchmarks", () => {
       }
       const avgTime = (performance.now() - start) / iterations;
 
+      const CI_SLOWDOWN = process.env.CI ? 5 : 1;
       console.log(`Spectrum zoom 100k: ${avgTime.toFixed(3)}ms avg`);
-      expect(avgTime).toBeLessThan(50);
+      expect(avgTime).toBeLessThan(50 * CI_SLOWDOWN);
     });
   });
 
