@@ -35,7 +35,8 @@ python scripts/generate_example_thumbnails.py --output-dir /tmp   # scratch outp
 The generator takes the example list from `index.json` and runs each script unmodified
 in a scratch directory, capturing the pressure field through a `FDTDSolver.step` hook.
 `THUMBNAIL_SPECS` in the script names the slice plane, the frame time and an optional
-crop for each entry; an entry without a spec gets the most energetic frame of a central
+crop for each entry, plus which solver to picture when a script runs several
+(`run`) and whether to stretch a very thin domain (`stretch`); an entry without a spec gets the most energetic frame of a central
 `xz` slice. It writes `<id>.png` (under 100 KB) and exits non-zero, naming the entry,
 if a script fails, produces a blank image or exceeds the size budget. When adding an
 entry, set its `thumbnail` to `<id>.png` and run the generator.
@@ -129,8 +130,8 @@ python strata-web/public/examples/basic-pulse.py
 python strata-web/public/examples/sonic-crystal.py
 ```
 
-Every listed script and thumbnail is checked by `tests/test_gallery_examples.py`, which also
-executes each script with a capped step count so the gallery cannot drift from the API.
+`tests/test_gallery_examples.py` executes every listed script with a capped step count so the
+gallery cannot drift from the API; thumbnails are checked by `tests/test_example_thumbnails.py`.
 
 ### From the Web UI
 

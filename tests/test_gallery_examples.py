@@ -13,7 +13,6 @@ import json
 import runpy
 import warnings
 from pathlib import Path
-from xml.etree import ElementTree
 
 import pytest
 
@@ -61,12 +60,6 @@ def test_gallery_index_is_consistent() -> None:
         assert example["difficulty"] in DIFFICULTIES, example["id"]
         assert (GALLERY_DIR / example["file"]).is_file(), example["id"]
         assert (GALLERY_DIR / example["thumbnail"]).is_file(), example["id"]
-
-
-def test_gallery_thumbnails_are_svg() -> None:
-    for example in EXAMPLES:
-        root = ElementTree.parse(GALLERY_DIR / example["thumbnail"]).getroot()
-        assert root.tag.endswith("svg"), example["id"]
 
 
 @pytest.mark.parametrize("example", EXAMPLES, ids=EXAMPLE_IDS)
