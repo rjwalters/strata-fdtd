@@ -78,21 +78,18 @@ pip install strata-fdtd[all]
 ## Quick Start
 
 ```python
-import numpy as np
 from strata_fdtd import FDTDSolver, GaussianPulse, PML, UniformGrid
-from strata_fdtd.materials import AIR_20C
-from strata_fdtd.io import HDF5ResultWriter
+from strata_fdtd.io import HDF5ResultReader
 
 # Create simulation grid (100x100x100 cells, 1mm resolution)
 grid = UniformGrid(shape=(100, 100, 100), resolution=1e-3)
 
-# Create solver with PML boundaries
+# Create solver and add PML absorbing boundaries
 solver = FDTDSolver(
     grid=grid,
-    material=AIR_20C,
-    boundary=PML(thickness=10),
-    backend="native"  # Use C++ kernels
+    backend="auto",  # Uses C++ native kernels when installed
 )
+solver.add_boundary(PML(depth=10))
 
 # Add Gaussian pulse source at center
 solver.add_source(GaussianPulse(
@@ -102,16 +99,14 @@ solver.add_source(GaussianPulse(
 ))
 
 # Add probe to record pressure
-solver.add_probe(position=(75, 50, 50), name="output")
+solver.add_probe("output", position=(75, 50, 50))
 
-# Run simulation
-output = HDF5ResultWriter("results.h5")
-solver.run(steps=1000, output=output)
+# Run simulation and stream results to HDF5
+solver.run(steps=1000, output_file="results.h5")
 
 # Analyze results
-from strata_fdtd.io import HDF5ResultReader
-reader = HDF5ResultReader("results.h5")
-pressure = reader.read_probe("output")
+with HDF5ResultReader("results.h5") as reader:
+    pressure = reader.load_probe("output")
 print(f"Recorded {len(pressure)} samples")
 ```
 
@@ -146,21 +141,21 @@ Check out the `examples/` directory for complete examples:
 Run examples via CLI:
 
 ```bash
-fdtd-compute --script examples/basic_pulse.py --output results.h5
+fdtd-compute examples/basic_pulse.py --output results.h5
 ```
 
 ## Command-Line Interface
 
 ```bash
 # Run simulation from Python script
-fdtd-compute --script sim.py --output results.h5
+fdtd-compute sim.py --output results.h5
 
 # Specify backend
-fdtd-compute --script sim.py --backend native --output results.h5
+fdtd-compute sim.py --backend native --output results.h5
 
 # Control thread count
 export OMP_NUM_THREADS=8
-fdtd-compute --script sim.py --backend native --output results.h5
+fdtd-compute sim.py --backend native --output results.h5
 ```
 
 ## Development

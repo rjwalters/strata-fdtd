@@ -32,7 +32,8 @@ PML Metadata:
     - pml_type: Type of PML ("PML", "CPML", or "none")
 
 Example:
-    >>> from strata_fdtd import FDTDSolver, HDF5ResultWriter, HDF5ResultReader
+    >>> from strata_fdtd import FDTDSolver
+    >>> from strata_fdtd.io import OutputHDF5Writer, OutputHDF5Reader
     >>> solver = FDTDSolver(shape=(100, 100, 100), resolution=1e-3)
     >>> # ... add sources, probes, run simulation ...
     >>> writer = HDF5ResultWriter("results.h5", solver, script_content=open(__file__).read())

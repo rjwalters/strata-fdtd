@@ -23,8 +23,8 @@ Learning objectives:
 import numpy as np
 
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
+    GaussianPulse,
 )
 
 # Create an elongated domain for observing far-field patterns
@@ -145,7 +145,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 
@@ -186,7 +186,7 @@ print()
 print("Key observations:")
 print(f"- Array with {n_elements} elements creates directional beam")
 print(f"- Element spacing of {element_spacing/wavelength:.2f}λ affects grating lobes")
-print(f"- Phase steering shifts main lobe direction")
+print("- Phase steering shifts main lobe direction")
 print("- Side lobes appear at angles where elements interfere destructively")
 print()
 print("Next steps:")

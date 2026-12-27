@@ -419,18 +419,18 @@ Absorbing boundary condition to minimize reflections.
 from strata_fdtd import PML, FDTDSolver
 
 solver = FDTDSolver(shape=(100, 100, 100), resolution=1e-3)
-solver.set_boundary(PML(thickness=10))
+solver.add_boundary(PML(depth=10))
 ```
 
 **Parameters:**
-- **thickness** (`int`): PML layer thickness in cells (default: 10)
-- **sigma_max** (`float`, optional): Maximum absorption coefficient (auto if None)
-- **kappa_max** (`float`, optional): Stretching parameter (auto if None)
-- **alpha_max** (`float`, optional): CFS parameter for evanescent waves (auto if None)
+- **depth** (`int`): PML layer depth in cells (default: 10)
+- **axis** (`str` | `tuple`): Axes to apply PML (`'all'`, `'x'`, `'y'`, `'z'`, or tuple)
+- **max_sigma** (`float`, optional): Maximum conductivity (auto if None)
+- **order** (`int`): Polynomial order for sigma profile (default: 3)
 
-**Use case:** Default boundary for most simulations
+**Use case:** Absorbing boundary for free-field / anechoic simulations
 
-**Rule of thumb:** 10-20 cells thick for good absorption
+**Rule of thumb:** 10-20 cells deep for good absorption
 
 #### RigidBoundary
 
@@ -439,7 +439,7 @@ Hard wall (zero particle velocity at boundary).
 ```python
 from strata_fdtd import RigidBoundary
 
-solver.set_boundary(RigidBoundary())
+solver.add_boundary(RigidBoundary())
 ```
 
 **Use case:** Simulating enclosed cavities, rigid obstacles
@@ -451,7 +451,7 @@ Impedance boundary for radiating structures.
 ```python
 from strata_fdtd import RadiationImpedance
 
-solver.set_boundary(RadiationImpedance(c=343, rho=1.2))
+solver.add_boundary(RadiationImpedance(axis="x", side="high", reflection_coeff=0.85))
 ```
 
 **Parameters:**
@@ -531,7 +531,7 @@ foam = DebyeModel(
 Check if native C++ backend is available.
 
 ```python
-from strata_fdtd.fdtd import has_native_kernels
+from strata_fdtd import has_native_kernels
 
 if has_native_kernels():
     print("Native backend available!")
@@ -546,7 +546,7 @@ else:
 Get native backend information.
 
 ```python
-from strata_fdtd.fdtd import get_native_info
+from strata_fdtd.core.solver import get_native_info
 
 info = get_native_info()
 print(info["version"])        # Native kernel version

@@ -13,6 +13,10 @@ from strata_fdtd.geometry.material_assignment import (
     MaterializedGeometry,
     MaterialVolume,
 )
+from strata_fdtd.geometry.mesh import (
+    TriangleMesh,
+    voxelize_solids,
+)
 
 # Parametric geometry
 from strata_fdtd.geometry.parametric import (
@@ -113,4 +117,7 @@ __all__ = [
     # Material assignment
     "MaterializedGeometry",
     "MaterialVolume",
+    # Triangle meshes / STL / manifold3d
+    "TriangleMesh",
+    "voxelize_solids",
 ]

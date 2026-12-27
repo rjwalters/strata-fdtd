@@ -489,7 +489,7 @@ OSError: Unable to create file (errno = 28, error message = 'No space left on de
 pip install -e ".[native]"
 
 # Verify
-python -c "from strata_fdtd.fdtd import has_native_kernels; print(has_native_kernels())"
+python -c "from strata_fdtd import has_native_kernels; print(has_native_kernels())"
 ```
 
 **Speedup**: 10-20x over pure Python

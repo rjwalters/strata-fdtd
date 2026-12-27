@@ -14,7 +14,7 @@ Classes:
     VoxelSDF: SDF backed by 3D voxel array
 
 Example:
-    >>> from strata_fdtd.sdf import Horn
+    >>> from strata_fdtd import Horn
     >>> from strata_fdtd.manufacturing.conversion import sdf_to_stack
     >>>
     >>> # Design horn for simulation
@@ -75,7 +75,7 @@ def sdf_to_stack(
         Stack of Slices ready for DXF export
 
     Example:
-        >>> from strata_fdtd.sdf import Box
+        >>> from strata_fdtd import Box
         >>> box = Box(center=(0.05, 0.05, 0.05), size=(0.02, 0.02, 0.02))
         >>> stack = sdf_to_stack(box, z_range=(0.04, 0.06))
     """
@@ -155,7 +155,7 @@ def sdf_to_slices_generator(
         Slice objects one at a time
 
     Example:
-        >>> from strata_fdtd.sdf import Sphere
+        >>> from strata_fdtd import Sphere
         >>> sphere = Sphere(center=(0.05, 0.05, 0.05), radius=0.02)
         >>> for slice_ in sdf_to_slices_generator(sphere, z_range=(0.03, 0.07)):
         ...     print(f"Slice {slice_.z_index}: {slice_.mask.shape}")
@@ -311,7 +311,7 @@ def validate_slices_manufacturable(
         List of Violation objects (empty if valid)
 
     Example:
-        >>> from strata_fdtd.sdf import Cylinder
+        >>> from strata_fdtd import Cylinder
         >>> cyl = Cylinder((0.05, 0.05, 0), (0.05, 0.05, 0.1), radius=0.01)
         >>> violations = validate_slices_manufacturable(cyl, z_range=(0, 0.1))
         >>> if violations:

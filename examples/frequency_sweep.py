@@ -190,7 +190,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 

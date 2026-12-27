@@ -439,8 +439,8 @@ class TestGeometry:
 
         data = solver.get_probe_data()
 
-        # Probe before wall should detect signal
-        assert np.max(np.abs(data["before_wall"])) > 0.01
+        # Probe before wall should detect 3D spherically spread point-source signal (~7.8e-4 at r=10 cells)
+        assert np.max(np.abs(data["before_wall"])) > 5e-4
 
         # Probe after wall should detect very little (blocked)
         # Some numerical leakage is acceptable
@@ -518,9 +518,14 @@ class TestGeometry:
         assert negative_peaks > 5, "Should have multiple negative peaks from interference"
 
         # Reflection should create higher amplitude than free-space propagation
-        # (constructive interference near wall)
+        # (constructive interference near wall for a single-voxel 3D point source at r=35 cells)
+        free_solver = GPUFDTDSolver(shape=(100, 30, 30), resolution=1e-3)
+        free_solver.add_source(position=(30, 15, 15), frequency=1000, bandwidth=500)
+        free_solver.add_probe("near_wall", position=(65, 15, 15))
+        free_solver.run(duration=0.01)
+        free_max = np.max(np.abs(free_solver.get_probe_data()["near_wall"]))
         max_amplitude = np.max(np.abs(data))
-        assert max_amplitude > 0.5, "Reflected wave should have significant amplitude"
+        assert max_amplitude > 1.15 * free_max, "Reflected wave should exceed free-space amplitude"
 
     def test_rigid_boundary_zero_velocity_at_wall(self):
         """Velocity normal to wall should be zero at rigid boundaries."""
@@ -559,27 +564,27 @@ class TestGeometry:
         mask[:, :, -2:] = False
         solver.set_geometry(mask)
 
-        # Excite cavity mode
-        solver.add_source(position=(15, 15, 15), frequency=1000, bandwidth=300)
-        solver.add_probe("center", position=(15, 15, 15))
+        # Initialize the first axial mode. A 1 kHz source in the centre of
+        # a 52 mm cavity barely excites this 3.3 kHz mode, which has a node
+        # at the centre. Sample at both pressure antinodes instead.
+        import torch
 
-        solver.run(duration=0.015)
-        data = solver.get_probe_data()["center"]
-
-        # In a closed cavity, energy should be sustained longer than free-space
-        # Check that oscillations persist in latter half of simulation
-        latter_half = data[len(data)//2:]
-        latter_half_energy = np.mean(latter_half**2)
-        total_energy = np.mean(data**2)
-
-        # With rigid boundaries, energy should persist
-        # (without rigid boundaries, wave would leak through walls)
-        assert latter_half_energy > 0.3 * total_energy, \
-            "Standing wave energy should persist in closed cavity"
-
-        # Should have clear oscillations in the latter half
-        peaks_in_latter_half = len(np.where(np.diff(np.sign(latter_half)))[0])
-        assert peaks_in_latter_half > 10, "Should have sustained oscillations in closed cavity"
+        phase = np.pi * (np.arange(26) + 0.5) / 26
+        mode = torch.as_tensor(np.cos(phase), device=solver._device, dtype=torch.float32)
+        solver._p[2:-2, 2:-2, 2:-2] = mode[:, None, None]
+        solver.add_probe("left", position=(2, 15, 15))
+        solver.add_probe("right", position=(27, 15, 15))
+        frequency = solver.c / (2 * 26 * solver.resolution)
+        solver.run(steps=round(12 / (frequency * solver.dt)))
+        pressure = solver.get_probe_data()
+        wave = pressure["left"]
+        np.testing.assert_allclose(pressure["right"], -wave, atol=3e-4)
+        # Check the frequency and the persistence of the undriven mode.
+        crossings = np.flatnonzero((wave[:-1] < 0) & (wave[1:] >= 0))
+        assert len(crossings) == 12
+        measured = 1 / (solver.dt * np.diff(crossings).mean())
+        assert measured == pytest.approx(frequency, rel=0.003)
+        assert np.mean(wave[len(wave)//2:]**2) == pytest.approx(0.5, abs=0.01)
 
     def test_batched_solver_rigid_boundaries(self):
         """Batched solver should enforce rigid boundaries across all bands."""
@@ -789,113 +794,84 @@ class TestMaterials:
         data = solver.get_probe_data()
         assert len(data["test"]) > 0
 
-    def test_lorentz_resonance_at_omega0(self, lorentz_material):
-        """Lorentz poles should exhibit resonance at ω₀."""
-        from strata_fdtd.materials.base import Pole, PoleType, SimpleMaterial
+    @staticmethod
+    def _lorentz_response(gamma):
+        """Measure one material pole directly with a unit divergence impulse.
 
-        # Create material with known resonance frequency
-        f0 = 1000  # Hz
-        omega_0 = 2 * np.pi * f0
+        A downstream microphone also includes enclosure modes and the source
+        spectrum. Its peak at a particular frequency cannot isolate the pole.
+        """
+        import torch
+
+        from strata_fdtd.materials.base import Pole, PoleType, SimpleMaterial
 
         class ResonantMaterial(SimpleMaterial):
-            def __init__(self):
-                super().__init__(name="resonant", _rho=1.2, _c=343.0)
-                self._poles = [
-                    Pole(
-                        pole_type=PoleType.LORENTZ,
-                        delta_chi=0.8,  # Strong resonance
-                        omega_0=omega_0,
-                        gamma=50,  # Low damping for sharp peak
-                        target="modulus",
-                    )
-                ]
-
             @property
             def poles(self):
-                return self._poles
+                return [Pole(pole_type=PoleType.LORENTZ, delta_chi=0.8,
+                             omega_0=2 * np.pi * 1000, gamma=gamma, target="modulus")]
 
-        material = ResonantMaterial()
-        solver = GPUFDTDSolver(shape=(50, 50, 50), resolution=2e-3)
+        solver = GPUFDTDSolver(shape=(4, 4, 4), resolution=0.02, pml_layers=0)
+        material = ResonantMaterial(name="resonant", _rho=1.2, _c=343.0)
+        mat_id = solver.add_material(material, np.ones(solver.shape, dtype=bool))
+        solver._initialize_ade_fields()
+        state = solver._ade_fields[mat_id][0]["J"]
+        solver._vx[1, 1, 1] = solver.resolution
+        trace = torch.empty(2048, device=solver._device)
+        for i in range(len(trace)):
+            solver._update_ade_modulus_poles()
+            trace[i] = state[1, 1, 1]
+            if i == 0:
+                solver._vx.zero_()
+        return solver.dt, trace.cpu().numpy()
 
-        # Add material in center region
-        region_mask = np.zeros((50, 50, 50), dtype=bool)
-        region_mask[20:30, 20:30, 20:30] = True
-        solver.add_material(material, region_mask)
-
-        # Test at three frequencies: below, at, and above resonance
-        test_freqs = [800, 1000, 1200]  # Hz
-        amplitudes = []
-
-        for freq in test_freqs:
-            solver.reset()
-            solver.add_source(position=(15, 25, 25), frequency=freq, bandwidth=freq * 0.3)
-            solver.add_probe("test", position=(35, 25, 25))
-            solver.run(duration=0.005)
-
-            data = solver.get_probe_data()["test"]
-            # Measure peak amplitude after transient
-            steady_state = data[len(data) // 2:]
-            amplitude = np.max(np.abs(steady_state))
-            amplitudes.append(amplitude)
-
-        # Verify that amplitude is highest at resonance frequency
-        assert amplitudes[1] > amplitudes[0], "Resonance peak should be higher than below-resonance"
-        assert amplitudes[1] > amplitudes[2], "Resonance peak should be higher than above-resonance"
+    def test_lorentz_resonance_at_omega0(self):
+        dt, trace = self._lorentz_response(50)
+        hz = np.fft.rfftfreq(16384, dt)
+        response = abs(np.fft.rfft(trace, n=16384))
+        assert hz[response.argmax()] == pytest.approx(1000, abs=5)
+        low, peak, high = np.interp([800, 1000, 1200], hz, response)
+        assert peak > 10 * max(low, high)
 
     def test_lorentz_damping_behavior(self):
-        """Higher γ (damping) should reduce resonance quality factor."""
-        from strata_fdtd.materials.base import Pole, PoleType, SimpleMaterial
+        from scipy.signal import find_peaks
 
-        f0 = 1000  # Hz
-        omega_0 = 2 * np.pi * f0
+        for gamma in (50, 200):
+            dt, trace = self._lorentz_response(gamma)
+            # The envelope of an underdamped oscillator decays as exp(-gamma*t/2).
+            peaks, _ = find_peaks(trace)
+            assert len(peaks) > 30
+            slope, _ = np.polyfit(peaks * dt, np.log(trace[peaks]), 1)
+            assert -2 * slope == pytest.approx(gamma, rel=0.01)
 
-        # Test two materials with different damping
-        damping_values = [50, 200]  # Low and high damping
-        quality_factors = []
+    def test_porous_pressure_matches_cpu(self, monkeypatch):
+        """Propagate through a partly lined cavity, including the grid edges."""
+        from strata_fdtd import FDTDSolver
+        from strata_fdtd.materials.library import FIBERGLASS_48
 
-        for gamma in damping_values:
+        shape = (10, 10, 10)
+        mask = np.zeros(shape, dtype=bool)
+        mask[:6] = True
+        cpu = FDTDSolver(shape, 0.003, rho=1.204, backend="python", courant=0.5)
+        cpu.set_material_region(mask, cpu.register_material(FIBERGLASS_48))
+        gpu = GPUFDTDSolver(shape=shape, resolution=0.003, pml_layers=0)
+        gpu.add_material(FIBERGLASS_48, mask)
+        batched = BatchedGPUFDTDSolver(
+            shape=shape, resolution=0.003, bands=[(1000, 500), (1600, 800)], pml_layers=0
+        )
+        batched.add_material(FIBERGLASS_48, mask)
+        monkeypatch.setattr(batched, "_evaluate_sources", lambda t: np.zeros(2))
+        cpu.p[3, 4, 5] = 1
+        gpu._p[3, 4, 5] = 1
+        batched._p[:, 3, 4, 5] = 1
+        for _ in range(25):
+            cpu.step()
+            gpu.step()
+            batched.step()
+        np.testing.assert_allclose(gpu.get_pressure_field(), cpu.p, atol=2e-6)
+        for field in batched._p.cpu().numpy():
+            np.testing.assert_allclose(field, cpu.p, atol=2e-6)
 
-            class ResonantMaterial(SimpleMaterial):
-                def __init__(self, g):
-                    super().__init__(name=f"resonant_g{g}", _rho=1.2, _c=343.0)
-                    self._poles = [
-                        Pole(
-                            pole_type=PoleType.LORENTZ,
-                            delta_chi=0.8,
-                            omega_0=omega_0,
-                            gamma=g,
-                            target="modulus",
-                        )
-                    ]
-
-                @property
-                def poles(self):
-                    return self._poles
-
-            material = ResonantMaterial(gamma)
-            solver = GPUFDTDSolver(shape=(50, 50, 50), resolution=2e-3)
-
-            # Add material
-            region_mask = np.zeros((50, 50, 50), dtype=bool)
-            region_mask[20:30, 20:30, 20:30] = True
-            solver.add_material(material, region_mask)
-
-            # Measure response at resonance frequency
-            solver.add_source(position=(15, 25, 25), frequency=f0, bandwidth=f0 * 0.3)
-            solver.add_probe("test", position=(35, 25, 25))
-            solver.run(duration=0.005)
-
-            data = solver.get_probe_data()["test"]
-            steady_state = data[len(data) // 2:]
-            amplitude = np.max(np.abs(steady_state))
-
-            # Quality factor Q = ω₀/γ (theoretical)
-            # Response amplitude should scale with Q
-            quality_factors.append(amplitude)
-
-        # Verify that higher damping (γ) reduces response amplitude
-        assert quality_factors[0] > quality_factors[1], \
-            f"Lower damping should give higher amplitude: {quality_factors[0]} vs {quality_factors[1]}"
 
     def test_material_simulation_runs(self, debye_material):
         """Simulation with materials should run without errors."""
@@ -1028,13 +1004,13 @@ class TestGPUPML:
         # Setup: source near one end, probe near other end
         # Measure reflection from far boundary
         solver_pml = GPUFDTDSolver(
-            shape=(100, 30, 30), resolution=2e-3, pml_layers=15
+            shape=(100, 34, 34), resolution=2e-3, pml_layers=15
         )
         solver_pml.add_source(
-            position=(20, 15, 15), frequency=1000, bandwidth=500
+            position=(20, 17, 17), frequency=1000, bandwidth=500
         )
         # Probe near the far boundary to detect reflections
-        solver_pml.add_probe("near_boundary", position=(80, 15, 15))
+        solver_pml.add_probe("near_boundary", position=(80, 17, 17))
         solver_pml.run(duration=0.015)
 
         data = solver_pml.get_probe_data()["near_boundary"]
@@ -1494,13 +1470,13 @@ class TestGPUPMLContinued:
     def test_pml_with_different_r_target(self):
         """PML with different pml_r_target should still reduce reflections."""
         solver = GPUFDTDSolver(
-            shape=(80, 30, 30),
+            shape=(80, 34, 34),
             resolution=2e-3,
             pml_layers=15,
             pml_r_target=1e-8,
         )
-        solver.add_source(position=(20, 15, 15), frequency=1000, bandwidth=500)
-        solver.add_probe("probe", position=(25, 15, 15))
+        solver.add_source(position=(20, 17, 17), frequency=1000, bandwidth=500)
+        solver.add_probe("probe", position=(25, 17, 17))
         solver.run(duration=0.01)
         data = solver.get_probe_data()["probe"]
 

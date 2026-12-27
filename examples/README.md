@@ -8,8 +8,8 @@ This directory contains example simulation scripts demonstrating various feature
 # Run any example directly
 python examples/basic_pulse.py
 
-# Or using the CLI tool (once implemented)
-fdtd-compute examples/basic_pulse.py
+# Or using the CLI tool
+fdtd-compute examples/basic_pulse.py --output results.h5
 ```
 
 ## Example Index
@@ -28,11 +28,9 @@ fdtd-compute examples/basic_pulse.py
 | Example | Description | Features |
 |---------|-------------|----------|
 | `sealed_subwoofer.py` | Sealed subwoofer with membrane source | Membrane source, enclosure geometry, impulse response |
-| `optimize_horn.py` | Parametric horn optimization | Parametric geometry, optimization |
-| `strata_midrange_chamber.py` | Metamaterial chamber design | Laminated geometry, Helmholtz |
 | `sdf_csg/helmholtz_resonator.py` | SDF-based resonator | SDF primitives, CSG |
 | `sdf_csg/ported_enclosure.py` | Ported loudspeaker enclosure | SDF, complex geometry |
-| `sdf_csg/metamaterial_unit_cell.py` | Periodic strata_fdtd | SDF, unit cells |
+| `sdf_csg/metamaterial_unit_cell.py` | Periodic metamaterial unit cell | SDF, unit cells |
 
 ### Advanced Examples
 
@@ -67,8 +65,8 @@ Learn how to build 3D structures.
 Explore advanced solver features.
 
 ### 4. Loudspeaker Design
-- **optimize_horn.py** - Parametric optimization
-- **strata_midrange_chamber.py** - Metamaterial enclosures
+- **sealed_subwoofer.py** - Sealed enclosure with circular membrane driver
+- **sdf_csg/ported_enclosure.py** - Bass-reflex enclosure using CSG primitives
 
 Design acoustic devices.
 

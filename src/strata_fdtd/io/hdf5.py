@@ -18,7 +18,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 if TYPE_CHECKING:
-    from .fdtd import FDTDSolver
+    from strata_fdtd.core.solver import FDTDSolver
 
 
 class HDF5ResultWriter:
@@ -113,15 +113,20 @@ class HDF5ResultWriter:
         for i, source in enumerate(solver._sources):
             src = sources_group.create_group(f"source_{i}")
             src.attrs["type"] = source.source_type
-            # Handle both tuple and array positions
-            pos = source.position
-            if hasattr(pos, "__iter__"):
+            # Handle point/plane sources (.position) and membrane sources (.center)
+            pos = getattr(source, "position", getattr(source, "center", (0, 0, 0)))
+            if isinstance(pos, dict):
+                src.attrs["position"] = [pos.get("axis", 0), pos.get("index", 0), 0]
+            elif hasattr(pos, "__iter__"):
                 src.attrs["position"] = list(pos)
             else:
                 src.attrs["position"] = [pos, pos, pos]
-            src.attrs["frequency"] = source.frequency
-            if hasattr(source, "bandwidth"):
-                src.attrs["bandwidth"] = source.bandwidth
+            waveform = getattr(source, "waveform", None)
+            freq = getattr(source, "frequency", getattr(waveform, "frequency", 0.0))
+            src.attrs["frequency"] = freq
+            bandwidth = getattr(source, "bandwidth", getattr(waveform, "bandwidth", None))
+            if bandwidth is not None:
+                src.attrs["bandwidth"] = bandwidth
 
     def _create_datasets(self):
         """Create HDF5 datasets for field snapshots and probes."""

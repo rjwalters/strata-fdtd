@@ -23,8 +23,8 @@ Learning objectives:
 import numpy as np
 
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
+    GaussianPulse,
 )
 
 # =============================================================================
@@ -84,7 +84,7 @@ for m, n in modes:
     print(f"  ({m},{n})    {f_c:.0f} Hz")
 
 print()
-print(f"  Plane wave (0,0) propagates at all frequencies")
+print("  Plane wave (0,0) propagates at all frequencies")
 print(f"  Mode (1,0) cutoff: {cutoff_freqs[(1,0)]:.0f} Hz")
 print()
 
@@ -175,7 +175,7 @@ print()
 z_positions = [0.020, 0.060, 0.120, 0.180, 0.240]  # meters
 
 print("Probes along centerline:")
-for i, z_pos in enumerate(z_positions):
+for z_pos in z_positions:
     if z_pos < z_max:
         solver.add_probe(
             f"center_z{int(z_pos*1e3)}mm",
@@ -193,7 +193,7 @@ cross_section_points = [
 ]
 
 print()
-print("Cross-section probes at z={}mm:".format(int(z_mid * 1e3)))
+print(f"Cross-section probes at z={int(z_mid * 1e3)}mm:")
 for name, px, py in cross_section_points:
     solver.add_probe(
         f"cross_{name}",
@@ -219,7 +219,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 
@@ -240,7 +240,7 @@ print()
 
 # Compare amplitudes at different z positions
 print("Amplitude vs position:")
-for i, z_pos in enumerate(z_positions):
+for z_pos in z_positions:
     probe_name = f"center_z{int(z_pos*1e3)}mm"
     try:
         data = solver.get_probe_data(probe_name)[probe_name]

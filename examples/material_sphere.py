@@ -24,11 +24,11 @@ Learning objectives:
 import numpy as np
 
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
+    GaussianPulse,
     Sphere,
 )
-from strata_fdtd.materials import WATER_20C, SimpleMaterial
+from strata_fdtd.materials import SimpleMaterial
 
 # Create the FDTD solver
 solver = FDTDSolver(
@@ -117,10 +117,10 @@ print(f"Timestep: {solver.dt*1e9:.3f} ns")
 print(f"Using native backend: {solver.using_native}")
 print()
 print("Material configuration:")
-print(f"  Background (air):")
+print("  Background (air):")
 print(f"    Speed of sound: {solver.c:.0f} m/s")
 print(f"    Density: {solver.rho:.1f} kg/m³")
-print(f"  Sphere (water):")
+print("  Sphere (water):")
 print(f"    Speed of sound: {water.c_inf:.0f} m/s")
 print(f"    Density: {water.rho_inf:.0f} kg/m³")
 print(f"    Diameter: {sphere_radius*2*1e3:.0f} mm")
@@ -146,7 +146,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 
@@ -173,7 +173,7 @@ if ref_peak > 0:
     # Compare transmission to reference (ratio shows attenuation through sphere)
     trans_ratio = trans_peak / ref_peak
     print(f"  Transmission/Reference ratio: {trans_ratio:.3f} ({trans_ratio*100:.1f}%)")
-    print(f"  (Ratio < 1 indicates energy redistribution due to scattering)")
+    print("  (Ratio < 1 indicates energy redistribution due to scattering)")
 
 print()
 print("Key observations:")

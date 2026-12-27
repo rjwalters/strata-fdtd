@@ -61,7 +61,7 @@ from numpy.typing import NDArray
 
 # Try to import native C++ kernels for accelerated PML
 try:
-    from . import _kernels
+    from strata_fdtd import _kernels
 
     _HAS_NATIVE = True
 except ImportError:
@@ -69,7 +69,7 @@ except ImportError:
     _HAS_NATIVE = False
 
 if TYPE_CHECKING:
-    from .fdtd import FDTDSolver
+    from strata_fdtd.core.solver import FDTDSolver
 
 
 @dataclass

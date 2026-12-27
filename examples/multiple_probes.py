@@ -20,9 +20,11 @@ Learning objectives:
 - Calculating propagation speed from time-of-flight
 """
 
+import numpy as np
+
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
+    GaussianPulse,
 )
 
 # Create the FDTD solver
@@ -64,7 +66,7 @@ print(f"Grid resolution: {solver.dx*1e3:.2f} mm")
 print(f"Domain extent: {solver.grid.physical_extent()[0]*1e3:.1f} mm cube")
 print(f"Timestep: {solver.dt*1e9:.3f} ns")
 print(f"Speed of sound: {solver.c:.1f} m/s")
-print(f"Total duration: 0.5 ms")
+print("Total duration: 0.5 ms")
 print(f"Using native backend: {solver.using_native}")
 print()
 print("Probe configuration:")
@@ -83,14 +85,13 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 
 # Analyze arrival times
 print("Arrival time analysis:")
 print("-" * 40)
-import numpy as np
 
 # Get probe data and find arrival times (first significant peak)
 arrival_times = {}
@@ -136,8 +137,8 @@ print("3. View probe data to compare arrival times")
 print()
 print("Or analyze in Python:")
 print("  python")
-print("  >>> import h5py")
-print("  >>> f = h5py.File('results.h5', 'r')")
-print("  >>> for name in f['probes'].keys(): print(name)")
-print("  >>> probe_data = f['probes/probe_20mm/pressure'][:]")
+print("  >>> from strata_fdtd.io import HDF5ResultReader")
+print("  >>> with HDF5ResultReader('results.h5') as reader:")
+print("  ...     print(reader.get_probe_names())")
+print("  ...     probe_data = reader.load_probe('probe_20mm')")
 print()

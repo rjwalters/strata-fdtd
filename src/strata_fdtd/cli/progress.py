@@ -24,7 +24,7 @@ from rich.progress import (
 from rich.table import Table
 
 if TYPE_CHECKING:
-    from strata_fdtd.fdtd import FDTDSolver
+    from strata_fdtd.core.solver import FDTDSolver
 
 
 def format_time(seconds: float) -> str:

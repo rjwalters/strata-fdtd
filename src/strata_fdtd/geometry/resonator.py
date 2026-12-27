@@ -326,7 +326,8 @@ def helmholtz_array(
         List of HelmholtzResonator objects with frequencies spanning the range
 
     Example:
-        >>> from strata_fdtd import Box, helmholtz_array
+        >>> from strata_fdtd import Box
+        >>> from strata_fdtd.geometry import helmholtz_array
         >>> region = Box(center=(0.1, 0.1, 0.1), size=(0.08, 0.08, 0.1))
         >>> absorbers = helmholtz_array(
         ...     region=region,

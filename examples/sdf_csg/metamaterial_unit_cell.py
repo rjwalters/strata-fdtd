@@ -37,11 +37,8 @@ Applications:
 
 import numpy as np
 
-# Import grid for voxelization
-from strata_fdtd.grid import UniformGrid
-
-# Import SDF primitives and CSG operations
-from strata_fdtd.sdf import Cylinder, Difference, Sphere, Union
+# Import grid, SDF primitives, and CSG operations
+from strata_fdtd import Cylinder, Difference, Sphere, UniformGrid, Union
 
 
 def create_metamaterial_unit_cell(
@@ -251,6 +248,7 @@ def visualize_cross_section(geometry, grid, slice_axis="z", slice_position=0.5):
         slice_axis: Which axis to slice perpendicular to ("x", "y", or "z")
         slice_position: Position along axis (0 to 1)
     """
+    import matplotlib
     import matplotlib.pyplot as plt
 
     print("\nVoxelizing geometry (this may take a moment)...")
@@ -288,7 +286,9 @@ def visualize_cross_section(geometry, grid, slice_axis="z", slice_position=0.5):
     plt.colorbar(label="Air (blue) / Solid (red)")
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
-    plt.show()
+    if "agg" not in matplotlib.get_backend().lower():
+        plt.show()
+    plt.close()
 
 
 def analyze_metamaterial_properties(info):

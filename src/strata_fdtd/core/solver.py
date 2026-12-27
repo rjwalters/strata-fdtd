@@ -69,10 +69,10 @@ from .grid import NonuniformGrid, UniformGrid
 
 if TYPE_CHECKING:
     from strata_fdtd.analysis.weighting import WeightingType
+    from strata_fdtd.geometry.material_assignment import MaterializedGeometry
+    from strata_fdtd.geometry.sdf import SDFPrimitive
 
     from .grid import NonuniformGrid, UniformGrid
-    from .material_geometry import MaterializedGeometry
-    from .sdf import SDFPrimitive
 
 # =============================================================================
 # Native C++ Extension Support
@@ -80,7 +80,7 @@ if TYPE_CHECKING:
 # Try to import the native C++ kernels. If unavailable, fall back to pure Python.
 
 try:
-    from . import _kernels
+    from strata_fdtd import _kernels
 
     _HAS_NATIVE = True
     _NATIVE_VERSION = _kernels.__version__
@@ -128,8 +128,8 @@ def get_native_info() -> dict:
 # Import GPU availability check from fdtd_gpu module
 
 try:
-    from .fdtd_gpu import get_gpu_info
-    from .fdtd_gpu import has_gpu_support as _has_gpu_support
+    from .solver_gpu import get_gpu_info
+    from .solver_gpu import has_gpu_support as _has_gpu_support
 
     _HAS_GPU = _has_gpu_support()
 except ImportError:
@@ -1547,21 +1547,12 @@ class FDTDSolver:
         elif backend == "gpu":
             if not _HAS_GPU:
                 raise RuntimeError(
-                    "GPU (MPS) backend not available. "
-                    "Requires PyTorch with MPS support on Apple Silicon. "
+                    "GPU (MPS/CUDA) backend not available. "
+                    "Requires PyTorch with Apple Silicon MPS or NVIDIA CUDA support. "
                     "Install PyTorch with: pip install torch"
                 )
             self._use_native = False
             self._use_gpu = True
-            # Warn about feature limitations
-            warnings.warn(
-                "GPU backend has limited feature support. "
-                "PML boundaries, geometry masks, and ADE materials are not yet "
-                "implemented for GPU. Consider using 'native' or 'python' backend "
-                "if these features are needed.",
-                UserWarning,
-                stacklevel=2,
-            )
         elif backend == "python":
             self._use_native = False
         else:  # auto - prefer native > gpu > python
@@ -1607,13 +1598,14 @@ class FDTDSolver:
         self.vy = np.zeros(self.shape, dtype=np.float32)
         self.vz = np.zeros(self.shape, dtype=np.float32)
 
+        # Geometry mask: True = air (propagates), False = solid (blocks)
+        self.geometry = np.ones(self.shape, dtype=bool)
+        self._gpu_geometry_dirty = True
+
         # GPU backend: allocate PyTorch tensors for accelerated computation
         self._gpu_tensors = None
         if self._use_gpu:
             self._init_gpu_tensors()
-
-        # Geometry mask: True = air (propagates), False = solid (blocks)
-        self.geometry = np.ones(self.shape, dtype=bool)
 
         # Sources, probes, boundaries, microphones
         self._sources: list[GaussianPulse] = []
@@ -1778,6 +1770,7 @@ class FDTDSolver:
         # Pre-compute boundary cells for native backend
         if self._use_native and _kernels is not None:
             self._boundary_cells = _kernels.precompute_boundary_cells(self.geometry)
+        self._gpu_geometry_dirty = True
 
     def add_source(self, source: GaussianPulse | MembraneSource) -> None:
         """Add an acoustic source to the simulation.
@@ -1822,23 +1815,45 @@ class FDTDSolver:
                     for p in pos
                 )
                 if is_physical:
-                    # Convert meters to grid indices
-                    grid_pos = (
-                        int(round(pos[0] / self.dx)),
-                        int(round(pos[1] / self.dx)),
-                        int(round(pos[2] / self.dx)),
-                    )
-                    # Validate bounds
-                    for i, (idx, dim) in enumerate(zip(grid_pos, self.shape)):
-                        if not 0 <= idx < dim:
-                            axis = ['x', 'y', 'z'][i]
-                            raise ValueError(
-                                f"Source {axis} position {pos[i]:.4f}m "
-                                f"(index {idx}) is outside grid (0-{dim-1})"
-                            )
-                    source.position = grid_pos
+                    source.position = self._physical_to_grid_position(pos, kind="Source")
 
         self._sources.append(source)
+
+    def _physical_to_grid_position(
+        self,
+        pos: tuple[float, float, float],
+        kind: str = "Probe",
+    ) -> tuple[int, int, int]:
+        """Convert physical coordinates (meters) to nearest grid cell indices."""
+        if self._grid.is_uniform:
+            grid_pos = (
+                int(round(pos[0] / self.dx)),
+                int(round(pos[1] / self.dx)),
+                int(round(pos[2] / self.dx)),
+            )
+            for i, (idx, dim) in enumerate(zip(grid_pos, self.shape, strict=True)):
+                if not 0 <= idx < dim:
+                    axis = ["x", "y", "z"][i]
+                    raise ValueError(
+                        f"{kind} {axis} position {pos[i]:.4f}m "
+                        f"(index {idx}) is outside grid (0-{dim-1})"
+                    )
+            return grid_pos
+
+        extent = self._grid.physical_extent()
+        coords_axes = (self._grid.x_coords, self._grid.y_coords, self._grid.z_coords)
+        indices: list[int] = []
+        for i, (coord, max_ext, axis_coords) in enumerate(
+            zip(pos, extent, coords_axes, strict=True)
+        ):
+            if not 0 <= coord <= max_ext:
+                axis = ["x", "y", "z"][i]
+                raise ValueError(
+                    f"{kind} {axis} position {coord:.4f}m "
+                    f"is outside grid (0-{max_ext:.4f}m)"
+                )
+            indices.append(int(np.argmin(np.abs(axis_coords - coord))))
+        return (indices[0], indices[1], indices[2])
 
     def add_probe(
         self,
@@ -1867,20 +1882,7 @@ class FDTDSolver:
                 for p in position
             )
             if is_physical:
-                grid_pos = (
-                    int(round(position[0] / self.dx)),
-                    int(round(position[1] / self.dx)),
-                    int(round(position[2] / self.dx)),
-                )
-                # Validate bounds
-                for i, (idx, dim) in enumerate(zip(grid_pos, self.shape)):
-                    if not 0 <= idx < dim:
-                        axis = ['x', 'y', 'z'][i]
-                        raise ValueError(
-                            f"Probe {axis} position {position[i]:.4f}m "
-                            f"(index {idx}) is outside grid (0-{dim-1})"
-                        )
-                position = grid_pos
+                position = self._physical_to_grid_position(position, kind="Probe")
 
         self._probes[name] = Probe(name=name, position=position)
 
@@ -2027,9 +2029,7 @@ class FDTDSolver:
 
         # Backend dispatch
         if self._use_gpu:
-            # GPU backend - sync to GPU first if this is after source injection
-            if self._step_count > 0:
-                self._sync_to_gpu()
+            self._sync_to_gpu()
             self._step_gpu()
         elif self._use_native and _kernels is not None:
             if self._grid.is_uniform:
@@ -2080,13 +2080,19 @@ class FDTDSolver:
         """Native C++ implementation of FDTD step.
 
         Uses separate velocity and pressure updates to allow rigid boundary
-        application between phases, matching the Python implementation's order
-        of operations for proper energy conservation.
+        application and native ADE pole updates between phases, matching the
+        Python implementation's order of operations.
         """
+        if self.has_materials:
+            self._update_ade_density_poles()
+
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity(
             self.p, self.vx, self.vy, self.vz, self._coeff_v
         )
+
+        if self.has_materials:
+            self._apply_ade_velocity_correction()
 
         # Phase 2: Apply rigid boundaries (must come AFTER velocity update,
         # BEFORE pressure update to prevent boundary velocities from
@@ -2096,10 +2102,17 @@ class FDTDSolver:
                 self.vx, self.vy, self.vz, self._boundary_cells
             )
 
+        if self.has_materials:
+            self._update_ade_modulus_poles()
+
         # Phase 3: Update pressure from velocity divergence
         _kernels.update_pressure(
             self.p, self.vx, self.vy, self.vz, self.geometry, self._coeff_p
         )
+
+        if self.has_materials:
+            self._apply_ade_pressure_correction()
+            self.p[~self.geometry] = 0.0
 
     def _step_native_nonuniform(self) -> None:
         """Native C++ implementation of FDTD step for nonuniform grids.
@@ -2107,11 +2120,17 @@ class FDTDSolver:
         Uses separate velocity and pressure updates with per-cell spacing
         arrays for variable cell sizes.
         """
+        if self.has_materials:
+            self._update_ade_density_poles()
+
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity_nonuniform(
             self.p, self.vx, self.vy, self.vz,
             self._native_grid_data, self._coeff_v_base
         )
+
+        if self.has_materials:
+            self._apply_ade_velocity_correction()
 
         # Phase 2: Apply rigid boundaries
         if self._boundary_cells is not None:
@@ -2119,11 +2138,18 @@ class FDTDSolver:
                 self.vx, self.vy, self.vz, self._boundary_cells
             )
 
+        if self.has_materials:
+            self._update_ade_modulus_poles()
+
         # Phase 3: Update pressure from velocity divergence
         _kernels.update_pressure_nonuniform(
             self.p, self.vx, self.vy, self.vz, self.geometry,
             self._native_grid_data, self._coeff_p_base
         )
+
+        if self.has_materials:
+            self._apply_ade_pressure_correction()
+            self.p[~self.geometry] = 0.0
 
     def _step_python(self) -> None:
         """Pure Python/NumPy implementation of FDTD step."""
@@ -2286,7 +2312,7 @@ class FDTDSolver:
         self.p[~self.geometry] = 0.0
 
     def _init_gpu_tensors(self) -> None:
-        """Initialize PyTorch tensors for GPU computation."""
+        """Initialize PyTorch tensors for GPU computation (MPS or CUDA)."""
         try:
             import torch
         except ImportError:
@@ -2294,71 +2320,179 @@ class FDTDSolver:
                 "PyTorch is required for GPU backend. Install with: pip install torch"
             ) from None
 
-        device = "mps" if torch.backends.mps.is_available() else "cpu"
-        if device == "cpu":
+        if torch.cuda.is_available():
+            device = "cuda"
+        elif torch.backends.mps.is_available():
+            device = "mps"
+        else:
+            device = "cpu"
             warnings.warn(
-                "MPS not available, GPU backend running on CPU. "
+                "Neither CUDA nor MPS available, GPU backend running on CPU. "
                 "This provides no acceleration benefit.",
                 UserWarning,
                 stacklevel=3,
             )
 
-        # Create GPU tensors
         self._gpu_tensors = {
             "p": torch.zeros(*self.shape, device=device, dtype=torch.float32),
             "vx": torch.zeros(*self.shape, device=device, dtype=torch.float32),
             "vy": torch.zeros(*self.shape, device=device, dtype=torch.float32),
             "vz": torch.zeros(*self.shape, device=device, dtype=torch.float32),
+            "div": torch.zeros(*self.shape, device=device, dtype=torch.float32),
             "device": device,
             "torch": torch,
         }
 
-        # FDTD coefficients for GPU
-        self._gpu_tensors["coeff_v"] = -self.dt / (self.rho * self.dx)
-        self._gpu_tensors["coeff_p"] = -self.rho * self.c**2 * self.dt / self.dx
+        if self._grid.is_uniform:
+            self._gpu_tensors["coeff_v"] = float(-self.dt / (self.rho * self.dx))
+            self._gpu_tensors["coeff_p"] = float(-self.rho * self.c**2 * self.dt / self.dx)
+        else:
+            sa = self._spacing_arrays
+            self._gpu_tensors["coeff_v_base"] = float(self._coeff_v_base)
+            self._gpu_tensors["coeff_p_base"] = float(self._coeff_p_base)
+            self._gpu_tensors["inv_dx_face"] = torch.tensor(
+                sa["inv_dx_face"][:, np.newaxis, np.newaxis], device=device, dtype=torch.float32
+            )
+            self._gpu_tensors["inv_dy_face"] = torch.tensor(
+                sa["inv_dy_face"][np.newaxis, :, np.newaxis], device=device, dtype=torch.float32
+            )
+            self._gpu_tensors["inv_dz_face"] = torch.tensor(
+                sa["inv_dz_face"][np.newaxis, np.newaxis, :], device=device, dtype=torch.float32
+            )
+            self._gpu_tensors["inv_dx_cell"] = torch.tensor(
+                sa["inv_dx_cell"][:, np.newaxis, np.newaxis], device=device, dtype=torch.float32
+            )
+            self._gpu_tensors["inv_dy_cell"] = torch.tensor(
+                sa["inv_dy_cell"][np.newaxis, :, np.newaxis], device=device, dtype=torch.float32
+            )
+            self._gpu_tensors["inv_dz_cell"] = torch.tensor(
+                sa["inv_dz_cell"][np.newaxis, np.newaxis, :], device=device, dtype=torch.float32
+            )
+
+        self._update_gpu_geometry_masks()
+
+    def _update_gpu_geometry_masks(self) -> None:
+        """Upload boolean rigid-solid and face masks to the GPU device when geometry changes."""
+        if self._gpu_tensors is None or not self._gpu_geometry_dirty:
+            return
+        torch = self._gpu_tensors["torch"]
+        device = self._gpu_tensors["device"]
+        solid = ~self.geometry
+        has_solids = bool(np.any(solid))
+        self._gpu_tensors["has_solids"] = has_solids
+        if has_solids:
+            self._gpu_tensors["solid"] = torch.from_numpy(solid).to(device)
+            self._gpu_tensors["solid_vx"] = torch.from_numpy(
+                solid[:-1, :, :] | solid[1:, :, :]
+            ).to(device)
+            self._gpu_tensors["solid_vy"] = torch.from_numpy(
+                solid[:, :-1, :] | solid[:, 1:, :]
+            ).to(device)
+            self._gpu_tensors["solid_vz"] = torch.from_numpy(
+                solid[:, :, :-1] | solid[:, :, 1:]
+            ).to(device)
+        self._gpu_geometry_dirty = False
 
     def _step_gpu(self) -> None:
-        """GPU-accelerated FDTD step using PyTorch MPS backend.
-
-        This is a simplified step that handles basic FDTD without
-        geometry masks, PML, or ADE materials.
-        """
+        """GPU-accelerated FDTD step (MPS/CUDA) supporting geometry masks, nonuniform grids, and ADE."""
         if self._gpu_tensors is None:
             raise RuntimeError("GPU tensors not initialized")
 
+        self._update_gpu_geometry_masks()
         p = self._gpu_tensors["p"]
         vx = self._gpu_tensors["vx"]
         vy = self._gpu_tensors["vy"]
         vz = self._gpu_tensors["vz"]
-        coeff_v = self._gpu_tensors["coeff_v"]
-        coeff_p = self._gpu_tensors["coeff_p"]
+        div = self._gpu_tensors["div"]
+        has_solids = self._gpu_tensors["has_solids"]
 
-        # Velocity update: v += coeff_v * grad(p)
-        vx[:-1, :, :] += coeff_v * (p[1:, :, :] - p[:-1, :, :])
-        vy[:, :-1, :] += coeff_v * (p[:, 1:, :] - p[:, :-1, :])
-        vz[:, :, :-1] += coeff_v * (p[:, :, 1:] - p[:, :, :-1])
+        # ADE Phase 1: Update density auxiliary fields
+        if self.has_materials:
+            self._update_ade_density_poles()
 
-        # Pressure update: p += coeff_p * div(v)
-        p[1:, :, :] += coeff_p * (vx[1:, :, :] - vx[:-1, :, :])
-        p[:, 1:, :] += coeff_p * (vy[:, 1:, :] - vy[:, :-1, :])
-        p[:, :, 1:] += coeff_p * (vz[:, :, 1:] - vz[:, :, :-1])
+        # Phase 1: Velocity update from pressure gradient
+        if self._grid.is_uniform:
+            coeff_v = self._gpu_tensors["coeff_v"]
+            vx[:-1, :, :] += coeff_v * (p[1:, :, :] - p[:-1, :, :])
+            vy[:, :-1, :] += coeff_v * (p[:, 1:, :] - p[:, :-1, :])
+            vz[:, :, :-1] += coeff_v * (p[:, :, 1:] - p[:, :, :-1])
+        else:
+            cvb = self._gpu_tensors["coeff_v_base"]
+            vx[:-1, :, :] += cvb * self._gpu_tensors["inv_dx_face"] * (p[1:, :, :] - p[:-1, :, :])
+            vy[:, :-1, :] += cvb * self._gpu_tensors["inv_dy_face"] * (p[:, 1:, :] - p[:, :-1, :])
+            vz[:, :, :-1] += cvb * self._gpu_tensors["inv_dz_face"] * (p[:, :, 1:] - p[:, :, :-1])
 
-        # Sync back to numpy arrays for compatibility with probes/sources
+        if self.has_materials:
+            self.vx[:] = vx.cpu().numpy()
+            self.vy[:] = vy.cpu().numpy()
+            self.vz[:] = vz.cpu().numpy()
+            self._apply_ade_velocity_correction()
+            torch = self._gpu_tensors["torch"]
+            vx.copy_(torch.from_numpy(self.vx))
+            vy.copy_(torch.from_numpy(self.vy))
+            vz.copy_(torch.from_numpy(self.vz))
+
+        # Phase 2: Rigid boundary conditions (zero normal velocity across solid faces)
+        if has_solids:
+            vx[:-1, :, :][self._gpu_tensors["solid_vx"]] = 0.0
+            vy[:, :-1, :][self._gpu_tensors["solid_vy"]] = 0.0
+            vz[:, :, :-1][self._gpu_tensors["solid_vz"]] = 0.0
+
+        # ADE Phase 3: Update modulus auxiliary fields
+        if self.has_materials:
+            self.vx[:] = vx.cpu().numpy()
+            self.vy[:] = vy.cpu().numpy()
+            self.vz[:] = vz.cpu().numpy()
+            self._update_ade_modulus_poles()
+
+        # Phase 3: Pressure update from velocity divergence (including i=0, j=0, k=0 boundary cells)
+        div.zero_()
+        if self._grid.is_uniform:
+            div[0, :, :] = vx[0, :, :]
+            div[1:, :, :] = vx[1:, :, :] - vx[:-1, :, :]
+            div[:, 0, :] += vy[:, 0, :]
+            div[:, 1:, :] += vy[:, 1:, :] - vy[:, :-1, :]
+            div[:, :, 0] += vz[:, :, 0]
+            div[:, :, 1:] += vz[:, :, 1:] - vz[:, :, :-1]
+            p += self._gpu_tensors["coeff_p"] * div
+        else:
+            idx_c = self._gpu_tensors["inv_dx_cell"]
+            idy_c = self._gpu_tensors["inv_dy_cell"]
+            idz_c = self._gpu_tensors["inv_dz_cell"]
+            div[0, :, :] = vx[0, :, :] * idx_c[0]
+            div[1:, :, :] = (vx[1:, :, :] - vx[:-1, :, :]) * idx_c[1:]
+            div[:, 0, :] += vy[:, 0, :] * idy_c[:, 0, :]
+            div[:, 1:, :] += (vy[:, 1:, :] - vy[:, :-1, :]) * idy_c[:, 1:, :]
+            div[:, :, 0] += vz[:, :, 0] * idz_c[:, :, 0]
+            div[:, :, 1:] += (vz[:, :, 1:] - vz[:, :, :-1]) * idz_c[:, :, 1:]
+            p += self._gpu_tensors["coeff_p_base"] * div
+
+        if self.has_materials:
+            self.p[:] = p.cpu().numpy()
+            self._apply_ade_pressure_correction()
+            if has_solids:
+                self.p[~self.geometry] = 0.0
+            self._gpu_tensors["p"].copy_(self._gpu_tensors["torch"].from_numpy(self.p))
+            return
+
+        if has_solids:
+            p[self._gpu_tensors["solid"]] = 0.0
+
+        # Sync back to numpy arrays for compatibility with probes/sources/boundaries
         self.p[:] = p.cpu().numpy()
         self.vx[:] = vx.cpu().numpy()
         self.vy[:] = vy.cpu().numpy()
         self.vz[:] = vz.cpu().numpy()
 
     def _sync_to_gpu(self) -> None:
-        """Sync numpy arrays to GPU tensors (after source injection)."""
+        """In-place copy of numpy field arrays to pre-allocated GPU tensors."""
         if self._gpu_tensors is None:
             return
         torch = self._gpu_tensors["torch"]
-        device = self._gpu_tensors["device"]
-        self._gpu_tensors["p"] = torch.from_numpy(self.p).to(device)
-        self._gpu_tensors["vx"] = torch.from_numpy(self.vx).to(device)
-        self._gpu_tensors["vy"] = torch.from_numpy(self.vy).to(device)
-        self._gpu_tensors["vz"] = torch.from_numpy(self.vz).to(device)
+        self._gpu_tensors["p"].copy_(torch.from_numpy(self.p))
+        self._gpu_tensors["vx"].copy_(torch.from_numpy(self.vx))
+        self._gpu_tensors["vy"].copy_(torch.from_numpy(self.vy))
+        self._gpu_tensors["vz"].copy_(torch.from_numpy(self.vz))
 
     def _apply_rigid_boundaries(self) -> None:
         """Zero velocity at solid boundaries.
@@ -2519,7 +2653,7 @@ class FDTDSolver:
 
     def run(
         self,
-        duration: float,
+        duration: float | None = None,
         progress: bool = False,
         track_energy: bool = False,
         energy_sample_interval: int = 1,
@@ -2527,11 +2661,13 @@ class FDTDSolver:
         script_content: str | None = None,
         callback: Callable[[int], None] | None = None,
         snapshot_interval: int | None = None,
+        *,
+        steps: int | None = None,
     ) -> None:
-        """Run simulation for specified duration.
+        """Run simulation for specified duration or step count.
 
         Args:
-            duration: Simulation time in seconds
+            duration: Simulation time in seconds (optional when ``steps`` is given)
             progress: If True, print progress updates
             track_energy: If True, track energy at each sample interval
             energy_sample_interval: Record energy every N steps (default: 1)
@@ -2539,10 +2675,18 @@ class FDTDSolver:
             script_content: Source script content for reproducibility (stored in HDF5)
             callback: Function called after each timestep with signature callback(step)
             snapshot_interval: Save pressure field every N steps to HDF5 (default: no snapshots)
+            steps: Exact number of timesteps to execute (alternative to ``duration``)
         """
         import time as time_module
 
-        n_steps = int(np.ceil(duration / self.dt))
+        if duration is not None and steps is not None:
+            raise ValueError("Specify either duration or steps, not both")
+        if duration is not None:
+            n_steps = int(np.ceil(duration / self.dt))
+        elif steps is not None:
+            n_steps = int(steps)
+        else:
+            raise ValueError("Must specify either duration or steps")
         start_time = time_module.time()
 
         # Set up energy tracking for this run
@@ -2955,7 +3099,7 @@ class FDTDSolver:
         for mat_id, material in self._materials.items():
             self._ade_fields[mat_id] = {}
 
-            for pole_idx, pole in enumerate(material.poles):
+            for pole_idx, pole in enumerate(material.fdtd_poles):
                 # Get mask for cells with this material
                 mask = self._material_id == mat_id
                 n_cells = np.sum(mask)
@@ -3008,21 +3152,23 @@ class FDTDSolver:
         # Get max material ID
         max_mat_id = max(self._materials.keys()) if self._materials else 0
 
-        # Initialize material property arrays (index 0 is unused/air)
-        ade_data.rho_inf = [0.0] * (max_mat_id + 1)
-        ade_data.K_inf = [0.0] * (max_mat_id + 1)
-
-        # Populate material properties
+        # Build Python lists first (pybind11 std::vector properties return copies on attribute access!)
+        rho_inf_list = [0.0] * (max_mat_id + 1)
+        k_inf_list = [0.0] * (max_mat_id + 1)
         for mat_id, material in self._materials.items():
-            ade_data.rho_inf[mat_id] = float(material.rho_inf)
-            ade_data.K_inf[mat_id] = float(material.K_inf)
+            rho_inf_list[mat_id] = float(material.rho_inf)
+            k_inf_list[mat_id] = float(material.K_inf)
+        ade_data.rho_inf = rho_inf_list
+        ade_data.K_inf = k_inf_list
 
         # Count poles and assign field indices
         debye_field_idx = 0
         lorentz_field_idx = 0
+        debye_poles_list = []
+        lorentz_poles_list = []
 
         for mat_id, material in self._materials.items():
-            for pole in material.poles:
+            for pole in material.fdtd_poles:
                 if pole.is_debye:
                     debye_pole = _kernels.ADEDebyePole()
                     debye_pole.material_id = mat_id
@@ -3035,7 +3181,7 @@ class FDTDSolver:
                     coeffs.beta = float(beta)
                     debye_pole.coeffs = coeffs
 
-                    ade_data.debye_poles.append(debye_pole)
+                    debye_poles_list.append(debye_pole)
                     debye_field_idx += 1
                 else:  # Lorentz
                     lorentz_pole = _kernels.ADELorentzPole()
@@ -3050,9 +3196,11 @@ class FDTDSolver:
                     coeffs.d = float(d)
                     lorentz_pole.coeffs = coeffs
 
-                    ade_data.lorentz_poles.append(lorentz_pole)
+                    lorentz_poles_list.append(lorentz_pole)
                     lorentz_field_idx += 1
 
+        ade_data.debye_poles = debye_poles_list
+        ade_data.lorentz_poles = lorentz_poles_list
         ade_data.n_debye_fields = debye_field_idx
         ade_data.n_lorentz_fields = lorentz_field_idx
 

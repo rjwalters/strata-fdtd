@@ -23,10 +23,21 @@ Learning objectives:
 import numpy as np
 
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
+    GaussianPulse,
     NonuniformGrid,
 )
+
+
+def coord_to_index(
+    grid: NonuniformGrid, position: tuple[float, float, float]
+) -> tuple[int, int, int]:
+    """Map physical coordinates (meters) to nearest cell indices on a nonuniform grid."""
+    return (
+        int(np.argmin(np.abs(grid.x_coords - position[0]))),
+        int(np.argmin(np.abs(grid.y_coords - position[1]))),
+        int(np.argmin(np.abs(grid.z_coords - position[2]))),
+    )
 
 # =============================================================================
 # Option 1: Geometric Stretch Grid
@@ -63,20 +74,23 @@ print()
 solver1 = FDTDSolver(grid=grid_stretched)
 
 # Add source at center (where resolution is finest)
-center = tuple(e/2 for e in extent)
+center = tuple(e / 2 for e in extent)
+center_idx = coord_to_index(grid_stretched, center)
+edge_idx = coord_to_index(grid_stretched, (extent[0] * 0.9, center[1], center[2]))
+
 solver1.add_source(
     GaussianPulse(
-        position=center,
+        position=center_idx,
         frequency=40e3,
         amplitude=1.0,
     )
 )
 
 # Add probes
-solver1.add_probe("center", position=center)
-solver1.add_probe("edge", position=(extent[0]*0.9, center[1], center[2]))
+solver1.add_probe("center", position=center_idx)
+solver1.add_probe("edge", position=edge_idx)
 
-print(f"Solver info (stretched grid):")
+print("Solver info (stretched grid):")
 print(f"  Timestep: {solver1.dt*1e9:.3f} ns")
 print(f"  CFL uses min spacing: {grid_stretched.min_spacing*1e3:.2f} mm")
 print(f"  Using native backend: {solver1.using_native}")
@@ -116,16 +130,16 @@ solver2 = FDTDSolver(grid=grid_regions)
 # Source in fine region
 solver2.add_source(
     GaussianPulse(
-        position=(0.05, 0.05, 0.05),  # In fine region
+        position=coord_to_index(grid_regions, (0.05, 0.05, 0.05)),  # In fine region
         frequency=40e3,
         amplitude=1.0,
     )
 )
 
-solver2.add_probe("fine_region", position=(0.06, 0.05, 0.05))
-solver2.add_probe("coarse_region", position=(0.02, 0.05, 0.05))
+solver2.add_probe("fine_region", position=coord_to_index(grid_regions, (0.06, 0.05, 0.05)))
+solver2.add_probe("coarse_region", position=coord_to_index(grid_regions, (0.02, 0.05, 0.05)))
 
-print(f"Solver info (region-based grid):")
+print("Solver info (region-based grid):")
 print(f"  Timestep: {solver2.dt*1e9:.3f} ns")
 print(f"  Using native backend: {solver2.using_native}")
 print()
@@ -168,7 +182,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 

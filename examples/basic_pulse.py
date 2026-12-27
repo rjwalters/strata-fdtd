@@ -15,8 +15,8 @@ Probe: Pressure measurement at x=75mm
 """
 
 from strata_fdtd import (
-    GaussianPulse,
     FDTDSolver,
+    GaussianPulse,
 )
 
 # Create the FDTD solver
@@ -55,7 +55,7 @@ print(f"Grid shape: {solver.grid.shape}")
 print(f"Grid resolution: {solver.dx*1e3:.2f} mm")
 print(f"Domain extent: {solver.grid.physical_extent()[0]*1e3:.1f} mm cube")
 print(f"Timestep: {solver.dt*1e9:.3f} ns")
-print(f"Total duration: 1.0 ms")
+print("Total duration: 1.0 ms")
 print(f"Using native backend: {solver.using_native}")
 print("=" * 60)
 print()
@@ -69,7 +69,7 @@ print()
 print("=" * 60)
 print("✓ Simulation complete!")
 print("=" * 60)
-print(f"Output saved to: results.h5")
+print("Output saved to: results.h5")
 print(f"File size: {__import__('os').path.getsize('results.h5') / 1e6:.1f} MB")
 print()
 print("Next steps:")
@@ -79,7 +79,9 @@ print("3. Analyze probe data (time series and FFT)")
 print()
 print("Or analyze in Python:")
 print("  python")
-print("  >>> import h5py")
-print("  >>> f = h5py.File('results.h5', 'r')")
-print("  >>> pressure = f['probes/downstream/pressure'][:]")
-print("  >>> time = f['probes/downstream/time'][:]")
+print("  >>> import numpy as np")
+print("  >>> from strata_fdtd.io import HDF5ResultReader")
+print("  >>> with HDF5ResultReader('results.h5') as reader:")
+print("  ...     pressure = reader.load_probe('downstream')")
+print("  ...     dt = reader.get_metadata()['simulation']['timestep']")
+print("  ...     time = np.arange(len(pressure)) * dt")

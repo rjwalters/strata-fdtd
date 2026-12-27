@@ -271,6 +271,11 @@ class AcousticMaterial(ABC):
         ...
 
     @property
+    def fdtd_poles(self) -> list[Pole]:
+        """Poles used in velocity and pressure corrections by the time stepper."""
+        return self.poles
+
+    @property
     def density_poles(self) -> list[Pole]:
         """Poles that affect density."""
         return [p for p in self.poles if p.target == "density"]
@@ -420,7 +425,7 @@ class AcousticMaterial(ABC):
             Attenuation coefficient in Np/m (nepers per meter)
         """
         k = self.wavenumber(omega)
-        return np.imag(k)
+        return np.abs(np.imag(k))
 
     def attenuation_db_per_meter(
         self, omega: float | NDArray[np.floating]
