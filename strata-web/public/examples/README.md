@@ -35,7 +35,8 @@ python scripts/generate_example_thumbnails.py --output-dir /tmp   # scratch outp
 The generator takes the example list from `index.json` and runs each script unmodified
 in a scratch directory, capturing the pressure field through a `FDTDSolver.step` hook.
 `THUMBNAIL_SPECS` in the script names the slice plane, the frame time and an optional
-crop for each entry; an entry without a spec gets the most energetic frame of a central
+crop for each entry, plus which solver to picture when a script runs several
+(`run`) and whether to stretch a very thin domain (`stretch`); an entry without a spec gets the most energetic frame of a central
 `xz` slice. It writes `<id>.png` (under 100 KB) and exits non-zero, naming the entry,
 if a script fails, produces a blank image or exceeds the size budget. When adding an
 entry, set its `thumbnail` to `<id>.png` and run the generator.
@@ -84,15 +85,53 @@ entry, set its `thumbnail` to `<id>.png` and run the generator.
    - Grid: `100 × 100 × 200` (`NonuniformGrid.from_stretch`, 0.5 mm finest spacing)
    - Concepts: Geometric cell stretching, memory savings vs. uniform grids, CFL timestep scaling
 
+### Architectural & Environmental Acoustics
+
+9. **noise-barrier.py** — Insertion loss of a thin rigid screen
+   - Grid: `150 × 80 × 80` (`UniformGrid`, 2 mm)
+   - Concepts: with/without-barrier transfer function from two runs, `Box` + `Difference`
+     screen, Fresnel number and the Kurze-Anderson formula, height sweep
+
+10. **room-acoustics.py** — Shoebox room modes and reverberation
+    - Grid: `100 × 80 × 70` (`UniformGrid`, 3 cm, 3.0 m × 2.4 m × 2.1 m room)
+    - Concepts: `RigidBoundary` room, modal frequencies from an impulse-response FFT,
+      `MaterializedGeometry` porous lining, total-energy decay (`track_energy`), Sabine's T60
+
+### Parametric Studies
+
+11. **absorber-thickness-sweep.py** — Absorption of a porous layer vs. its thickness
+    - Grid: `12 × 12 × 260` per case (`UniformGrid`, 2 mm impedance tube)
+    - Concepts: repeated `FDTDSolver` runs in a loop, `set_material_box`, `PML` as an anechoic
+      tube end, incident/reflected time gating, FDTD vs. Johnson-Champoux-Allard layer model
+
+### Imaging (advanced)
+
+12. **ultrasound-bscan.py** — Pulse-echo B-scan of a rigid sphere in water
+    - Grid: `75 × 50 × 112` per A-line (`UniformGrid`, 0.4 mm, 17 transducer positions)
+    - Concepts: many short runs assembled into one image, back-wall echo as depth calibration,
+      Hilbert envelope and log-compressed B-mode map, monostatic echo geometry
+
+### Metamaterials (periodic structures)
+
+13. **sonic-crystal.py** — Band gap of a finite lattice of rigid spheres
+    - Grid: `140 × 140 × 150` (`UniformGrid`, 1 mm)
+    - Concepts: `Sphere` + `Union` lattice voxelized one layer at a time, reference-run
+      transmission spectrum, Bragg gap at c/(2a) without periodic boundaries
+
 ## Running Examples
 
 ### From the Command Line
 
-Run any example directly in a working or scratch directory (each script writes `results.h5`):
+Run any example directly in a working or scratch directory (the single-solver examples
+write `results.h5`; the multi-run examples 9-13 print their results and a summary table):
 
 ```bash
 python strata-web/public/examples/basic-pulse.py
+python strata-web/public/examples/sonic-crystal.py
 ```
+
+`tests/test_gallery_examples.py` executes every listed script with a capped step count so the
+gallery cannot drift from the API; thumbnails are checked by `tests/test_example_thumbnails.py`.
 
 ### From the Web UI
 
