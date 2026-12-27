@@ -1776,6 +1776,7 @@ class FDTDSolver:
             if mask.shape != self.shape:
                 raise ValueError(f"Geometry shape {mask.shape} doesn't match solver shape {self.shape}")
             self.geometry = mask.astype(bool)
+            self._material_updater = None  # rebuilt for the new geometry
 
         # Pre-compute boundary cells for native backend
         if self._use_native and _kernels is not None:
@@ -2089,10 +2090,6 @@ class FDTDSolver:
         if self.has_materials and self._material_updater is None:
             self._build_material_updater()
 
-        for boundary in self._boundaries:
-            if hasattr(boundary, "before_step"):
-                boundary.before_step(self)
-
         # Backend dispatch
         if self._use_gpu:
             self._sync_to_gpu()
@@ -2144,6 +2141,30 @@ class FDTDSolver:
             energy = self.compute_energy()
             self._energy_history.append((self._step_count, self._time, energy))
 
+    def _begin_velocity(self) -> None:
+        """Start the velocity update, with the terms of any absorbing layer.
+
+        A layer adds to the air update, so it must run between the material
+        updater's begin and end calls: the updater then rescales the sum to the
+        material's own density and stiffness.
+        """
+        if self.has_materials:
+            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
+        for boundary in self._layers:
+            boundary.velocity_step(self)
+
+    def _end_pressure(self) -> None:
+        """Finish the pressure update, with the terms of any absorbing layer."""
+        for boundary in self._layers:
+            boundary.pressure_step(self)
+        if self.has_materials:
+            self._material_updater.end_pressure(self.p)
+
+    @property
+    def _layers(self) -> list:
+        """Boundaries that take part in the update instead of following it."""
+        return [b for b in self._boundaries if hasattr(b, "velocity_step")]
+
     def _step_native(self) -> None:
         """Native C++ implementation of FDTD step.
 
@@ -2151,8 +2172,7 @@ class FDTDSolver:
         application and material updates between phases, matching the
         Python implementation's order of operations.
         """
-        if self.has_materials:
-            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
+        self._begin_velocity()
 
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity(
@@ -2179,8 +2199,8 @@ class FDTDSolver:
             self.p, self.vx, self.vy, self.vz, self.geometry, self._coeff_p
         )
 
+        self._end_pressure()
         if self.has_materials:
-            self._material_updater.end_pressure(self.p)
             self.p[~self.geometry] = 0.0
 
     def _step_native_nonuniform(self) -> None:
@@ -2189,8 +2209,7 @@ class FDTDSolver:
         Uses separate velocity and pressure updates with per-cell spacing
         arrays for variable cell sizes.
         """
-        if self.has_materials:
-            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
+        self._begin_velocity()
 
         # Phase 1: Update velocities from pressure gradient
         _kernels.update_velocity_nonuniform(
@@ -2217,8 +2236,8 @@ class FDTDSolver:
             self._native_grid_data, self._coeff_p_base
         )
 
+        self._end_pressure()
         if self.has_materials:
-            self._material_updater.end_pressure(self.p)
             self.p[~self.geometry] = 0.0
 
     def _step_python(self) -> None:
@@ -2230,8 +2249,7 @@ class FDTDSolver:
 
     def _step_python_uniform(self) -> None:
         """FDTD step for uniform grids (original efficient implementation)."""
-        if self.has_materials:
-            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
+        self._begin_velocity()
 
         # Update velocity components from pressure gradient
         # vx[i,j,k] at right face of cell i, driven by p[i+1] - p[i]
@@ -2279,8 +2297,7 @@ class FDTDSolver:
 
         self.p += self._coeff_p * div
 
-        if self.has_materials:
-            self._material_updater.end_pressure(self.p)
+        self._end_pressure()
 
         # Zero pressure in solid regions
         self.p[~self.geometry] = 0.0
@@ -2293,8 +2310,7 @@ class FDTDSolver:
         - Velocity: v[i] += coeff_v_base * inv_dx_face[i] * (p[i+1] - p[i])
         - Pressure: p[i] += coeff_p_base * inv_dx_cell[i] * (v[i] - v[i-1])
         """
-        if self.has_materials:
-            self._material_updater.begin_velocity(self.vx, self.vy, self.vz)
+        self._begin_velocity()
 
         nx, ny, nz = self.shape
         sa = self._spacing_arrays  # Precomputed spacing arrays
@@ -2369,8 +2385,7 @@ class FDTDSolver:
         # Pressure update (coeff_p_base already includes -ρc²dt)
         self.p += self._coeff_p_base * div
 
-        if self.has_materials:
-            self._material_updater.end_pressure(self.p)
+        self._end_pressure()
 
         # Zero pressure in solid regions
         self.p[~self.geometry] = 0.0
@@ -2473,6 +2488,12 @@ class FDTDSolver:
         materials = self._material_updater if self.has_materials else None
         if materials:
             materials.begin_velocity(vx, vy, vz)
+        layers = self._layers
+        if layers:  # they work on the NumPy fields, which match the tensors here
+            for boundary in layers:
+                boundary.velocity_step(self)
+            for tensor, field in ((vx, self.vx), (vy, self.vy), (vz, self.vz)):
+                tensor.copy_(self._gpu_tensors["torch"].from_numpy(field))
 
         # Phase 1: Velocity update from pressure gradient
         if self._grid.is_uniform:
@@ -2520,17 +2541,23 @@ class FDTDSolver:
             div[:, :, 1:] += (vz[:, :, 1:] - vz[:, :, :-1]) * idz_c[:, :, 1:]
             p += self._gpu_tensors["coeff_p_base"] * div
 
+        # Sync back to numpy arrays for compatibility with probes/sources/boundaries
+        self.vx[:] = vx.cpu().numpy()
+        self.vy[:] = vy.cpu().numpy()
+        self.vz[:] = vz.cpu().numpy()
+
+        if layers:
+            self.p[:] = p.cpu().numpy()
+            for boundary in layers:
+                boundary.pressure_step(self)
+            p.copy_(self._gpu_tensors["torch"].from_numpy(self.p))
+
         if materials:
             materials.end_pressure(p)
 
         if has_solids:
             p[self._gpu_tensors["solid"]] = 0.0
-
-        # Sync back to numpy arrays for compatibility with probes/sources/boundaries
         self.p[:] = p.cpu().numpy()
-        self.vx[:] = vx.cpu().numpy()
-        self.vy[:] = vy.cpu().numpy()
-        self.vz[:] = vz.cpu().numpy()
 
     def _sync_to_gpu(self) -> None:
         """In-place copy of numpy field arrays to pre-allocated GPU tensors."""

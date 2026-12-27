@@ -511,6 +511,8 @@ class GPUFDTDSolver:
                 f"Geometry mask shape {mask.shape} doesn't match grid shape {self.shape}"
             )
 
+        self._material_updater = None  # rebuilt for the new geometry
+
         # Convert to float tensor (0.0 for solid, 1.0 for air)
         self._geometry = _torch.tensor(
             mask.astype(np.float32), device=self._device, dtype=_torch.float32
@@ -1026,6 +1028,8 @@ class BatchedGPUFDTDSolver:
             raise ValueError(
                 f"Geometry mask shape {mask.shape} doesn't match grid shape {self.shape}"
             )
+
+        self._material_updater = None  # rebuilt for the new geometry
 
         # Convert to float tensor (0.0 for solid, 1.0 for air)
         self._geometry = _torch.tensor(

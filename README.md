@@ -15,7 +15,7 @@ Strata FDTD is a comprehensive Python package for 3D acoustic simulation using t
 - **GPU acceleration** via PyTorch for large-scale simulations
 - **Uniform and nonuniform grids** for adaptive resolution
 - **Advanced boundary conditions**: PML (Perfectly Matched Layer), rigid walls, radiation impedance
-- **Frequency-dependent materials** via ADE (Auxiliary Differential Equation) method
+- **Frequency-dependent materials** that follow their models in the time domain and can only absorb energy
 
 ### Loudspeaker Drivers
 - **Moving-coil drivers** from Thiele-Small values, coupled both ways to the air: box, port and cabinet effects come out of the simulation

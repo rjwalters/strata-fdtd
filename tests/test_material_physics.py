@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from strata_fdtd import FDTDSolver
+from strata_fdtd import PML, FDTDSolver
 from strata_fdtd.core.solver import _HAS_NATIVE
 from strata_fdtd.core.solver_gpu import BatchedGPUFDTDSolver, GPUFDTDSolver, has_gpu_support
 from strata_fdtd.materials import (
@@ -218,3 +218,90 @@ def test_pole_fit_follows_jca(material):
 def test_solid_has_its_loss_factor(material):
     eta = material.loss_factor_spectrum(2 * np.pi * material.ref_frequency)
     assert eta == pytest.approx(material.loss_factor, rel=0.01)
+
+
+SOLVER_BACKENDS = BACKENDS[:3]  # the ones with a convolutional PML
+
+
+@pytest.mark.parametrize("backend", SOLVER_BACKENDS)
+@pytest.mark.parametrize(
+    "material",
+    [
+        FIBERGLASS_48,
+        POLYESTER_BATTING,
+        SimpleMaterial(name="slow", _rho=6.0, _c=150.0),
+        SimpleMaterial(name="light", _rho=0.3, _c=343.0),
+    ],
+    ids=lambda m: m.name,
+)
+def test_material_running_through_the_pml_stays_stable(backend, material):
+    n = 28
+    solver = FDTDSolver(shape=(n, n, n), resolution=5e-3, backend=backend)
+    mask = np.zeros(solver.shape, bool)
+    mask[:, :, :10] = True
+    solver.set_material_region(mask, solver.register_material(material))
+    solver.add_boundary(PML(depth=8))
+    r2 = sum((np.arange(n) - n // 2).reshape(s) ** 2 for s in ((-1, 1, 1), (1, -1, 1), (1, 1, -1)))
+    solver.p[:] = np.exp(-r2 / 8)
+    solver.run(steps=1200)
+    assert np.abs(solver.p).max() < 1e-3
+
+
+def test_material_in_the_pml_absorbs():
+    """A slab that fills a tube to its end sends back little more than its front face does."""
+
+    def echo(length, pml):
+        solver = FDTDSolver(shape=(3, 3, length), resolution=5e-3)
+        mask = np.zeros(solver.shape, bool)
+        mask[:, :, 150:] = True
+        solver.set_material_region(
+            mask, solver.register_material(SimpleMaterial(name="x", _rho=2.4, _c=300.0)))
+        if pml:
+            solver.add_boundary(PML(depth=20, axis="z"))
+        z = np.arange(length)
+        solver.p[:] = np.exp(-((z - 90) / 8.0) ** 2)
+        trace = []
+        for _ in range(420):
+            solver.step()
+            trace.append(solver.p[1, 1, 120])
+        return np.array(trace)
+
+    long, short = echo(700, False), echo(210, True)
+    # The left-going half meets the PML only in `short`, so compare before it returns.
+    window = slice(0, 330)
+    assert np.abs(short - long)[window].max() < 0.02 * np.abs(long).max()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_geometry_change_after_stepping_updates_materials(backend):
+    def run(reuse):
+        field = Field(backend, (20, 20, 20), 5e-3)
+        slab = np.zeros((20, 20, 20), bool)
+        slab[:, :, :8] = True
+        opened = np.ones((20, 20, 20), bool)
+        if reuse:
+            field.solver.set_geometry(~slab | (np.arange(20)[:, None, None] < 10))
+        field.material(FIBERGLASS_48, slab)
+        if reuse:
+            field.solver.step()
+            field.solver.reset()
+            field.solver.set_geometry(opened)
+        p = np.zeros((20, 20, 20), np.float32)
+        p[10, 10, 12] = 1
+        field.start(p)
+        for _ in range(60):
+            field.solver.step()
+        return [field.pressure((i, 10, 4)) for i in range(20)]
+
+    np.testing.assert_allclose(run(True), run(False), atol=1e-7)
+
+
+def test_far_field_box_must_be_in_open_air():
+    solver = FDTDSolver(shape=(40, 40, 40), resolution=5e-3)
+    solver.set_material_box(solver.register_material(FIBERGLASS_48), (14, 26), (14, 26), (14, 26))
+    solver.add_boundary(PML(depth=8))
+    with pytest.raises(ValueError, match="outside the PML"):
+        solver.add_far_field_surface(5, [500.0])
+    with pytest.raises(ValueError, match="material"):
+        solver.add_far_field_surface(14, [500.0])
+    solver.add_far_field_surface(10, [500.0])

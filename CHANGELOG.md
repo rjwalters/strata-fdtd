@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Installed builds now use the compiled kernels; an import error had silently disabled them
 - `PML` was a plain damping sponge. It is now a convolutional PML. With 10 cells, echoes of a 2 kHz pulse on a 10 mm grid
-  fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB
+  fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
+  `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
 - Porous and viscoelastic materials lose energy and match their models; they could amplify sound
 
 ## [0.1.0] - 2024-12-14

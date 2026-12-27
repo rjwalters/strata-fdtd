@@ -118,7 +118,8 @@ class PML:
         alpha_max: Frequency shift at the inner edge (1/s)
 
     Keep at least a few cells between the layer and any solid or source.
-    Porous materials inside the layer are not absorbed correctly.
+    A material may continue into the layer. It is absorbed there too, though with
+    a little more reflection than air, since the profile is chosen for air.
 
     Example:
         >>> solver = FDTDSolver(shape=(100, 100, 150), resolution=1e-3)
@@ -197,20 +198,23 @@ class PML:
             })
         self._initialized = True
 
-    def before_step(self, solver: FDTDSolver) -> None:
+    def velocity_step(self, solver: FDTDSolver) -> None:
         """Add the layer's share of the pressure gradient to the velocities.
 
-        It only adds to them, so it can run ahead of the solver's own update, on
-        any backend. Rigid walls and drivers then act on the sum.
+        Called inside the solver's velocity update. Materials, rigid walls and
+        drivers then act on the sum.
         """
         for layer in self._layers:
             target = (solver.vx, solver.vy, solver.vz)[layer["axis"]]
             self._update(solver, target, solver.p, None, layer, "velocity", "psi_p", True)
 
     def apply_velocity(self, solver: FDTDSolver) -> None:
-        """Nothing to do: see ``before_step``."""
+        """Nothing to do: see ``velocity_step``."""
 
     def apply_pressure(self, solver: FDTDSolver) -> None:
+        """Nothing to do: see ``pressure_step``."""
+
+    def pressure_step(self, solver: FDTDSolver) -> None:
         """Add the layer's share of the velocity divergence to the pressure."""
         for layer in self._layers:
             source = (solver.vx, solver.vy, solver.vz)[layer["axis"]]

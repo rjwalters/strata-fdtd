@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import NDArray
 
+from strata_fdtd.boundaries import PML
+
 if TYPE_CHECKING:
     from strata_fdtd.core.solver import FDTDSolver
 
@@ -43,6 +45,11 @@ class FarFieldSurface:
             raise ValueError("Frequencies must be positive")
         if margin < 1 or min(solver.shape) - 2 * margin < 3:
             raise ValueError(f"A margin of {margin} cells does not fit grid {solver.shape}")
+        for boundary in solver._boundaries:
+            if isinstance(boundary, PML) and margin <= boundary.depth:
+                raise ValueError(
+                    f"The box must lie outside the PML: use a margin above {boundary.depth} cells"
+                )
         if every is None:
             every = max(1, int(1 / (solver.dt * 8 * self.frequencies.max())))
         self.every = every
@@ -69,6 +76,8 @@ class FarFieldSurface:
                 idx[a], idx[u], idx[w] = np.full(len(uu), at), uu, ww
                 if not solver.geometry[tuple(idx)].all():
                     raise ValueError("The far-field surface cuts through solid cells")
+                if solver._material_id[tuple(idx)].any():
+                    raise ValueError("The far-field surface cuts through a material")
                 here = np.ravel_multi_index(tuple(idx), solver.shape)
                 idx[a] = idx[a] - 1
                 self._p_idx.append(here)
