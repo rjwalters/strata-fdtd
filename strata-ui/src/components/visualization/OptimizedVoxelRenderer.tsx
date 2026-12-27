@@ -94,6 +94,9 @@ export interface SourceMarkerData {
 // Pre-allocated objects for color updates
 const tempColor = new THREE.Color();
 
+/** World coordinate (meters) where points hidden by the threshold or display fill are parked */
+const HIDDEN_POINT_COORDINATE = 1e6;
+
 export const OptimizedVoxelRenderer = forwardRef<
   VoxelRendererHandle,
   OptimizedVoxelRendererProps
@@ -141,6 +144,9 @@ export const OptimizedVoxelRenderer = forwardRef<
   const animationIdRef = useRef<number>(0);
   const performanceTrackerRef = useRef(new PerformanceTracker());
   const lastRenderCountRef = useRef(0);
+  const basePositionsRef = useRef<{ geometry: THREE.BufferGeometry; array: Float32Array } | null>(
+    null
+  );
 
   // Performance metrics state
   const [metrics, setMetrics] = useState<PerformanceMetrics | null>(null);
@@ -536,7 +542,19 @@ export const OptimizedVoxelRenderer = forwardRef<
 
     if (geometry === "point" && pointsRef.current) {
       const colors = pointsRef.current.geometry.attributes.color as THREE.BufferAttribute;
+      const positions = pointsRef.current.geometry.attributes.position as THREE.BufferAttribute;
       const colorArray = colors.array as Float32Array;
+      const positionArray = positions.array as Float32Array;
+
+      // Points cannot be hidden per vertex, so filtered-out points are parked
+      // outside the scene; keep their original coordinates to restore them.
+      if (basePositionsRef.current?.geometry !== pointsRef.current.geometry) {
+        basePositionsRef.current = {
+          geometry: pointsRef.current.geometry,
+          array: Float32Array.from(positionArray),
+        };
+      }
+      const basePositions = basePositionsRef.current.array;
 
       let visibleCount = 0;
       for (let i = 0; i < effectiveTotal; i++) {
@@ -546,16 +564,23 @@ export const OptimizedVoxelRenderer = forwardRef<
           colorArray[i * 3] = 0.1;
           colorArray[i * 3 + 1] = 0.1;
           colorArray[i * 3 + 2] = 0.1;
+          positionArray[i * 3] = HIDDEN_POINT_COORDINATE;
+          positionArray[i * 3 + 1] = HIDDEN_POINT_COORDINATE;
+          positionArray[i * 3 + 2] = HIDDEN_POINT_COORDINATE;
         } else {
           applyPressureColormap(value, min, max, tempColor);
           colorArray[i * 3] = tempColor.r;
           colorArray[i * 3 + 1] = tempColor.g;
           colorArray[i * 3 + 2] = tempColor.b;
+          positionArray[i * 3] = basePositions[i * 3];
+          positionArray[i * 3 + 1] = basePositions[i * 3 + 1];
+          positionArray[i * 3 + 2] = basePositions[i * 3 + 2];
           visibleCount++;
         }
       }
 
       colors.needsUpdate = true;
+      positions.needsUpdate = true;
       lastRenderCountRef.current = visibleCount;
     }
 
