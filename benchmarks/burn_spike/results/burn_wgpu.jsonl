@@ -1,0 +1,9 @@
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"50","variant":"mirror","ms_per_step":34.995408,"mcells_per_s":3.572}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"50","variant":"minimal","ms_per_step":33.894495,"mcells_per_s":3.688}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"50","variant":"padded","ms_per_step":18.883061,"mcells_per_s":6.620}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"100","variant":"mirror","ms_per_step":71.656390,"mcells_per_s":13.955}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"100","variant":"minimal","ms_per_step":71.084477,"mcells_per_s":14.068}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"100","variant":"padded","ms_per_step":48.156421,"mcells_per_s":20.766}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"200","variant":"mirror","ms_per_step":248.887922,"mcells_per_s":32.143}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"200","variant":"minimal","ms_per_step":186.902695,"mcells_per_s":42.803}
+{"impl":"burn-wgpu","device":"DefaultDevice","grid":"200","variant":"padded","ms_per_step":234.747668,"mcells_per_s":34.079}

@@ -1,0 +1,9 @@
+{"impl":"burn-ndarray","device":"Cpu","grid":"50","variant":"mirror","ms_per_step":7.553020,"mcells_per_s":16.550}
+{"impl":"burn-ndarray","device":"Cpu","grid":"50","variant":"minimal","ms_per_step":6.406984,"mcells_per_s":19.510}
+{"impl":"burn-ndarray","device":"Cpu","grid":"50","variant":"padded","ms_per_step":5.228580,"mcells_per_s":23.907}
+{"impl":"burn-ndarray","device":"Cpu","grid":"100","variant":"mirror","ms_per_step":65.362866,"mcells_per_s":15.299}
+{"impl":"burn-ndarray","device":"Cpu","grid":"100","variant":"minimal","ms_per_step":54.111182,"mcells_per_s":18.480}
+{"impl":"burn-ndarray","device":"Cpu","grid":"100","variant":"padded","ms_per_step":44.221404,"mcells_per_s":22.613}
+{"impl":"burn-ndarray","device":"Cpu","grid":"200","variant":"mirror","ms_per_step":715.183846,"mcells_per_s":11.186}
+{"impl":"burn-ndarray","device":"Cpu","grid":"200","variant":"minimal","ms_per_step":609.347458,"mcells_per_s":13.129}
+{"impl":"burn-ndarray","device":"Cpu","grid":"200","variant":"padded","ms_per_step":609.100310,"mcells_per_s":13.134}

@@ -1,0 +1,25 @@
+[package]
+name = "burn-spike"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Spike: Yee FDTD update as Burn tensor ops, benchmarked against the C++/PyTorch backends"
+
+[dependencies]
+burn = { version = "0.21", default-features = false, features = ["std", "ndarray"] }
+burn-fusion = { version = "0.21", optional = true, features = ["test-util"] }
+
+[features]
+default = []
+# wgpu: Vulkan on Linux (cubecl-spirv) and Metal on macOS (cubecl-msl); adapter chosen at runtime.
+# `fusion` and `autotune` are part of burn's defaults but are opt-in once defaults are
+# disabled — without `fusion` every tensor op compiles to its own kernel (see README).
+wgpu = ["burn/wgpu", "burn/vulkan", "burn/metal", "burn/fusion", "burn/autotune", "dep:burn-fusion"]
+# CUDA via cubecl-cuda. Needs the CUDA driver + toolkit at build time.
+cuda = ["burn/cuda", "burn/fusion", "burn/autotune", "dep:burn-fusion"]
+
+[profile.release]
+opt-level = 3
+debug = false
+lto = "thin"
+codegen-units = 4

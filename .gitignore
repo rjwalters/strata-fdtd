@@ -60,6 +60,7 @@ CMakeFiles/
 
 # Tauri
 strata-app/src-tauri/target/
+/target/
 
 # Wrangler
 .wrangler/
