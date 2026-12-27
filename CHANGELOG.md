@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the native kernels and PyTorch can load together
 - Material poles that would amplify sound raise `ValueError` (density needs `delta_chi >= 0`, modulus `<= 0`)
 - A material faster than air reduces the timestep; set its region before adding boundaries, drivers or far-field surfaces
+- `compute_spinorama` warns, and sets `SpinoramaResult.absolute_spl` to `False`, when called without `reference_spectrum`:
+  those levels scale with the source, grid spacing and timestep. A new `sound_power_weights` argument accepts another
+  weight table
+- `ThieleSmallParameters` warns, naming the values, when supplied values contradict each other by more than 10%
+  (`fs=45` with `mms=0.1`, `qts` against `qes` and `qms`, ...). `from_driver` and rounded datasheet values pass silently
+- `LoudspeakerEnclosure.build_free_field_domain` warns when a wall is too thin for the grid to sample and the cabinet
+  cavity would leak into the outside air. `wall_thickness` must be positive and leave room for a cavity
 
 ### Removed
 - `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`
@@ -30,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fall from about -29 dB to -80 dB in the worst direction. Open-air results from earlier versions can be wrong by several dB.
   `GPUFDTDSolver` and `BatchedGPUFDTDSolver` still use the old sponge
 - Porous and viscoelastic materials lose energy and match their models; they could amplify sound
+- `design_vented_box` explains that `f3_hz` includes the default `ql` / `qp` losses (a B4 box tuned to 45 Hz reports about
+  52 Hz); the new `VentedBoxDesign.f3_lossless_hz` gives the textbook cutoff
+- `cta2034_sound_power_weights` no longer presents its exact solid-angle weights as the CTA-2034-A Appendix A table
 
 ## [0.1.0] - 2024-12-14
 

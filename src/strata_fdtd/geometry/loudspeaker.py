@@ -31,11 +31,13 @@ Example:
 from __future__ import annotations
 
 import copy
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy import ndimage
 
 from strata_fdtd.core.grid import UniformGrid
 from strata_fdtd.geometry.resonator import HelmholtzResonator, helmholtz_array
@@ -161,6 +163,16 @@ class LoudspeakerEnclosure:
 
     def __post_init__(self) -> None:
         """Initialize geometry components."""
+        if self.wall_thickness <= 0:
+            raise ValueError(
+                f"wall_thickness must be positive, got {self.wall_thickness}"
+            )
+        max_wall = 0.5 * min(self.external_size)
+        if self.wall_thickness >= max_wall:
+            raise ValueError(
+                f"wall_thickness ({self.wall_thickness}) must be < {max_wall:.4g} "
+                "so the cabinet keeps an interior cavity"
+            )
         if self.baffle_rounding < 0:
             raise ValueError(
                 f"baffle_rounding must be non-negative, got {self.baffle_rounding}"
@@ -397,6 +409,14 @@ class LoudspeakerEnclosure:
         Returns:
             :class:`EnclosureSimulationDomain` ready for :class:`FDTDSolver` and
             :class:`NearFieldBox`.
+
+        Warns:
+            UserWarning: Voxelization samples cell centers, so a wall thinner
+                than ``resolution`` can fall between cell planes and vanish,
+                joining the cavity to the outside air. The bare shell is voxelized
+                once more on the cabinet's own cells to test that the cavity is
+                still sealed; walls without any cell center are named. Use a
+                ``resolution`` no larger than ``wall_thickness`` or a thicker wall.
         """
         if resolution <= 0:
             raise ValueError(f"resolution must be positive, got {resolution}")
@@ -428,6 +448,33 @@ class LoudspeakerEnclosure:
         translated_enc.source_standoff = 0.5 * resolution
         solid = translated_enc.build()
         air_mask = ~solid.voxelize(grid)
+
+        lo = margin_cells - 1
+        axis_coords = (
+            np.asarray(grid.x_coords, dtype=np.float64)[lo : lo + cab_nx + 2],
+            np.asarray(grid.y_coords, dtype=np.float64)[lo : lo + cab_ny + 2],
+            np.asarray(grid.z_coords, dtype=np.float64)[lo : lo + cab_nz + 2],
+        )
+        leaks, bare_walls = self._shell_sealing(axis_coords, translated_enc.origin)
+        if leaks:
+            if bare_walls:
+                where = (
+                    f"no cell centers fall inside the {', '.join(bare_walls)} wall(s), "
+                    "which vanish from the grid"
+                )
+            else:
+                where = (
+                    "the walls leave gaps between cell centers (rounded edges and "
+                    "corners first)"
+                )
+            warnings.warn(
+                f"wall_thickness={self.wall_thickness:.4g} m is not resolved at "
+                f"resolution={resolution:.4g} m: {where}, so the cabinet cavity leaks "
+                "into the outside air. Use a resolution no larger than the wall "
+                "thickness or a thicker wall.",
+                UserWarning,
+                stacklevel=2,
+            )
 
         nfb_margin = int(pml_depth) + 2
         nfb_bounds = (
@@ -468,6 +515,57 @@ class LoudspeakerEnclosure:
             acoustic_center=acoustic_center,
             forward_axis=forward_axis,
         )
+
+    def _shell_sealing(
+        self,
+        axis_coords: tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]],
+        origin: tuple[float, float, float],
+    ) -> tuple[bool, list[str]]:
+        """Test whether the bare cabinet shell still seals the cavity once voxelized.
+
+        Voxelization samples cell centers, so a wall thinner than the grid spacing
+        can fall between cell planes and vanish. The bare shell (no driver or port
+        cutouts) is voxelized on the cabinet's own cell block padded with one cell
+        of outside air, evaluating the same ``Translate(shell, origin)`` SDF at the
+        same cell-center coordinates as :meth:`build_free_field_domain` so that
+        boundary-tie cells resolve identically.
+
+        Args:
+            axis_coords: Cell-center coordinates along ``(x, y, z)`` of the padded
+                cabinet cell block.
+            origin: Translated cabinet origin (minimum exterior corner).
+
+        Returns:
+            ``(leaks, bare_walls)``: whether the cavity connects to the outside air
+            through the voxelized shell, and the flat walls that contain no cell
+            center (empty when the gap is elsewhere, e.g. through rounded edges).
+        """
+        t = self.wall_thickness
+        rel = [
+            np.asarray(c, dtype=np.float64) - o
+            for c, o in zip(axis_coords, origin, strict=True)
+        ]
+        pts = np.stack(np.meshgrid(*axis_coords, indexing="ij"), axis=-1)
+        shell = Translate(self._shell, origin)
+        block = shell.contains(pts.reshape(-1, 3)).reshape(pts.shape[:-1])
+        labels, _ = ndimage.label(~block)
+        centre = tuple(
+            int(np.argmin(np.abs(r - 0.5 * s)))
+            for r, s in zip(rel, self.external_size, strict=True)
+        )
+        leaks = bool(labels[centre] == labels[0, 0, 0])
+
+        wall_faces = (("left", "right"), ("front", "back"), ("bottom", "top"))
+        bare_walls: list[str] = []
+        for axis, (lo_name, hi_name) in enumerate(wall_faces):
+            index = tuple(slice(None) if a == axis else centre[a] for a in range(3))
+            line = block[index]
+            hi_face = self.external_size[axis]
+            for name, face in ((lo_name, 0.0), (hi_name, hi_face - t)):
+                in_wall = (rel[axis] >= face - 1e-9) & (rel[axis] <= face + t + 1e-9)
+                if not np.any(line & in_wall):
+                    bare_walls.append(name)
+        return leaks, bare_walls
 
     def get_material_regions(self) -> list[tuple[SDFPrimitive, int]]:
         """Get absorber regions with material IDs."""
