@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CUDA as well as Apple GPU support in `GPUFDTDSolver`
 - `FDTDSolver.add_driver` and `DriverParameters`: rigid-piston moving-coil driver with two-way coupling to the air (CPU backends, uniform grids)
 - `FDTDSolver.add_far_field_surface`: pressure at any point outside a recording box
+- `FarFieldSurface.drive_spectrum`: the spectrum of a waveform drive in the convention of `FarFieldSurface.pressure`
 - `examples/loudspeaker_response.py`
 
 ### Changed
@@ -20,9 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the native kernels and PyTorch can load together
 - Material poles that would amplify sound raise `ValueError` (density needs `delta_chi >= 0`, modulus `<= 0`)
 - A material faster than air reduces the timestep; set its region before adding boundaries, drivers or far-field surfaces
+- `FarFieldSurface` is the only far-field surface and lives in `strata_fdtd.analysis` (`from strata_fdtd import FarFieldSurface`
+  still works). `compute_spinorama` takes it and uses its frequencies; `EnclosureSimulationDomain.near_field_box_bounds`
+  became `far_field_margin`
 
 ### Removed
 - `Pole.fdtd_coefficients`, and the ADE and `compute_divergence*` functions in `_kernels`
+- `NearFieldBox` (`analysis.near_to_far.py`). With it go non-uniform grids, the `rfft` mode and choosing frequencies
+  after the run: `add_far_field_surface(margin, frequencies)` fixes them before the run and needs a uniform grid
 
 ### Fixed
 - Installed builds now use the compiled kernels; an import error had silently disabled them

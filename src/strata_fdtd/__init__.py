@@ -23,6 +23,7 @@ if _sys.platform == "darwin":
 
 # Re-export common analysis functions
 from strata_fdtd.analysis import (
+    FarFieldSurface,
     apply_weighting,
     calculate_leq,
     calculate_spl,
@@ -79,7 +80,7 @@ from strata_fdtd.geometry import (
 
 # Submodules for more specific imports
 from . import analysis, drivers, dsp, geometry, io, manufacturing, materials
-from .drivers import CoupledDriver, DriverParameters, FarFieldSurface, gaussian_voltage
+from .drivers import CoupledDriver, DriverParameters, gaussian_voltage
 
 __version__ = "0.1.0"
 
@@ -132,9 +133,9 @@ __all__ = [
     # Drivers
     "DriverParameters",
     "CoupledDriver",
-    "FarFieldSurface",
     "gaussian_voltage",
     # Analysis
+    "FarFieldSurface",
     "apply_weighting",
     "calculate_spl",
     "calculate_leq",
