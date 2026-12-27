@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -169,3 +170,35 @@ def test_gpu_backend_matches_python_with_geometry_and_pml() -> None:
         atol=1e-5,
     )
     assert np.all(solvers["gpu"].p[~mask] == 0.0)
+
+
+def test_open_mesh_warns_and_watertight_mesh_does_not():
+    verts, tris = _cube_mesh((0.0, 0.0, 0.0), (0.01, 0.01, 0.01))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        TriangleMesh(verts, tris)
+    with pytest.warns(UserWarning, match="3 edges"):
+        TriangleMesh(verts, tris[:-1])
+    flipped = tris.copy()
+    flipped[0] = flipped[0][::-1]
+    with pytest.warns(UserWarning, match="not watertight"):
+        TriangleMesh(verts, flipped)
+
+
+def test_non_finite_vertex_is_rejected():
+    verts, tris = _cube_mesh((0.0, 0.0, 0.0), (0.01, 0.01, 0.01))
+    verts[3, 1] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        TriangleMesh(verts, tris)
+
+
+def test_contains_many_points_matches_the_box():
+    mesh = TriangleMesh(*_cube_mesh((0.0, 0.0, 0.0), (0.01, 0.01, 0.01)))
+    pts = np.random.default_rng(0).uniform(-0.005, 0.015, (5001, 3))
+    np.testing.assert_array_equal(mesh.contains(pts), np.all((pts > 0) & (pts < 0.01), axis=1))
+
+
+def test_run_rejects_duration_with_steps():
+    solver = FDTDSolver(shape=(8, 8, 8), resolution=1e-3)
+    with pytest.raises(ValueError, match="not both"):
+        solver.run(duration=1e-5, steps=7)

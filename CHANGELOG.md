@@ -5,6 +5,20 @@ All notable changes to Strata FDTD will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- `TriangleMesh` (STL files and `manifold3d` solids) and `voxelize_solids`
+- `FDTDSolver.run(steps=...)` as an alternative to `duration`
+- CUDA as well as Apple GPU support in `GPUFDTDSolver`
+
+### Changed
+- On macOS, importing the package sets `KMP_DUPLICATE_LIB_OK=TRUE` if it is unset, so that
+  the native kernels and PyTorch can load together
+
+### Fixed
+- Installed builds now use the compiled kernels; an import error had silently disabled them
+
 ## [0.1.0] - 2024-12-14
 
 ### Added
