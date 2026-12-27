@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from strata_fdtd.cli.executor import (
+    SCRIPT_MODULE_NAME,
     RestrictedImportError,
     execute_simulation_script,
     validate_solver_object,
@@ -74,6 +75,32 @@ files = os.listdir('.')
             execute_simulation_script(script_path, script_content)
 
         assert "os" in str(exc_info.value)
+    finally:
+        script_path.unlink()
+
+
+def test_execute_script_skips_main_guard():
+    """The CLI runs the solver itself, so a __main__ guard must not fire."""
+    script_content = """
+from strata_fdtd import FDTDSolver
+
+solver = FDTDSolver(shape=(10, 10, 10), resolution=1e-3)
+ran_directly = False
+
+if __name__ == "__main__":
+    ran_directly = True
+"""
+
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as f:
+        f.write(script_content)
+        script_path = Path(f.name)
+
+    try:
+        namespace = execute_simulation_script(script_path, script_content)
+
+        assert SCRIPT_MODULE_NAME != "__main__"
+        assert namespace["__name__"] == SCRIPT_MODULE_NAME
+        assert namespace["ran_directly"] is False
     finally:
         script_path.unlink()
 
