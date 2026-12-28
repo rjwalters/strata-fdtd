@@ -21,6 +21,9 @@ End-to-end loudspeaker engineering workflow using ``strata_fdtd``:
      computes On-Axis, Listening Window, Early Reflections, Sound Power,
      Directivity Indices (SP DI & ER DI), and -6 dB horizontal/vertical
      beamwidths.
+   - Sound Power uses exact solid-angle weights rather than the rounded table
+     in CTA-2034-A Appendix A, so SP DI can differ slightly from published
+     spinoramas; the other curves do not depend on the weights.
 """
 
 from __future__ import annotations
@@ -131,7 +134,8 @@ def run_two_way_monitor_demo(
     )
     print(
         f"Vented B4      : Vb={vented.vb_liters:.2f} L, fB={vented.fb_hz:.1f} Hz, "
-        f"f3={vented.f3_hz:.1f} Hz"
+        f"f3={vented.f3_hz:.1f} Hz (QL={vented.ql:g}, QP={vented.qp:g}; "
+        f"lossless f3={vented.f3_lossless_hz:.1f} Hz)"
     )
     print(
         f"Port Geometry  : D={vented.port_diameter_m * 1e3:.1f} mm, "

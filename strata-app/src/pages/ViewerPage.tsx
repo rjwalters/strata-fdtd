@@ -154,16 +154,21 @@ export default function ViewerPage({ onBack, initialFilePath, onInitialFileConsu
   const setShowPerformanceMetrics = useSimulationStore((s) => s.setShowPerformanceMetrics);
   const updatePerformanceMetrics = useSimulationStore((s) => s.updatePerformanceMetrics);
 
-  // Auto-load initial file path if provided (from Tauri events)
+  // Consume each desktop request once, including StrictMode effect replays.
+  // A request received during a load waits until the current one finishes.
+  const consumedPath = useRef<string | null>(null);
   useEffect(() => {
-    if (initialFilePath && !isLoaded && !isLoading) {
-      loadPath(initialFilePath).then(() => {
-        onInitialFileConsumed?.();
-      }).catch(() => {
-        onInitialFileConsumed?.();
+    if (!initialFilePath) {
+      consumedPath.current = null;
+    } else if (!isLoading && consumedPath.current !== initialFilePath) {
+      consumedPath.current = initialFilePath;
+      onInitialFileConsumed?.();
+      if (isLoaded) reset();
+      void loadPath(initialFilePath).catch(() => {
+        // The loader exposes the error in the upload panel.
       });
     }
-  }, [initialFilePath, isLoaded, isLoading, loadPath, onInitialFileConsumed]);
+  }, [initialFilePath, isLoaded, isLoading, loadPath, reset, onInitialFileConsumed]);
 
   // Load snapshot when frame changes
   useEffect(() => {

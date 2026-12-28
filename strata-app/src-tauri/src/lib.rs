@@ -1,6 +1,38 @@
-use std::path::PathBuf;
+mod recent_files;
+mod tray;
+
+use std::path::{Path, PathBuf};
 use tauri::{DragDropEvent, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
+
+/// Only native selections extend this read-only scope.
+struct SimulationFiles(tauri::fs::Scope);
+
+impl SimulationFiles {
+    fn resolve(&self, path: &Path) -> Result<PathBuf, String> {
+        if path.is_absolute() {
+            if let Ok(file) = path.canonicalize() {
+                if self.0.is_allowed(&file) && file.is_file() {
+                    return Ok(file);
+                }
+            }
+        }
+        Err("File is missing or outside the selected paths".into())
+    }
+}
+
+#[tauri::command]
+async fn read_simulation_file(
+    path: PathBuf,
+    selected: tauri::State<'_, SimulationFiles>,
+) -> Result<tauri::ipc::Response, String> {
+    let path = selected.resolve(&path)?;
+    tauri::async_runtime::spawn_blocking(move || std::fs::read(path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
+}
 
 /// Open a native file dialog for selecting HDF5 files
 /// Returns the selected file path or None if cancelled
@@ -14,22 +46,28 @@ async fn open_file_dialog(app: tauri::AppHandle) -> Result<Option<String>, Strin
         .add_filter("HDF5 Files", &["h5", "hdf5"])
         .blocking_pick_file();
 
-    Ok(file_path.map(|path| path.to_string()))
+    if let Some(path) = file_path {
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        app.state::<SimulationFiles>()
+            .0
+            .allow_file(&path)
+            .map_err(|e| e.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Open a recent file and emit navigation event
 /// Triggers the frontend to navigate to the viewer with the specified file
 #[tauri::command]
 async fn open_recent_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    // Emit event to frontend with the file path
-    app.emit("open-file", serde_json::json!({ "path": path }))
-        .map_err(|e| format!("Failed to emit open-file event: {}", e))?;
+    emit_open_file(&app, &path).map_err(|e| e.to_string())
+}
 
-    // Also emit navigation to viewer route
+fn emit_open_file(app: &tauri::AppHandle, path: &str) -> tauri::Result<()> {
+    app.emit("open-file", serde_json::json!({ "path": path }))?;
     app.emit("navigate", serde_json::json!({ "route": "/viewer" }))
-        .map_err(|e| format!("Failed to emit navigate event: {}", e))?;
-
-    Ok(())
 }
 
 /// Check for available updates
@@ -154,6 +192,12 @@ pub fn run() {
                 });
             }
 
+            app.manage(SimulationFiles(tauri::fs::Scope::new(
+                app,
+                &Default::default(),
+            )?));
+            tray::install(app.handle())?;
+
             // Set up drag and drop handler for HDF5 files
             let main_window = app.get_webview_window("main").unwrap();
             let app_handle = app.handle().clone();
@@ -201,6 +245,15 @@ pub fn run() {
                                 })
                                 .collect();
 
+                            let selected = app_handle.state::<SimulationFiles>();
+                            for path in &h5_files {
+                                if let Err(error) = selected.0.allow_file(path) {
+                                    log::warn!(
+                                        "Failed to grant read access to dropped file: {error}"
+                                    );
+                                }
+                            }
+
                             if h5_files.len() > 1 {
                                 // Multiple HDF5 files dropped - emit list for picker
                                 let file_paths: Vec<String> = h5_files
@@ -214,16 +267,7 @@ pub fn run() {
                                 );
                             } else if let Some(first_file) = h5_files.first() {
                                 // Single HDF5 file - open directly
-                                let _ = app_handle.emit(
-                                    "open-file",
-                                    serde_json::json!({ "path": first_file.to_string_lossy() }),
-                                );
-
-                                // Navigate to viewer
-                                let _ = app_handle.emit(
-                                    "navigate",
-                                    serde_json::json!({ "route": "/viewer" }),
-                                );
+                                let _ = emit_open_file(&app_handle, &first_file.to_string_lossy());
                             }
 
                             // Always emit drag-leave to reset overlay
@@ -241,7 +285,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_file_dialog,
+            read_simulation_file,
             open_recent_file,
+            tray::record_recent_file,
             check_for_updates,
             install_update
         ])

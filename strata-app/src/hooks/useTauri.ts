@@ -1,6 +1,6 @@
-import { useEffect, useCallback } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { useEffect, useEffectEvent, useCallback } from 'react';
+import { invoke, isTauri as inTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 export interface TauriContext {
   isTauri: boolean;
@@ -14,7 +14,7 @@ export interface TauriContext {
  */
 export function useTauri(): TauriContext {
   // Check if running in Tauri environment
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isTauri = inTauri();
 
   /**
    * Open native file picker for HDF5 files
@@ -70,23 +70,22 @@ export function useTauriEvent<T>(
   event: string,
   handler: (payload: T) => void
 ): void {
-  const isTauri = typeof window !== 'undefined' && '__TAURI__' in window;
+  const isTauri = inTauri();
+
+  const onEvent = useEffectEvent(handler);
 
   useEffect(() => {
     if (!isTauri) return;
 
-    let unlisten: UnlistenFn | undefined;
-
-    (async () => {
-      unlisten = await listen<T>(event, (event) => {
-        handler(event.payload);
-      });
-    })();
-
+    let active = true;
+    const subscription = listen<T>(event, ({ payload }) => {
+      if (active) onEvent(payload);
+    });
     return () => {
-      unlisten?.();
+      active = false;
+      void subscription.then(unlisten => unlisten());
     };
-  }, [isTauri, event, handler]);
+  }, [isTauri, event]);
 }
 
 /**

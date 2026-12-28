@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
@@ -39,6 +39,9 @@ EndCorrectionMode = Literal["one_flanged", "two_flanged", "both_flanged", "both_
 
 # Exact lossless B4 Q_ts = 1 / sqrt(4 + 2 * sqrt(2))
 _QTS_B4_IDEAL = float(1.0 / np.sqrt(4.0 + 2.0 * np.sqrt(2.0)))
+
+# Relative agreement required between a supplied Thiele-Small value and the value implied by the others
+TS_CONSISTENCY_RTOL = 0.10
 
 
 def classify_chuffing_risk(mach_number: float) -> ChuffingRisk:
@@ -82,6 +85,17 @@ class ThieleSmallParameters:
     Accepts either standard datasheet values ``(fs, qts, vas, sd, re)`` or
     explicit ``(qes, qms)`` / mechanical primitives ``(bl, mms, cms, rms)`` and
     derives a self-consistent full parameter set on initialization.
+
+    When more values are supplied than needed, each surplus value is checked
+    against what the other inputs imply (``fs`` against ``mms`` and ``Vas``,
+    ``cms`` against ``Vas``, ``qes`` against ``Bl``, ``qms`` against ``Rms``,
+    ``qts`` against ``qes`` and ``qms``) and a :class:`UserWarning` naming the
+    conflicting values is raised when they disagree by more than
+    ``TS_CONSISTENCY_RTOL`` (10%, loose enough for rounded datasheet figures
+    and for datasheets derived with slightly different air constants). The
+    supplied values are kept as entered, so rounded datasheet figures pass
+    silently while contradictions such as ``fs=45`` with ``mms=0.1`` (which
+    imply ``fs = 17.2 Hz``) are reported.
     """
 
     fs: float
@@ -113,6 +127,11 @@ class ThieleSmallParameters:
             raise ValueError(f"le must be non-negative, got {self.le}")
         if self.xmax_m <= 0:
             raise ValueError(f"xmax_m must be positive, got {self.xmax_m}")
+
+        supplied = {
+            name: getattr(self, name) is not None
+            for name in ("qts", "qes", "qms", "bl", "mms", "cms", "rms")
+        }
 
         omega_s = 2.0 * np.pi * self.fs
 
@@ -164,6 +183,74 @@ class ThieleSmallParameters:
             self.bl = float(np.sqrt(omega_s * self.mms * self.re / self.qes))
         if self.rms is None:
             self.rms = float(omega_s * self.mms / self.qms)
+
+        self._warn_on_inconsistent_inputs(supplied)
+
+    def _warn_on_inconsistent_inputs(self, supplied: dict[str, bool]) -> None:
+        """Warn when a supplied value contradicts what the other inputs imply.
+
+        ``supplied`` marks the optional values the caller passed, recorded
+        before any of them were derived.
+        """
+        assert self.qes is not None and self.qms is not None and self.qts is not None
+        assert self.bl is not None and self.mms is not None
+        assert self.cms is not None and self.rms is not None
+
+        omega_s = 2.0 * np.pi * self.fs
+        conflicts: list[str] = []
+
+        def _compare(name: str, given: float, implied: float, basis: str) -> None:
+            rel = abs(implied - given) / max(abs(given), 1e-300)
+            if rel > TS_CONSISTENCY_RTOL:
+                conflicts.append(
+                    f"{name}={given:.6g}, but {basis} give {name}={implied:.6g} "
+                    f"({rel * 100:.0f}% off, tolerance {TS_CONSISTENCY_RTOL:.0%})"
+                )
+
+        if supplied["mms"]:
+            _compare(
+                "fs (Hz)",
+                self.fs,
+                float(1.0 / (2.0 * np.pi * np.sqrt(self.mms * self.cms))),
+                f"mms={self.mms:.6g} kg and cms={self.cms:.6g} m/N",
+            )
+        if supplied["cms"]:
+            _compare(
+                "cms (m/N)",
+                self.cms,
+                float(self.vas / (self.rho * (self.c**2) * (self.sd**2))),
+                f"vas={self.vas:.6g} m^3, sd={self.sd:.6g} m^2, rho={self.rho:g}, c={self.c:g}",
+            )
+        if supplied["qes"] and supplied["bl"] and self.bl > 0:
+            _compare(
+                "qes",
+                self.qes,
+                float(omega_s * self.mms * self.re / (self.bl**2)),
+                f"bl={self.bl:.6g}, mms={self.mms:.6g} kg, re={self.re:.6g} ohm "
+                f"and fs={self.fs:g} Hz",
+            )
+        if supplied["qms"] and supplied["rms"] and self.rms > 0:
+            _compare(
+                "qms",
+                self.qms,
+                float(omega_s * self.mms / self.rms),
+                f"rms={self.rms:.6g}, mms={self.mms:.6g} kg and fs={self.fs:g} Hz",
+            )
+        if supplied["qts"] and supplied["qes"] and supplied["qms"]:
+            _compare(
+                "qts",
+                self.qts,
+                float((self.qes * self.qms) / (self.qes + self.qms)),
+                f"qes={self.qes:.6g} and qms={self.qms:.6g}",
+            )
+
+        if conflicts:
+            warnings.warn(
+                "Inconsistent Thiele-Small parameters; the supplied values are kept "
+                "as entered:\n  " + "\n  ".join(conflicts),
+                UserWarning,
+                stacklevel=4,
+            )
 
     @classmethod
     def from_driver(
@@ -408,7 +495,14 @@ def design_sealed_box(
 
 @dataclass
 class VentedBoxDesign:
-    """Synthesized 4th-order bass-reflex loudspeaker alignment and port geometry."""
+    """Synthesized 4th-order bass-reflex loudspeaker alignment and port geometry.
+
+    ``vb_m3`` and ``fb_hz`` come from the lossless Thiele-Small alignment
+    tables, while ``f3_hz`` and every predicted response (:meth:`spl_db`,
+    :meth:`impedance_ohms`, ...) include the enclosure leakage ``ql`` and port
+    ``qp`` losses. Losses pull the cutoff up, so ``f3_hz`` exceeds the lossless
+    figure given by :attr:`f3_lossless_hz`.
+    """
 
     ts: ThieleSmallParameters
     alignment: str
@@ -436,6 +530,15 @@ class VentedBoxDesign:
     def port_area_m2(self) -> float:
         """Port cross-sectional area ``S_p`` in m^2."""
         return float(np.pi * (0.5 * self.port_diameter_m) ** 2)
+
+    @property
+    def f3_lossless_hz(self) -> float:
+        """-3 dB cutoff of this ``V_b`` / ``f_B`` with no box or port losses.
+
+        This is the textbook alignment figure (for an exact ``B4`` it equals
+        ``f_s``); :attr:`f3_hz` is the same box with its ``ql`` / ``qp`` losses.
+        """
+        return _vented_f3_hz(replace(self, ql=np.inf, qp=np.inf))
 
     def _solve_circuit(
         self,
@@ -578,6 +681,41 @@ class VentedBoxDesign:
         return np.asarray(spl_ref + gain_db, dtype=np.float64)
 
 
+def _vented_f3_hz(design: VentedBoxDesign) -> float:
+    """Locate the low-frequency -3 dB cutoff of ``design`` below its passband.
+
+    The passband plateau is read from the zero-inductance response so that voice
+    coil rolloff does not lower the reference level.
+    """
+    ts = design.ts
+    f_ref_band = max(400.0, 10.0 * max(ts.fs, design.fb_hz))
+    f_grid = np.geomspace(max(2.0, 0.1 * min(ts.fs, design.fb_hz)), f_ref_band, 1024)
+    ts_no_le = ThieleSmallParameters(
+        fs=ts.fs,
+        vas=ts.vas,
+        sd=ts.sd,
+        re=ts.re,
+        qes=ts.qes,
+        qms=ts.qms,
+        le=0.0,
+        xmax_m=ts.xmax_m,
+        rho=ts.rho,
+        c=ts.c,
+    )
+    spl_curve = replace(design, ts=ts_no_le).spl_db(f_grid, voltage=2.83)
+    target_db = float(spl_curve[-1]) - 3.0
+
+    # Walk downward from high frequency to find -3 dB roll-off crossing
+    f3 = design.fb_hz
+    for idx in range(len(f_grid) - 1, 0, -1):
+        if spl_curve[idx] >= target_db and spl_curve[idx - 1] < target_db:
+            y0, y1 = spl_curve[idx - 1], spl_curve[idx]
+            frac = 0.0 if abs(y1 - y0) < 1e-12 else (target_db - y0) / (y1 - y0)
+            f3 = float(f_grid[idx - 1] + frac * (f_grid[idx] - f_grid[idx - 1]))
+            break
+    return f3
+
+
 def _synthesize_vented_alignment(
     qts: float,
     alignment: VentedAlignment,
@@ -633,6 +771,15 @@ def design_vented_box(
     ``max_port_air_speed_m_s`` (~17 m/s, Mach 0.05) at ``target_spl_db`` (1 m,
     half-space), physical end-corrected port length ``L_p``, and half-wave organ
     pipe resonance ``f_pipe = c / (2 * L_eff)``.
+
+    ``V_b`` and ``f_B`` come from the classical lossless alignment tables, but
+    the reported ``f3_hz`` and every predicted response include the box leakage
+    loss ``ql`` and port loss ``qp`` (defaults 7 and 60, typical of a real
+    enclosure). Losses pull the cutoff up: the B4 driver with ``f_s = 45 Hz``
+    reports ``f3`` of about 52 Hz with the defaults against 45 Hz lossless.
+    Pass ``ql=np.inf, qp=np.inf`` for the textbook response, or read
+    :attr:`VentedBoxDesign.f3_lossless_hz` for the lossless cutoff of the same
+    box; the design records both ``ql`` and ``qp``.
     """
     assert ts.qts is not None
     alpha_auto, h_auto = _synthesize_vented_alignment(ts.qts, alignment)
@@ -707,52 +854,8 @@ def design_vented_box(
         qp=qp,
     )
 
-    # Evaluate zero-inductance passband plateau to locate exact low-frequency -3 dB cutoff
-    f_ref_band = max(400.0, 10.0 * max(ts.fs, fb))
-    f_grid = np.geomspace(max(2.0, 0.1 * min(ts.fs, fb)), f_ref_band, 1024)
-    ts_no_le = ThieleSmallParameters(
-        fs=ts.fs,
-        vas=ts.vas,
-        sd=ts.sd,
-        re=ts.re,
-        qes=ts.qes,
-        qms=ts.qms,
-        le=0.0,
-        xmax_m=ts.xmax_m,
-        rho=ts.rho,
-        c=ts.c,
-    )
-    probe_design = VentedBoxDesign(
-        ts=ts_no_le,
-        alignment=design.alignment,
-        vb_m3=design.vb_m3,
-        fb_hz=design.fb_hz,
-        f3_hz=design.f3_hz,
-        alpha=design.alpha,
-        h=design.h,
-        port_diameter_m=design.port_diameter_m,
-        port_length_m=design.port_length_m,
-        effective_port_length_m=design.effective_port_length_m,
-        end_correction_m=design.end_correction_m,
-        min_port_diameter_m=design.min_port_diameter_m,
-        port_organ_freq_hz=design.port_organ_freq_hz,
-        end_correction_mode=design.end_correction_mode,
-        ql=design.ql,
-        qp=design.qp,
-    )
-    spl_curve = probe_design.spl_db(f_grid, voltage=2.83)
-    passband_db = float(spl_curve[-1])
-    target_db = passband_db - 3.0
-
-    # Walk downward from high frequency to find -3 dB roll-off crossing
-    f3 = fb
-    for idx in range(len(f_grid) - 1, 0, -1):
-        if spl_curve[idx] >= target_db and spl_curve[idx - 1] < target_db:
-            y0, y1 = spl_curve[idx - 1], spl_curve[idx]
-            frac = 0.0 if abs(y1 - y0) < 1e-12 else (target_db - y0) / (y1 - y0)
-            f3 = float(f_grid[idx - 1] + frac * (f_grid[idx] - f_grid[idx - 1]))
-            break
-    design.f3_hz = f3
+    # Exact -3 dB cutoff (with the design's ql / qp losses) from the zero-inductance passband plateau
+    design.f3_hz = _vented_f3_hz(design)
     return design
 
 
