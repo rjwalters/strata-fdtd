@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 9 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 9 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ### Step 2: Add Pre-Merge Comment
 
@@ -304,3 +304,141 @@ if [[ "$MERGED_TITLE" =~ ^chore\(loom\):\ resync\ installed\ Loom\ to\ v([0-9]+\
   done < <(gh pr list --state open --limit 100 --json number,title --jq '.[] | [.number, .title] | @tsv' 2>/dev/null)
 fi
 ```
+
+### Step 4: Issue closure is the daemon's; Champion only reads (#14905)
+
+**Champion no longer closes, reopens, or holds a linked issue.** The daemon's
+merge-observation pass (`loom-daemon`, `claim_reconciliation/pass_loop/merge_observation.rs`,
+#14902) does all of it, for **any** merge — this one, a queue merge, or one made
+on the forge — from a record pinned under `.loom/state/merge-bookkeeping/pr-<N>.json`,
+within one reconciliation tick: the **Out-of-Band Acceptance-Criteria Gate**
+below; the negated-reference reopen (#1057), only for an issue **this** merge
+closed (#8942); the belt-and-suspenders close of a linked issue that is still
+open; and the partial-increment reset, branch-derived close and closed-issue
+strip that `merge-pr.sh` used to run, in their original order.
+
+Do not duplicate any of it here. A second writer would race the daemon's
+once-per-merge comment dedupe and its reopened-after-merge check.
+
+**Before unblocking dependents, check which linked issues are ready.** GitHub can
+already show an issue as closed while the daemon still has to reopen it for
+unverified acceptance criteria or a negated-only reference (#1057). Read the
+merged PR and its merge commit once, then check each target before Step 5.
+
+```bash
+PR_NUMBER=$1
+
+# `champion.outOfBandAcGate` (#12703): only an explicit boolean `false` turns the
+# gate off; absent, unreadable, a missing verb or any non-boolean value keeps it ON.
+ac_gate_enabled() {
+  local out
+  command -v loom-daemon >/dev/null 2>&1 || return 0
+  out=$(loom-daemon config get champion.outOfBandAcGate --json 2>/dev/null) || return 0
+  printf '%s' "$out" | jq -e '.found == true and .value == false' >/dev/null 2>&1 && return 1
+  return 0
+}
+
+source "$(git rev-parse --show-toplevel)/.loom/scripts/lib/forge-helpers.sh"
+forge_detect
+LINKED_ISSUES=$(forge_pr_close_targets "$PR_NUMBER")
+[ -z "$LINKED_ISSUES" ] && { echo "No linked issues found in PR body"; exit 0; }
+
+READY_TO_UNBLOCK=""
+# A failed read leaves the readiness list empty. An empty PR body is valid:
+# the squash commit alone can say "does not fix #N".
+REPO=$(forge_get_repo_nwo) || exit 1
+PR_JSON=$(forge_get_pr "$REPO" "$PR_NUMBER") || exit 1
+HEAD_SHA=$(jq -er '.head.sha | strings | select(length > 0)' <<<"$PR_JSON") || exit 1
+MERGE_SHA=$(jq -er 'select(.merged == true) | .merge_commit_sha | strings | select(length > 0)' <<<"$PR_JSON") || exit 1
+PR_BODY=$(jq -er '(.body // "") | strings' <<<"$PR_JSON") || exit 1
+if [ "$FORGE_TYPE" = gitea ]; then
+  COMMIT_JSON=$(gitea_api GET "repos/$REPO/git/commits/$MERGE_SHA") || exit 1
+else
+  COMMIT_JSON=$(gh api "repos/$REPO/commits/$MERGE_SHA") || exit 1
+fi
+MERGE_MESSAGE=$(jq -er '.commit.message | strings' <<<"$COMMIT_JSON") || exit 1
+
+for issue in $LINKED_ISSUES; do
+  REF_RC=0
+  loom-daemon merge-pr-refs has-unnegated-closing-ref --issue "$issue" <<<"$PR_BODY"$'\n'"$MERGE_MESSAGE" || REF_RC=$?
+  # 3 means no textual match, e.g. a Development sidebar link. Only a
+  # readable, non-negated target may use GitHub's current CLOSED state.
+  case "$REF_RC" in 0|3) ;; *) continue ;; esac
+  if ac_gate_enabled; then
+    # Read-only classifier. 0 CLEAR / 10 NO-AC / 11 SATISFIED pass; 12 UNVERIFIED,
+    # 13 STALE-MARKER and 1 ERROR do NOT ("could not run" is not "criteria met").
+    AC_RC=0
+    ./.loom/scripts/classify-ac-verification.sh --issue "$issue" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" >/dev/null || AC_RC=$?
+    case "$AC_RC" in 0|10|11) ;; *) echo "Issue #$issue: AC gate not cleared (exit $AC_RC) — NOT unblocking dependents (the daemon holds on 12/13; on 1 it defers and retries)"; continue ;; esac
+  fi
+  # Read the live state for this unblocking decision.
+  if [ "$(forge_get_issue_state "$REPO" "$issue")" = "CLOSED" ]; then READY_TO_UNBLOCK="$READY_TO_UNBLOCK $issue"; fi
+done
+# Step 5 runs only for $READY_TO_UNBLOCK. An issue still OPEN or skipped above is
+# picked up on a later pass, once the daemon has finished with it or a human has
+# cleared the hold.
+```
+
+#### Out-of-Band Acceptance-Criteria Gate (#6883)
+
+Some acceptance criteria cannot be checked by CI: they ask for a live or
+scheduled run, or an observation over time. A merged, green PR is then **not**
+sufficient evidence for that line, and the linked issue must not stay closed
+until someone attests the step. The full contract — the phrase vocabulary, its
+exemptions, and the hold — is
+`out-of-band-ac-gate.md` (workspace `.loom/docs/out-of-band-ac-gate.md`)
+(source: `defaults/docs/out-of-band-ac-gate.md`). What Champion itself must
+know:
+
+**Per-repo switch: `champion.outOfBandAcGate` (#12703).** Boolean, **absent =
+`true`**. A repo that tests on its live deployment and does not want a human
+hold waiting on a confirmation of a real run sets it `false` through the normal
+config tiers (same resolution as `champion.standingAuthorizations`; first use
+case: 2AMLogic/loom-ui). Only an explicit boolean `false` disables the gate;
+absent, unreadable, a missing `loom-daemon config` verb or a non-boolean value
+(including the string `"false"`) leaves it on. `ac_gate_enabled` in Step 4's
+block above reads it.
+
+**The gate is mechanical.** `./.loom/scripts/classify-ac-verification.sh`
+reads the linked issue's acceptance-criteria checklist (task-list items under a
+heading containing "acceptance criteria"), classifies each item against a fixed
+phrase vocabulary — never judgment — and looks for an evidence marker. Its
+exit codes mean: `0` CLEAR, `10` NO-AC, `11` SATISFIED, `12` UNVERIFIED,
+`13` STALE-MARKER, `1` ERROR. Do not extend the vocabulary to chase semantic
+cases: a broader list would still miss the next phrasing while flagging
+ordinary prose.
+
+**The evidence marker: `<!-- loom:ac-verified sha=<head> -->`.** It answers
+"was the out-of-band step actually performed, and against which tree".
+
+- **Who posts it**: whoever performed the step — the Builder, the operator, or
+  the Judge who witnessed a recorded live run — and it counts only from a
+  **trusted author** (#9548: an outsider's marker is prose). Champion does not
+  post it.
+- **Where**: a comment on the linked issue or the PR, or the PR body when the
+  PR's author is trusted. **Form**: the full HTML-comment shape with a **hex**
+  SHA of 7–40 characters. A checked `- [x]` box is classified exactly like an
+  unchecked one; only the marker satisfies this gate.
+- **What it must accompany**: prose saying what was run and what was observed.
+  **Do not stamp it for a step you did not perform.**
+- **SHA binding**: the marker satisfies the gate only when its SHA is the PR's
+  merged `headRefOid` (abbreviation-tolerant). A marker naming a different tree
+  is `STALE-MARKER` (exit `13`) and holds like no marker at all.
+
+**Champion only reads.** Since #14905 the **daemon** performs the hold (the
+merge-observation pass named in Step 4): on exit `12` or `13` it posts one
+`<!-- champion:ac-hold pr=<N> sha=<head> -->` notice per `(PR, head)` first,
+then reopens the issue if GitHub's `Closes #N` linkage closed it, then adds
+`loom:operator`. The PR stays merged: this gate is about the issue's state,
+never about reversing a merge. **No notice, no hold.** Exit `1` (ERROR) is no
+verdict: the issue stays as found and a later tick retries. Step 4's read-only check
+withholds dependent unblocking on anything but `0`/`10`/`11`; that is
+withholding, not holding, and it never reopens or labels anything.
+
+**A clear result is not an all-clear.** The signal is a fixed phrase
+vocabulary over an AC checklist, so it cannot see an out-of-band requirement
+stated only in the issue's prose, one phrased in unanticipated vocabulary, or
+a criterion that is CI-checkable as written but whose test fabricates the
+external payload it asserts on — that last one is Judge's "circular fixture"
+smell (`judge-reference.md`), and the two mechanisms are complements, not
+substitutes.

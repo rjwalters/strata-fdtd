@@ -35,6 +35,8 @@ recovery. Nonprivate escape flags and `LOOM_CODEX_NO_EXEC` previews are unchange
 - [Mutable-role admission (issue #8787)](#mutable-role-admission-issue-8787)
 - [Durable state and recovery](#durable-state-and-recovery)
 - [Standing authorizations in a seat (#17695)](#standing-authorizations-in-a-seat-17695)
+- [Verdict locks and writer identity in a seat (#17921)](#verdict-locks-and-writer-identity-in-a-seat-17921)
+- [Renewing a job's GitHub token (#17933)](#renewing-a-jobs-github-token-17933)
 - [Rebinding a registration after a repository transfer](#rebinding-a-registration-after-a-repository-transfer)
 - [Credential-free integration evidence](#credential-free-integration-evidence)
 <!-- toc:end -->
@@ -246,6 +248,85 @@ remove the registration of one whose directory is gone (`git worktree remove
 checkout it stopped at. Directories under `work/` that are not Git
 repositories — role scratch — are not worktrees and never affect the listing.
 
+Preparation itself steps over an unlocked registration whose directory is
+confirmed missing (#17940); a lookup that fails any other way refuses, naming
+the path. It never removes the registration. Two cases still refuse: a locked
+record, and a detached HEAD carrying unpublished commits. `session attach` is
+rejected for private seats and `session job` prepares before running, so each
+refusal quotes a `docker exec <container> git ...` command that selects the
+affected clone. Neither removes the registration, whose reflog may be all that
+holds earlier work.
+
+### A clone that refuses or fails (#17868)
+
+`accounts session recover <account>` asks every registered clone of the
+account in turn: the primary at `/workspace/repo`, then each additional clone
+at `work/<slug>`. A clone that refuses — the worker's own refusal, such as a
+Git read that fails inside a damaged clone — or whose exec fails (an image
+that does not answer the protocol, an unusable reply) no longer ends the walk
+with one error that names nothing:
+
+- recovery still reports the other clones. After a failure it continues branch
+  actions only if the running worker confirms it checks the clone's identity.
+  If the Docker client lost the exec, the host also checks that the same
+  container is running and idle before sending another publish or discard;
+- the failed clone is named by repository and clone path with its cause —
+  `alice: clone <repository> at <path> could not be recovered: <error>` — and
+  the command exits non-zero (`N clone(s) could not be recovered`). `--json`
+  prints the whole report with a `failed` array beside `clones` (except for
+  a refused `--discard --worktree` check, below);
+- a failed clone is never taken for clean or done: a scoped action that acted
+  nowhere in the clones that answered is reported as that failure, not as
+  "no clone has unpublished commits on the named branches".
+
+`--discard --worktree <path>` keeps its guarantee: when any clone cannot say
+what it owns, nothing is removed. Every clone is still asked, so one run names
+each that refused. That refusal is the command's error on stderr; no report is
+printed, so under `--json` stdout is empty. If a clone first fails after that check, while removals are
+running, no further removal is issued: the remaining clones are only listed,
+and each path left in place is reported (`withheld` under `--json`).
+
+Do not repeat a partly completed command as it was: a path already removed is no
+longer owned by any clone, so the check above refuses the whole request. A clone
+that failed may also have removed paths it could not report. List again, inspect
+each failed clone, and name only paths that still exist and should be removed.
+
+Updating the host leaves the running session image in place. With an older
+image, the host reports an unverified “not cloned” answer as a failure with
+the repository and path. Other clones' listings and completed actions still
+appear in the report. The host uses a fixed message for legacy refusals.
+Worktree removal requires confirmed ownership from every clone.
+
+On a current image, the worker checks the clone's `origin` against its
+registration before reading its branches. Publishing also requires that
+repository to be its only push destination. On an older image, branch
+actions up to the first failure use the worker's existing checks. After a
+failure, if the host cannot confirm support for the origin checks or cannot
+prove the seat idle after a lost exec, it only lists the remaining clones.
+The report names each repository whose branch action was withheld
+(`withheld_branch_actions` in JSON). Check the session image, wait for the
+seat to be idle and review the listing before retrying.
+
+A clone is read only when its location and its `.git` are real directories with
+no symlinks in the Git metadata, and Git resolves it to itself; anything else is
+a failure of that clone. Causes stay fixed and non-secret, never Git's stderr
+(#17224); a Git failure in a clone's own reads now names the clone it stopped
+in, as one inside a linked checkout already named that checkout.
+
+A registered clone directory that exists and is not empty but holds no `.git`
+directory is reported by path as **not a Git repository**, not as "not cloned
+yet". Nothing in it is read, changed or removed: inspect it by hand on the host
+(`docker exec <container> ls -la <clone path>`; private sessions refuse
+`session attach`) and move it aside once its contents are accounted for. A
+clone the account never materialized — a confirmed absent location, or an empty
+directory — still reports as not cloned. A location that cannot be inspected
+(permission denied, for example) is a failure of that clone, not an absent one.
+
+The clone-named refusals and the not-a-Git-repository report come from the
+daemon inside the session container, so they need a current session image
+(`docker exec <container> loom-daemon --version`); the full report, the clone
+naming and the non-zero exit are the host daemon's.
+
 ### An unwritable seat temp directory (`seat_temp_unwritable`)
 
 Preparation refuses with a message starting `seat_temp_unwritable:` when the
@@ -291,7 +372,23 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   `autonomous.worktreeReaper.scratchReclaim.maxAgeHours`, reaps a linked
   worktree only when it is clean, fully published, unlocked, in-volume, and
   its branch has a confirmed **merged** PR at that exact tip past
-  `autonomous.worktreeReaper.gracePeriodSecs`. A **detached** checkout is a
+  `autonomous.worktreeReaper.gracePeriodSecs`. A checkout on its branch at
+  an **earlier commit** of that merged PR goes too, past the same grace
+  (#17893): the forge names the PR's final head (`head.sha`, for a PR whose
+  head branch, head repository and base repository are the checkout's
+  branch and the clone's verified repository), and Git must prove in the
+  clone that the head's history reaches the checked-out commit
+  (`merge-base --is-ancestor`, replace refs and grafts ignored, nothing
+  fetched). A commit the merged head does not reach stays as
+  `commit not in the merged PR's history`, published elsewhere or not; a
+  head the clone does not hold (a partial clone is not allowed to fetch it
+  to answer), one that is missing or not an object ID, or a history Git
+  cannot walk — including a shallow clone that does not show the commit —
+  stays as `PR status unknown (…)` naming which, and the
+  pass goes on to the next checkout. An open PR on the branch still wins
+  over the earlier merge. A branch with several merged PRs is cleared by
+  any one of them that is past grace by its own merge time and reaches the
+  commit. A **detached** checkout is a
   candidate only when Loom's own review helper made it: `pr-worktree.sh`
   writes a `.loom-managed` marker naming the PR, and the pass asks the forge
   for that PR **by number** — which still answers once the merge or a
@@ -428,6 +525,21 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   Git repository (<path>)`; a directory the search cannot read keeps it as
   `nested Git repository check incomplete (<path>: <error>)`. The path is
   relative to the clone.
+- **Idle Cargo output** (#17678). The same pass frees `.fingerprint`, `build`,
+  `deps` and `incremental` under `target/debug` and `target/release` of a
+  checkout it keeps, a clone's own or a linked worktree. Everything else in
+  `target/` stays, notes and finished binaries included; a file saved inside
+  one of those four folders goes with it. It applies only when Git resolves
+  the checkout to that exact directory, ignores `target/` as a whole, and
+  neither tracks nor reports anything there, so freeing it cannot make a dirty
+  checkout look clean. `target` must also be a real directory with the
+  `CACHEDIR.TAG` Cargo writes, hold no Git metadata or registered checkout,
+  be past the scratch age floor, and be used by no process; the checkout must
+  be unlocked and idle. Any failed or unanswered question keeps it, with the
+  reason in the reclaim pass's preserved list. Each freed target is one
+  `reaper.removal` span (`kind = "target"`, path `<checkout>/target`) and is
+  counted with scratch. Other target names, `target/<triple>/`, and the shared
+  `/workspace/cache/target` are left alone.
 - **Whole idle clone removal** (#16145). An additional clone whose tree an
   earlier pass evicted (`.git/info/loom-tree-evicted` still present) and whose
   last preparation is older still — at least
@@ -680,6 +792,90 @@ says so at the start of the session's log. A hand-run `session-exec host` into a
 seat, outside a job, is passed nothing either.
 
 Other config keys read inside a seat still come from the clone's own tiers.
+
+## Verdict locks and writer identity in a seat (#17921)
+
+A seat is created `--read-only`, so its `$HOME` is the image's and the default
+root of the per-PR verdict lock (`~/.loom/locks/post-verdict`) can never be
+created there. On 2026-12-26 a granted Doctor step pushed its repair, lost
+`forge doctor-handback` to `lock unavailable`, and the PR kept no receipt of
+the pushed head. Two things are provisioned for a seat now:
+
+- **The lock root.** The launcher sets
+  `LOOM_VERDICT_LOCK_DIR=/workspace/cache/verdict-locks` at container create,
+  on the seat's cache volume. The lock domain is the seat: one account lease
+  admits one job at a time, and every process of that job — a Judge's
+  `post-verdict.sh`, a Doctor's hand-back — resolves the same path. The
+  directory outlives the container, and a lock a killed process leaves behind
+  is reaped by the writers' own 300 s stale timeout. An unusable root is still
+  refused, never relocated (#14617).
+- **The writer identity.** When publishing a writer token, the host records its
+  SHA-256 digest with the App ID and owner in the same atomic `identity.json`
+  write. At dispatch it compares that digest to the exact token captured for
+  the job. A match lets the host pass the corresponding roster writer's slug
+  as `LOOM_DISPATCHED_WRITER_SLUG` on the job's exec. Only the variable name
+  appears in argv. An ambient token, a sidecar from a different rotation, or
+  a legacy sidecar without the digest leaves the job's identity unknown.
+  The next writer publication supplies the digest on upgraded hosts.
+  The mint itself selects the writer once, so the reported App ID is the one
+  that signed for the token. A slug is passed only when a single config tier
+  names it together with that App ID and its `privateKeyPath`. A slug left
+  over from a lower tier after a higher tier replaced `appId` (or one set only
+  by `LOOM_GITHUB_APP_SLUG`) leaves the identity unknown.
+
+The seat accepts that slug for the checkout named by `LOOM_PRIVATE_CLONE`
+and its linked worktrees. A sibling checkout or a job without a proved slug
+has an unknown self login even when its repository config names a writer.
+`forge identities --json` reports the result in `selfLogin`. Fleet agents
+share their writer login, so their leases distinguish concurrent Doctors.
+
+The host daemon and the seat image can differ in age:
+
+| Host | Image | What happens |
+|---|---|---|
+| new | new | The seat gets the lock root and, when proved, its writer login. |
+| new | old | A container the new host (re)created carries the lock root, and the old image already honours the variable. The old image ignores the dispatched writer slug. |
+| old | new | Nothing is passed as the writer. The image honours `LOOM_VERDICT_LOCK_DIR`, but a container the old host created does not carry it, so the hand-back is refused until a new host recreates the seat. |
+| old | old | As before this change. |
+
+## Renewing a job's GitHub token (#17933)
+
+A job starts with an installation token in `GH_TOKEN`, which lasts about an
+hour. While a leased job runs, dispatched or started with `accounts session
+job`, the host process that holds its lease keeps it supplied:
+
+1. Once the job's token has under 30 minutes left, the host looks each minute
+   for a newer token from the daemon's refresh ticks. It must be bound to the
+   same owner and the same App as the first one.
+2. It sends that token to the container with `docker exec … private-workspace
+   renew-token`. Only a variable name is in argv.
+3. The seat writes it to `/tmp/loom-job-token-<id>/token` (directory `0700`,
+   file `0600`, on the container's tmpfs, never the volume).
+4. Every `loom-daemon` process starts by taking the token from that file in
+   place of the job's earlier one. The `gh` front and git's credential helper
+   are such processes, so the next `gh` or `git push` uses it with no restart.
+
+The session's supervisor removes the directory when the job's processes are
+gone, and renewals stop when the exec returns or the lease record is no longer
+this job's. A renewal never creates the directory, so one that arrives late
+writes nothing. A supervisor that was killed leaves the directory until the
+next job on the seat starts, which removes it before the job runs. Inside the
+container the file is readable by the job's own user, like the job's
+environment.
+
+If a renewal fails, the job keeps its token until it expires and the session
+log says why, once per cause: `private session: GitHub token for <owner> not
+renewed (<reason>)`.
+
+Not renewed: a `GH_TOKEN` or `GITHUB_TOKEN` forwarded from the host process's
+own environment, a token without a bound sidecar, other forges, an exec without
+a lease, and a process that calls `/usr/bin/gh` directly or runs with
+`LOOM_GH_SHIM=0`. A seat whose image predates this keeps today's behavior, and
+the log says to recreate it. The `job_token_renewal` field of `private-workspace
+capabilities` marks an image that has this: when a delivery fails, a readable
+report without the field means an old image, and no readable report means the
+host tries again. An image older than `capabilities` itself never gives a
+report, so there the host tries each minute and logs the failure once.
 
 ## Rebinding a registration after a repository transfer
 

@@ -52,6 +52,9 @@
 #
 # - The private key is read only by `openssl` (as a `-sign` keyfile argument);
 #   this script never echoes, greps, or logs its contents.
+# - The JWT reaches `curl` through `--config` and the installation token
+#   reaches `jq` on stdin: neither is ever a process argument (#10463,
+#   #17969).
 # - Minted tokens are cached to disk at `0600` (owner read/write only),
 #   directory `0700`.
 # - No function in this file ever writes a token, JWT, or key material to
@@ -64,6 +67,11 @@
 #   ./github-app-token.sh status                 # cheap, no network
 #   ./github-app-token.sh get-token OWNER/REPO    # mints/reuses a token
 #   ./github-app-token.sh get-token --force OWNER/REPO   # ignores the cache
+#   ./github-app-token.sh cached-token OWNER/REPO  # the reusable cached token
+#                                     # or an error; no network, never a mint.
+#                                     # A subcommand, not a flag: a copy older
+#                                     # than #17932 refuses it (exit 64), where
+#                                     # it would ignore a flag and mint.
 #   ./github-app-token.sh scoped-token OWNER/REPO  # narrow mint: one repo,
 #                                                  # Contents read, evidence
 #                                                  # paired (#14716); never
@@ -300,7 +308,12 @@ _github_app_b64url_decode_to_file() {
 # out, inside GitHub's 10-minute ceiling with headroom for the request
 # round-trip.
 github_app_jwt() {
-  github_app_configured "$_GH_APP_OWNER" || return $?
+  # Sign with the App the caller already selected. Resolving again here could
+  # pick a rotated writer between the cache lookup and the mint, and report one
+  # App's id with another App's token (#17921).
+  if [[ -z "$_GH_APP_ID" || -z "$_GH_APP_KEY_PATH" ]]; then
+    github_app_configured "$_GH_APP_OWNER" || return $?
+  fi
 
   local now iat exp header payload header_b64 payload_b64 signing_input signature_b64
   now=$(date +%s)
@@ -364,13 +377,15 @@ _github_app_installation_cache_path() {
 # atomically writes the token cache file at 0600. Uses a temp file + rename
 # (same pattern as every other Loom bookkeeping writer) so a concurrent
 # reader never observes a torn file.
+# The token reaches jq on stdin (`printf` is a builtin), never as an
+# argument, so no process's argv (/proc/<pid>/cmdline) carries it (#17969).
 _github_app_write_cache() {
   local installation_id="$1" token="$2" expires_at="$3"
   local path tmp
   path="$(_github_app_cache_path "$installation_id")"
   tmp="${path}.tmp.$$"
-  jq -cn --arg token "$token" --arg expires_at "$expires_at" --arg installation_id "$installation_id" \
-    '{token: $token, expires_at: $expires_at, installation_id: $installation_id}' > "$tmp"
+  printf '%s' "$token" | jq -Rsc --arg expires_at "$expires_at" --arg installation_id "$installation_id" \
+    '{token: ., expires_at: $expires_at, installation_id: $installation_id}' > "$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$path"
 }
@@ -531,7 +546,7 @@ _gh_app_emit_unconfigured() {
   jq -cn --arg status "$status" --arg message "$_GH_APP_LAST_ERROR" '{status:$status, message:$message}'
 }
 
-# github_app_get_token <owner/repo> [force] -> echoes a valid installation
+# github_app_get_token <owner/repo> [force] [cached_only] -> echoes a valid installation
 # token on stdout, minting or reusing the cache as needed. On success also sets
 # GITHUB_APP_INSTALLATION_ID and GITHUB_APP_TOKEN_EXPIRES_AT (non-secret).
 # Returns 1 (with $_GH_APP_LAST_ERROR set) on any failure -- callers MUST
@@ -551,8 +566,10 @@ _gh_app_emit_unconfigured() {
 # API round-trip. The freshly minted token overwrites the cache, so the
 # recovery is shared with every later caller on this host rather than being
 # re-paid per call site.
+#
+# A non-empty `cached_only` fails where it would use the network (#17932).
 github_app_get_token() {
-  local nwo="$1" force="${2:-}"
+  local nwo="$1" force="${2:-}" cached_only="${3:-}"
   local owner="${nwo%%/*}"
   if [[ -z "$owner" || "$owner" == "$nwo" ]]; then
     # Keep the legacy ordering: an unconfigured host reports "not configured".
@@ -569,6 +586,10 @@ github_app_get_token() {
   # junk from an older build) is non-empty, so a bare `-z` test would keep
   # reusing it forever. Re-resolving self-heals such hosts.
   if [[ ! "$installation_id" =~ ^[0-9]+$ ]]; then
+    if [[ -n "$cached_only" ]]; then
+      _GH_APP_LAST_ERROR="no cached installation token for ${owner}"
+      return 1
+    fi
     captured=$(_gh_app_capture _github_app_api_get_installation "$nwo")
     if [[ "${captured##*$'\n'}" != ok ]]; then
       _GH_APP_LAST_ERROR="${captured#*$'\n'err$'\n'}"
@@ -593,6 +614,11 @@ github_app_get_token() {
       echo "$token"
       return 0
     fi
+  fi
+
+  if [[ -n "$cached_only" ]]; then
+    _GH_APP_LAST_ERROR="no reusable cached installation token for ${owner}"
+    return 1
   fi
 
   local mint_resp
@@ -662,7 +688,11 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
         _gh_app_emit_unconfigured "$_gh_app_cfg_rc"
       fi
       ;;
-    get-token)
+    get-token | cached-token)
+      _gh_app_cached_only=""
+      if [[ "$_gh_app_cmd" == cached-token ]]; then
+        _gh_app_cached_only="cached-only"
+      fi
       shift || true
       # `--force` may appear before or after the owner/repo argument (#6074).
       _gh_app_force=""
@@ -701,8 +731,10 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
       # `$( )` would kill the error variable again and the envelope would
       # report an empty message (#14680 review).
       _gh_app_out=$(
-        if github_app_get_token "$_nwo" "$_gh_app_force"; then
-          printf '%s\n%s\nok' "$GITHUB_APP_INSTALLATION_ID" "$GITHUB_APP_TOKEN_EXPIRES_AT"
+        if github_app_get_token "$_nwo" "$_gh_app_force" "$_gh_app_cached_only"; then
+          # The App id is read HERE, from the selection that minted: the
+          # parent shell's own resolve may name an earlier writer (#17921).
+          printf '%s\n%s\n%s\nok' "$GITHUB_APP_INSTALLATION_ID" "$_GH_APP_ID" "$GITHUB_APP_TOKEN_EXPIRES_AT"
         else
           printf 'err\n%s' "$_GH_APP_LAST_ERROR"
         fi
@@ -711,11 +743,14 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
         _gh_app_token="${_gh_app_out%%$'\n'*}"
         _gh_app_rest="${_gh_app_out#*$'\n'}"
         _gh_app_installation_id="${_gh_app_rest%%$'\n'*}"
+        _gh_app_rest="${_gh_app_rest#*$'\n'}"
+        _gh_app_app_id="${_gh_app_rest%%$'\n'*}"
         _gh_app_expires_at="${_gh_app_rest#*$'\n'}"
         _gh_app_expires_at="${_gh_app_expires_at%$'\n'ok}"
-        jq -cn --arg token "$_gh_app_token" --arg installation_id "$_gh_app_installation_id" \
-          --arg app_id "$_GH_APP_ID" --arg expires_at "$_gh_app_expires_at" \
-          '{status:"ok", token:$token, installation_id:$installation_id, app_id:$app_id, expires_at:$expires_at}'
+        # The token reaches jq on stdin, never as an argument (#17969).
+        printf '%s' "$_gh_app_token" | jq -Rsc --arg installation_id "$_gh_app_installation_id" \
+          --arg app_id "$_gh_app_app_id" --arg expires_at "$_gh_app_expires_at" \
+          '{status:"ok", token: ., installation_id:$installation_id, app_id:$app_id, expires_at:$expires_at}'
       else
         jq -cn --arg message "${_gh_app_out#err$'\n'}" '{status:"error", message:$message}'
       fi
@@ -768,7 +803,7 @@ if [[ "${BASH_SOURCE[0]:-$0}" == "${0}" ]]; then
           '{status:"error", message:("scoped mint response for installation " + $installation_id + " did not include a token and repository ids")}'
       ;;
     *)
-      echo "Usage: github-app-token.sh {status|get-token [--force] OWNER/REPO|scoped-token OWNER/REPO}" >&2
+      echo "Usage: github-app-token.sh {status|get-token [--force] OWNER/REPO|cached-token OWNER/REPO|scoped-token OWNER/REPO}" >&2
       exit 64
       ;;
   esac

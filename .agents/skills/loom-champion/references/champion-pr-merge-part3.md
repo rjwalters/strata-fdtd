@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 3 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 3 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ```bash
 PR_NUMBER=<number>
@@ -599,63 +599,48 @@ closed. Everything else is unchanged: the other `merge-risk` axes, `critical-fil
 `judge-approval`, `ci-green` and the ratification hold still run, a standing-authorization class
 still cannot waive the kept set, and `KEPT_SET_PATTERNS` stays hardcoded (no config key).
 
-It is eligible only when **all** hold, each read live in this pass:
+The rules live once in `loom-daemon forge resync-waiver`. Its result decides eligibility, and its
+`RESYNC_WAIVER_REASON` names the first rule a PR fails; explain a hold with that reason, not with
+your own reading of the files. The PR title fixes which of two kinds is proved, and nothing else
+the PR carries can name another proof source:
 
-- the PR title is `chore(loom): resync installed Loom to v<X.Y.Z>`, or, for the Repo Skills
-  variant (#13435, operator ruling 2026-11-01), `Bump Repo Skills <from> -> <X.Y.Z>` /
-  `chore(repo-skills): ... v<X.Y.Z>`. The Repo Skills variant runs the same rule against the
-  canonical Repo Skills release source `2AMLogic/repo` (#17470). The proof source is fixed by
-  the PR's kind: nothing the PR itself carries — its title, its files, its install metadata —
-  can name another, and a rollout whose base still links the previous owner's name is read
-  from `2AMLogic/repo` alone, its tag and its file evidence alike. Its install set is
-  `.claude/skills/repo/`, `.claude/commands/repo/`, `.agents/skills/repo*`,
-  `.claude/settings.json`, `.gitignore`, `CLAUDE.md`; metadata
-  `.claude/skills/repo/install-metadata.json` `version`; tag `refs/tags/v<X.Y.Z>` in
-  `2AMLogic/repo`; kept-set files map through `install.sh`'s copy lines
-  (`.claude/skills/repo/hooks/X` <- `hooks/repo/X`, `.claude/skills/repo/scripts/X` <-
-  `scripts/repo/X`, `.claude/commands/repo/X` <- `commands/repo/X`) and, for the reference
-  guides, the fenced lines after this list (#17467). A file the installer
-  renders (a `{{PLACEHOLDER}}` substituted on copy) never byte-matches and holds.
-  `.claude/settings.json` has no upstream counterpart, so a bump that changes it holds, which
-  keeps the Repo Skills guard-wiring PRs held;
-- every changed file is under `.loom/`, `.claude/` or `.agents/skills/`, or is one of the two
-  co-owned files a resync rewrites through a managed block, `.github/labels.yml` and `.gitignore`,
-  which the next bullet proves on their diff instead (#16325). A merge-gate path (the
-  daemon's `GATE` list: `champion*`, `judge*`, `merge-pr.sh`, `merge_pr*`, `verdict*`,
-  comment-trust files, `config.json`) is no longer refused outright: it is byte-checked like any
-  kept-set file, and when any gate path is among the changed files the tag must additionally be a
-  published, non-draft release upstream — fail closed if the release cannot be read (operator
-  ruling 2026-11-17, #13982). The gate never waives a change to itself (#12945): a gate file that
-  differs from the tag by even one byte, has no upstream counterpart, or is renamed or removed,
-  holds. A file under `.loom/scripts/tests/` (name and previous name both) is not a gate path,
-  since no merge path sources it: it is compared byte-for-byte like any kept-set file (#13486).
-  The Repo Skills variant keeps refusing gate paths outright (the ruling concerns Loom's own
-  gate). Both proofs — the daemon's strict landing and Champion's non-strict waiver — apply this
-  same gate rule; they differ only in scope (strict byte-checks every changed file, not just the
-  kept set);
-- `.github/labels.yml` and `.gitignore` (#16325) have no `defaults/` counterpart to byte-compare — a
-  consumer keeps its own labels and ignore rules in both — so each is proved instead to be exactly
-  the resync's own rewrite of the base, in both proofs: **`.github/labels.yml`** must carry one
-  well-formed `# BEGIN LOOM LABELS` / `# END LOOM LABELS` pair at the base, every byte outside it
-  unchanged at the head, and the head's block byte-identical to the block of
-  `defaults/.github/labels.yml` at the tag (`refresh_labels_block()`'s rule); **`.gitignore`** at the
-  head must be the base plus added lines only, each one a pattern of the running daemon's
-  `EPHEMERAL_PATTERNS` (`update-gitignore`'s rule), so a daemon older than the tag holds, unable to
-  vouch for a pattern it does not know. A change outside the labels block, a malformed or absent
-  marker pair at the base, a block that differs from the tag's, a dropped, moved or changed
-  `.gitignore` line, an added line that is not a Loom runtime pattern, a removal or rename of either
-  file, or an unreadable base, head or tag file holds, and the reason names the file. A first-time
-  block — the file added, or the block appended because the base had no markers — is not waived. The
-  Repo Skills variant is unchanged;
-- `.loom/install-metadata.json` at the PR head has `loom_version` equal to `<X.Y.Z>`, and
-  `refs/tags/v<X.Y.Z>` exists in `2AMLogic/loom`;
-- the files read is complete (count equals `changed_files`) and at least one changed file is a
-  kept-set path;
-- **every** kept-set file is `added` or `modified` (a removal, rename or copy holds), maps to a
-  `defaults/` counterpart — through the surface map in `resync-installed.sh` (`.loom/hooks`,
-  `.loom/scripts`, `.loom/docs`, `.loom/runtimes`, `.loom/bin`, `.claude/commands/loom`,
-  `.claude/agents`) plus the proof's own mappings for `.loom/roles` (→ `defaults/roles`) and
-  `.agents/skills` (→ `defaults/.agents/skills`, #13665); any other kept-set path, such as
-  `.claude/settings.json`, `.githooks/*` or `.loom/config.json`, has none and holds — and its
-  head blob SHA equals that counterpart's blob SHA at the tag;
-- the PR head did not move while it was read.
+| | Loom resync | Repo Skills bump (#13435) |
+|---|---|---|
+| Title | `chore(loom): resync installed Loom to v<X.Y.Z>` | `Bump Repo Skills <from> -> <X.Y.Z>` or `chore(repo-skills): ... v<X.Y.Z>` |
+| Version at the PR head | `loom_version` in `.loom/install-metadata.json` | `version` in `.claude/skills/repo/install-metadata.json` |
+| Tag `v<X.Y.Z>` and file proof from | `2AMLogic/loom` | `2AMLogic/repo`, the canonical Repo Skills release source (#17470) |
+| Merge-gate path (`champion*`, `judge*`, `merge-pr.sh`, `merge_pr*`, `verdict*`, comment-trust files, `config.json`) | byte-checked, and the tag must be a published, non-draft release (#13982); a file under `.loom/scripts/tests/` is not a gate path and is compared byte-for-byte like any kept-set file (#13486) | **always holds**, even when its bytes match |
+
+For both kinds, **all** of these must also hold, each read live in this pass:
+
+- every changed file is in that kind's install set (Loom: chiefly `.loom/`, `.claude/`,
+  `.agents/skills/`; Repo Skills: its own `repo` paths, `.claude/settings.json`, `.gitignore`,
+  `CLAUDE.md`);
+- the files read is complete, at least one changed file is a kept-set path, and the PR head did
+  not move while it was read;
+- every kept-set file is `added` or `modified` and byte-identical (blob SHA) to its counterpart
+  at the tag, mapped through the installer's own copy lines. A removal, rename or copy, a file
+  the installer renders, or a path with no counterpart holds. For a Loom resync only, a few
+  co-owned files (`.github/labels.yml`, `.gitignore`, the hook wiring) are instead proved to be
+  exactly the installer's own rewrite of the base (#16325).
+
+The Repo Skills reference guides (#17467) map through the same installer's own lines, which
+name no other `.agents/skills/repo*` destination:
+
+```text
+.claude/skills/repo/SKILL.md       <- skills/repo/SKILL.md
+.claude/skills/repo/references/X   <- skills/repo/references/X
+.agents/skills/repo/references/X   <- skills/repo/references/X
+```
+
+The lines are fenced rather than backticked in prose because a fresh Loom install ships none of these paths. Upstream has no `.agents/` tree: `install.sh` renders that directory from the source of its `.claude` twin, so no upstream blob can vouch for what it generates there (it holds as generated, not as a missing counterpart) and a legacy `.agents/` mirror with no copy line holds as unmapped. A guide is compared like any kept-set file, so one that differs from the tag holds on its bytes; one that is byte-identical holds as well, by the operator ruling on #17479 (2026-12-18): a new reference mapping may be waived only through a merge that enforces the base as well as the head, and until a merge does, such a bump keeps the protected review. The reason names the tag path the guide matched; cite it as is.
+
+A differing byte, a local-only file, a missing or unparsable tag, or any failed read gives
+`NOT ELIGIBLE` and the kept-set hold applies exactly as before. A non-resync PR never matches.
+
+Champion reports `tag vX.Y.Z not found upstream` when the release source returns a complete
+list of matching refs that omits the exact tag (#17470). This includes an empty list and a list
+containing only longer tag names with the same prefix. A shed reader (`loom-shed`), a refused
+credential, a transport failure, or an incomplete or malformed listing produces
+`tag vX.Y.Z lookup unresolved upstream` with a sanitized failure summary,
+such as `HTTP 503` or `incomplete response (more pages)`. Both outcomes hold the PR.

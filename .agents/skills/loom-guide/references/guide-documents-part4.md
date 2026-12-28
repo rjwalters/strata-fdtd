@@ -116,6 +116,28 @@ approved_hold_suffix() {
   printf '%s' "${out:- *(held)*}"
 }
 
+# #17930: the draft suffix an Approved / Operator Attention PR row carries
+# AFTER approved_hold_suffix(). Reads ONE PR object (needs `.isDraft`) on
+# stdin. Empty output unless the PR is a draft — a non-draft row is
+# byte-identical to what it always was, and a missing flag is not a draft.
+# A draft gets ` *(draft: not queued)*` because the Champion queue
+# (`loom-daemon pr-queue --role champion`, pr_planning.rs `ordered_queue()`)
+# drops drafts, so an unmarked draft row under a blurb that queues every
+# unmarked PR was false. Reads the forge's own draft flag only — never the
+# title or other prose — and empty input (the PR is not in the fetch) yields
+# nothing: jq 1.6 exits 0 on zero-byte input under `-e`, so the presence
+# check is the shell's, not jq's (#14575). No clock reads: output depends on
+# the PR object alone (#6993).
+# Called by BOTH render_plan_body() and verify_plan_provenance() — one
+# definition, so the gate cannot drift from the render (#14785 pattern).
+approved_draft_suffix() {
+  local pr
+  pr="$(cat)"
+  [[ "$pr" =~ [^[:space:]] ]] || return 0
+  printf '%s' "$pr" | jq -e '.isDraft == true' >/dev/null 2>&1 || return 0
+  printf ' *(draft: not queued)*'
+}
+
 # Render the plan body EXACTLY as it will be written between the markers —
 # headings, blurbs, blank lines and all. `render_plan_body` is the single
 # source of truth for that region's shape.
@@ -264,26 +286,36 @@ render_plan_body() {
   # Champion auto-merge, so its row — under Approved AND Operator Attention —
   # carries approved_hold_suffix() (` *(held)*` / ` *(held: <reason>)*`, the
   # reason from the PR's live park record). The suffixes are computed once per
-  # held PR into `hold_sfx_json` ({"<number>": "<suffix>"}; unheld PRs have no
-  # entry, so their rows are unchanged) and both lists below stay jq pipelines
-  # over the one `$approved_json`. verify_plan_provenance() calls the same helper.
-  local hold_sfx_json='{}' hp_json hp_sfx
-  while IFS= read -r hp_json; do
-    [ -n "$hp_json" ] || continue
-    hp_sfx="$(approved_hold_suffix <<<"$hp_json")"
-    hold_sfx_json="$(jq -c --arg n "$(jq -r '.number' <<<"$hp_json")" --arg s "$hp_sfx" '. + {($n): $s}' <<<"$hold_sfx_json")"
-  done <<<"$(printf '%s' "$approved_json" | jq -c '.[] | select([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked"))')"
+  # marked PR into `row_sfx_json` ({"<number>": "<suffix>"}; an unmarked PR has
+  # no entry, so its row is unchanged) and both lists below stay jq pipelines
+  # over the one `$approved_json`. verify_plan_provenance() calls the same helpers.
+  #
+  # #17930: a draft is not queued either (the Champion queue drops drafts), so
+  # a draft row carries approved_draft_suffix() (` *(draft: not queued)*`)
+  # AFTER the hold marker: held, with its reason if any, then draft. The loop
+  # therefore visits every held OR draft PR and `row_sfx_json` holds each
+  # one's complete row suffix; a PR that is neither has no entry and its row
+  # is byte-identical to before. Operator Attention still lists held PRs only
+  # (the `held` select reads labels alone), so a draft without a hold never
+  # lands there; a held draft's row picks up the draft marker by the same
+  # lookup, so both sections show the same two facts.
+  local row_sfx_json='{}' mk_json mk_sfx
+  while IFS= read -r mk_json; do
+    [ -n "$mk_json" ] || continue
+    mk_sfx="$(approved_hold_suffix <<<"$mk_json")$(approved_draft_suffix <<<"$mk_json")"
+    row_sfx_json="$(jq -c --arg n "$(jq -r '.number' <<<"$mk_json")" --arg s "$mk_sfx" '. + {($n): $s}' <<<"$row_sfx_json")"
+  done <<<"$(printf '%s' "$approved_json" | jq -c '.[] | select(([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked")) or .isDraft == true)')"
   approved=$(printf '%s' "$approved_json" | \
-    jq -r --argjson sfx "$hold_sfx_json" '.[] | ([(.closingIssuesReferences // [])[].number] | sort) as $closes | "- **#\(.number)**: \(.title)" + (if ($closes | length) > 0 then " — closes " + ($closes | map("#" + tostring) | join(", ")) else "" end) + ($sfx[(.number | tostring)] // "")')
+    jq -r --argjson sfx "$row_sfx_json" '.[] | ([(.closingIssuesReferences // [])[].number] | sort) as $closes | "- **#\(.number)**: \(.title)" + (if ($closes | length) > 0 then " — closes " + ($closes | map("#" + tostring) | join(", ")) else "" end) + ($sfx[(.number | tostring)] // "")')
   held=$(printf '%s' "$approved_json" | jq -r '.[] | select([(.labels // [])[].name] | index("loom:operator") or index("loom:blocked")) | "- **#\(.number)**: \(.title)"')
   # #15325: the held rows keep the plain jq derivation above (a standalone,
   # self-contained filter); each row then gains the same suffix its Approved
-  # row carries, looked up by PR number in `hold_sfx_json`.
+  # row carries, looked up by PR number in `row_sfx_json`.
   local held_row held_n held_out=""
   while IFS= read -r held_row; do
     [ -n "$held_row" ] || continue
     held_n="${held_row#- **#}"; held_n="${held_n%%\**}"
-    held_out+="${held_row}$(jq -r --arg n "$held_n" '.[$n] // ""' <<<"$hold_sfx_json")"$'\n'
+    held_out+="${held_row}$(jq -r --arg n "$held_n" '.[$n] // ""' <<<"$row_sfx_json")"$'\n'
   done <<<"$held"
   held="${held_out%$'\n'}"
   # #14785: the linked-issue set now comes from the full inventory via
@@ -373,7 +405,7 @@ render_plan_body() {
   echo
   section "PRs Awaiting Review" "PRs waiting on Judge (\`loom:review-requested\`)." "$review"
   echo
-  section "Approved (Awaiting Merge)" "PRs that passed review (\`loom:pr\`); unmarked PRs are queued for Champion auto-merge, PRs marked \`*(held …)*\` are not (the hold decides)." "$approved"
+  section "Approved (Awaiting Merge)" "PRs that passed review (\`loom:pr\`); unmarked PRs are queued for Champion auto-merge, PRs marked \`*(held …)*\` are not (the hold decides), and PRs marked \`*(draft: not queued)*\` are drafts the Champion queue skips." "$approved"
   echo
   section "Proposed" "Issues carrying \`loom:curated\`." "$curated"
   echo

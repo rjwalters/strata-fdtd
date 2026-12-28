@@ -74,7 +74,19 @@ else
 fi
 
 CHAMPION_EPIC="$ROLE_DIR/champion-epic.md"
-GUARD_NOTES="$ROLE_DIR/champion-epic-guard-invariants.md"
+
+# The maintainer notes the guard names (#17871) live under docs/ in the Loom
+# source repository and are NOT shipped, so an installed repo has no copy.
+# The notes checks in Test 8 key on the layout, not on the notes file alone:
+# the prompt's defaults/ source exists only in the Loom source tree, and there
+# a missing notes page is a broken checkout, not an installed layout. (An
+# installing repo's own, unrelated defaults/ directory matches neither path.)
+GUARD_NOTES="$REPO_ROOT/docs/design/champion-epic-guard-invariants.md"
+if [[ -f "$REPO_ROOT/defaults/.claude/commands/loom/champion-epic.md" ]]; then
+    LOOM_SOURCE_TREE=1
+else
+    LOOM_SOURCE_TREE=0
+fi
 
 # The three labels Step 0c's close-branch criterion 3 refuses to close past.
 # The guard must key on exactly this set -- one source of truth, checked
@@ -426,10 +438,17 @@ else
     fail "champion-epic.md not found at $CHAMPION_EPIC"
 fi
 
-# --- Test 8: the maintainer notes record both invariants and are linked
+# --- Test 8: the maintainer notes record both invariants and the guard names them
+# The notes moved out of the shipped prompts to docs/design/ (#17871): a
+# running pass reads nothing there. The prompt ships, so its guard section is
+# checked in both layouts -- it must NAME the notes at their repository path,
+# and must not link them as a sibling, a link that dangles everywhere the
+# prompt is installed.
 echo ""
-echo "Test 8: champion-epic-guard-invariants.md records the #7734 and #7921 invariants and is linked from the guard"
-if [[ ! -f "$GUARD_NOTES" ]]; then
+echo "Test 8: docs/design/champion-epic-guard-invariants.md records the #7734 and #7921 invariants and the guard names it"
+if [[ "$LOOM_SOURCE_TREE" -eq 0 ]]; then
+    echo "  SKIP: the maintainer-notes checks are source-tree-only, $GUARD_NOTES is not shipped into an installed repo (#17871)"
+elif [[ ! -f "$GUARD_NOTES" ]]; then
     fail "maintainer notes not found at $GUARD_NOTES"
 else
     NOTES="$(cat "$GUARD_NOTES")"
@@ -450,11 +469,26 @@ else
     else
         fail "notes do not record the #7965 cross-file invariant (classify-dependency-block.sh gating un-escalation on champion:proposal-escalated, while this ladder writes champion:epic-escalated)"
     fi
-    if [[ -f "$CHAMPION_EPIC" ]] && grep -q 'champion-epic-guard-invariants\.md' <<<"$(section_body "$CHAMPION_EPIC" 'Idempotency Guard for Unrevised Epics')"; then
-        pass "the guard section links to the maintainer notes"
+    if grep -qF 'Do not "fix" `BODY_HASH` here to match' <<<"$NOTES"; then
+        pass "the BODY_HASH editor warning survived the move out of the command tree"
     else
-        fail "the guard section does not link to champion-epic-guard-invariants.md"
+        fail "the notes lost the BODY_HASH editor warning in the move"
     fi
+fi
+if [[ -f "$CHAMPION_EPIC" ]]; then
+    GUARD_SECTION="$(section_body "$CHAMPION_EPIC" 'Idempotency Guard for Unrevised Epics')"
+    if grep -qF 'docs/design/champion-epic-guard-invariants.md' <<<"$GUARD_SECTION"; then
+        pass "the guard section names the maintainer notes at their repository path"
+    else
+        fail "the guard section does not name docs/design/champion-epic-guard-invariants.md"
+    fi
+    if grep -qE '\]\((\./)?champion-epic-guard-invariants\.md([#)])' <<<"$GUARD_SECTION"; then
+        fail "the guard section links the notes as a sibling prompt file: that link dangles once the prompt is installed"
+    else
+        pass "the guard section does not link the notes as a sibling file"
+    fi
+else
+    fail "champion-epic.md not found at $CHAMPION_EPIC"
 fi
 
 # --- Test 9: both unknown inputs fail OPEN, and a bot un-escalation cannot

@@ -554,7 +554,8 @@ Tokens marked bad in `.loom/tokens/.bad_tokens` are skipped at every tier.
 `loom-daemon tokens select --export` emits shell-evalable `export
 CLAUDE_CODE_OAUTH_TOKEN=...` / `export LOOM_TOKEN_NAME=...` lines (plus a
 non-exported `LOOM_TOKEN_MODE=...`) so callers `eval` the output directly
-instead of round-tripping through a JSON parser; `--auto-unpin` runs the
+instead of round-tripping through a JSON parser. Without `--export` the command
+prints JSON for inspection and never includes the token; `--auto-unpin` runs the
 pinned-account auto-recovery pre-flight (see below) before selecting, and
 `--role <name>` narrows guarded Codex roles to hook-ready seats and no longer
 influences Claude selection (see the removed affinity section below).
