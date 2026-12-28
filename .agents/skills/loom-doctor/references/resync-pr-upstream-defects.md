@@ -19,9 +19,17 @@ verdict; Doctor: before routing to the operator or pinning). Shared by
 **Contents**
 
 - [Rule and proof (Judge and Doctor)](#rule-and-proof-judge-and-doctor)
-- [Judge: approve](#judge-approve)
-- [Doctor: hand back with no push](#doctor-hand-back-with-no-push)
+- [Judge: approve](resync-pr-upstream-defects-part2.md#judge-approve)
+- [Doctor: hand back with no push](resync-pr-upstream-defects-part2.md#doctor-hand-back-with-no-push)
 <!-- toc:end -->
+
+
+## Split Reference Parts
+
+| Part | File | Sections |
+|---|---|---|
+| 1 of 2 | [`resync-pr-upstream-defects.md`](./resync-pr-upstream-defects.md) | Rule and proof (Judge and Doctor) |
+| 2 of 2 | [`resync-pr-upstream-defects-part2.md`](./resync-pr-upstream-defects-part2.md) | File it upstream (Judge and Doctor); Judge: approve; Doctor: hand back with no push |
 
 ## Rule and proof (Judge and Doctor)
 
@@ -36,8 +44,9 @@ claims as unverified.
 1. The title begins `chore: resync installed Loom surfaces` or
    `chore(loom): resync installed Loom to v`. `resync_pr_title` checks this
    trigger and the recipe reports `RESYNC_PR_TITLE=yes` or `no`.
-2. Every changed file is resync output. Require `RESYNC_PR_SCOPE=clean` and
-   inspect the managed hunks described below.
+2. Every changed file is resync output. Require `RESYNC_PR_SCOPE=clean`, over
+   the PR's **whole** changed-file list, and inspect the managed hunks described
+   below.
 3. `loom_commit` is in `2AMLogic/loom`'s `main` history (`behind` or
    `identical`). The dry-run proves the release byte match with exit
    `0` or the prune-only `2` in the table below.
@@ -65,10 +74,11 @@ _resync_pins() {
 # _resync_hit <entries> <path> -- succeed when an entry names <path>. Entries
 # may be spelled ".loom/"-relative or repo-relative (#6515), and ".claude/"
 # and ".agents/" paths either way too. Entries are compared as listed: a pin
-# file reaches this through _resync_pins. A generated skill has one name more,
-# the installer's own: resync_agent_skills() hands sync_one() the rel
-# "agents-skills/<name>/SKILL.md", so an entry in that spelling names a
-# ".agents/skills/<name>/SKILL.md" path (#17295). No other path gains one.
+# file reaches this through _resync_pins. A file under `.agents/skills/` has
+# one name more, the installer's own: the skills pass reports it as
+# "agents-skills/<rel>", so an entry in that spelling names the
+# ".agents/skills/<rel>" path (#17295) -- a skill's SKILL.md and a page beside
+# it alike (#17871). No other path gains one.
 _resync_hit() {
   local e l inst="$2"
   [[ "$inst" == .agents/skills/* ]] && inst="agents-skills/${inst#.agents/skills/}"
@@ -338,38 +348,86 @@ _resync_agents_hooks_wiring() {
   return "$rc"
 }
 
-# _resync_retired_skill <release-tree> <pr-head-checkout> <diff-base-commit>
-# <path> <pins> -- succeed only when <path> is a removal the RELEASE's installer makes
-# itself: what its retire_agent_skills() (#12507) deletes. That set is derived
+# _resync_base_mode <pr-head-checkout> <diff-base-commit> <path> -- print the
+# git mode of the entry at <path> in <diff-base-commit>, or nothing when the
+# tree holds none; fail when it cannot be read. The path is taken literally,
+# and -z keeps git from quoting it.
+_resync_base_mode() {
+  local entry
+  entry="$(set -o pipefail; git --literal-pathspecs -C "$1" ls-tree -z "$2" -- "$3" 2>/dev/null | tr '\0' '\n')" || return 1
+  printf '%s\n' "${entry%% *}"
+}
+
+# _resync_base_marked <pr-head-checkout> <diff-base-commit> <path> -- the entry
+# at exactly <path> in <diff-base-commit> is a regular file carrying the marker.
+# The blob is named as <commit>:<path>, never a pathspec, which would let a
+# sibling matching <path> as a pattern supply the marker.
+_resync_base_marked() {
+  local mode
+  mode="$(_resync_base_mode "$1" "$2" "$3")" || return 1
+  case "$mode" in 100644|100755) ;; *) return 1 ;; esac
+  (set -o pipefail; git -C "$1" cat-file blob "$2:$3" 2>/dev/null | grep -F -e '<!-- loom-managed-skill -->' >/dev/null)
+}
+
+# _resync_retired_skill <release-tree> <pr-head-checkout> <target-commit>
+# <path> <pins> -- succeed only when <path> is a removal the RELEASE's installer
+# makes itself: what its retire_agent_skills() deletes. That set is derived
 # (installed minus shipped) and never listed in .loom-retired.list (#16670),
 # because ownership is proven by the marker in the file -- so this is the
-# installer's own predicate, read where the installer reads it: the path is
-# `.agents/skills/loom-<name>/SKILL.md`; the release ships no
-# `defaults/.agents/skills/<name>/` and holds at least one marker-carrying
-# skill (it removes nothing otherwise); the copy at <diff-base-commit> carries
-# the `<!-- loom-managed-skill -->` marker; and no .loom/resync-ignore pin
-# holds it, in any spelling the installer honours (_resync_pins). Nothing
-# from the checkout is executed and nothing is written; one git grep reads
-# the base commit.
+# installer's own predicate, read where the installer reads it. Two shapes:
+#   .agents/skills/loom-<name>/SKILL.md  the skill (#12507): the release
+#                                        ships no defaults/.agents/skills/<name>/
+#   .agents/skills/loom-<name>/<path>    a page beside it, basename not
+#                                        SKILL.md (#17871): the release ships
+#                                        nothing at that path, and its installer
+#                                        defines retire_agent_skill_file() -- one
+#                                        from before #17871 keeps every page
+# A link or file above that path in the release keeps it, as in the installer.
+# Either way the release holds defaults/.agents/skills with at least one
+# marker-carrying skill (it removes nothing otherwise); the copy at
+# <target-commit> carries the `<!-- loom-managed-skill -->` marker; and no
+# .loom/resync-ignore pin holds it, in any spelling the installer honours
+# (_resync_pins). A page is a regular file at the base, under a skill
+# whose SKILL.md there is a regular file or is absent; the installer's walk
+# is `find -type f ! -name SKILL.md`. Nothing
+# from the checkout is executed and nothing is written; a few git reads look
+# at that commit.
 # Any read failure fails: the caller reads that as not retired.
 _resync_retired_skill() {
-  local rel="${1:-}" root="${2:-}" base="${3:-}" p="${4:-}" name s valid=0
-  local marker='<!-- loom-managed-skill -->'
+  local rel="${1:-}" root="${2:-}" base="${3:-}" p="${4:-}" name rest s mode valid=0
+  local marker='<!-- loom-managed-skill -->' at walk
   [[ "$base" =~ ^[0-9a-f]{40,64}$ ]] || return 1             # a full commit id, never an option or a ref
-  [[ "$p" =~ ^\.agents/skills/(loom-[^/]+)/SKILL\.md$ ]] || return 1
-  name="${BASH_REMATCH[1]}"
+  [[ "$p" =~ ^\.agents/skills/(loom-[^/]+)/(.+)$ ]] || return 1
+  name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
   [[ -d "$rel/defaults/.agents/skills" ]] || return 1
-  [[ -e "$rel/defaults/.agents/skills/$name" || -L "$rel/defaults/.agents/skills/$name" ]] && return 1
+  at="$rel"; walk="defaults/.agents/skills/$name/$rest"
+  while [[ "$walk" == */* ]]; do
+    at+="/${walk%%/*}"; walk="${walk#*/}"
+    [[ -L "$at" || ( -e "$at" && ! -d "$at" ) ]] && return 1
+  done
   for s in "$rel"/defaults/.agents/skills/loom-*/SKILL.md; do
     [[ -f "$s" && -r "$s" ]] && grep -qF -e "$marker" "$s" 2>/dev/null && { valid=1; break; }
   done
   [[ "$valid" -eq 1 ]] || return 1
-  _resync_hit "$5" "agents-skills/$name/SKILL.md" && return 1
-  git -C "$root" grep -qF -e "$marker" "$base" -- "$p" 2>/dev/null
+  if [[ "$rest" == SKILL.md ]]; then
+    [[ -e "$rel/defaults/.agents/skills/$name" || -L "$rel/defaults/.agents/skills/$name" ]] && return 1
+    _resync_hit "$5" "agents-skills/$name/SKILL.md" && return 1
+    _resync_base_marked "$root" "$base" "$p"
+    return
+  fi
+  # A page. A nested file named SKILL.md is never a candidate.
+  [[ "${rest##*/}" != SKILL.md ]] || return 1
+  # Shipped: a file, a link or a directory at its path.
+  [[ -e "$rel/defaults/.agents/skills/$name/$rest" || -L "$rel/defaults/.agents/skills/$name/$rest" ]] && return 1
+  grep -qx 'retire_agent_skill_file() {' "$rel/defaults/scripts/resync-installed.sh" 2>/dev/null || return 1
+  _resync_hit "$5" "$p" && return 1
+  mode="$(_resync_base_mode "$root" "$base" ".agents/skills/$name/SKILL.md")" || return 1
+  case "$mode" in ''|100644|100755) ;; *) return 1 ;; esac
+  _resync_base_marked "$root" "$base" "$p"
 }
 
 # _resync_upstream_path <installed-path> <mappings...> -- print its defaults/
-# counterpart if mapped. Directory mappings end in /; files match exactly.
+# counterpart if mapped.
 _resync_upstream_path() {
   local p="$1" m installed
   shift
@@ -384,8 +442,8 @@ _resync_upstream_path() {
 
 # _resync_copied_payload <release-tree> <upstream-path> <internal-entries>
 # -- membership in the verbatim copy surface. The path map names the broad
-# directories. The hook walks in resync-installed.sh copy top-level .sh files
-# and the hooks/tests tree. The install manifest excludes hook templates,
+# directories. The installer's hook walks copy top-level .sh files and
+# hooks/tests. The install manifest excludes hook templates,
 # transient files, and defaults-relative entries in .loom-internal.list.
 _resync_copied_payload() {
   local rel="$1" up="$2" internal="$3"
@@ -401,10 +459,22 @@ _resync_copied_payload() {
   ! grep -Fxq -- "${up#defaults/}" <<<"$internal"
 }
 
-# _resync_payload_removal <release-tree> <head-checkout> <diff-base> <path>
+# _resync_target_pins <checkout> <target-commit> -- the pins at the target
+# branch tip, which can postdate the PR; fail when they cannot be read.
+_resync_target_pins() {
+  local mode pins
+  [[ "$2" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+  mode="$(_resync_base_mode "$1" "$2" .loom)" || return 1
+  [[ -n "$mode" ]] || return 0
+  pins="$(_resync_pin_contents "$1" "$2")" || return 1
+  _resync_pins <<<"$pins"
+}
+
+# _resync_payload_removal <release-tree> <head-checkout> <target-commit> <path>
 # <upstream-path> <retired-entries> <pins> -- absent upstream and proven retired.
 _resync_payload_removal() {
   local rel="$1" root="$2" base="$3" p="$4" up="$5" retired="$6"
+  [[ -n "$base" ]] || return 1                  # the target's pins were not read
   [[ -z "$up" || ! -f "$rel/$up" ]] || return 1
   _resync_retired_hit "$retired" "$p" || _resync_retired_skill "$rel" "$root" "$base" "$p" "$7"
 }
@@ -413,21 +483,55 @@ _resync_payload_removal() {
 # form: the versionless `chore: resync installed Loom surfaces` or the
 # daemon's `chore(loom): resync installed Loom to v` (#17039), the two
 # patterns judge.md's and doctor.md's resync guards key on. A trigger only:
-# the waiver still needs RESYNC_PR_SCOPE=clean and the dry-run proof. No
-# title, or any other, fails: the rule is not loaded.
+# the waiver still needs RESYNC_PR_SCOPE=clean and the dry-run proof.
 resync_pr_title() {
   case "${1:-}" in "chore: resync installed Loom surfaces"*|"chore(loom): resync installed Loom to v"*) return 0 ;; esac
   return 1
 }
 
-# resync_pr_scope <release-tree> [<pr-head-checkout> [<diff-base-commit>]] --
-# stdin: the PR's changed files as "<status>\t<path>" lines (plus
-# "\t<previous_filename>" for GitHub `renamed` rows). Prints "<class>\t<path>"
+# resync_pr_listing <listing-status> <changed_files> -- succeed only when the
+# changed-file listing on stdin is the PR's whole one (#17987): gh exited 0,
+# every row carries a status and a filename, and the rows number exactly the
+# PR's changed_files. An unreadable row must not count: resync_pr_scope skips
+# an empty path, and, tab being IFS whitespace, an empty field lets the next
+# one slide into its place.
+resync_pr_listing() {
+  local rc="${1:?listing status}" cf="${2:-}" row rows=0
+  local readable=$'^[^\t]+\t[^\t]'
+  [[ "$rc" == 0 && "$cf" =~ ^[0-9]+$ ]] || return 1
+  while IFS= read -r row; do
+    [[ -n "$row" ]] || continue
+    [[ "$row" =~ $readable ]] || return 1
+    rows=$((rows + 1))
+  done
+  [[ "$rows" -eq "$cf" ]]
+}
+
+# resync_pr_scope_bound <pr> <head> <base-ref> <tip> -- pass resync_pr_scope's
+# output on, dirty unless all three are still live once it has finished.
+resync_pr_scope_bound() {
+  local out live
+  out="$(cat)"
+  if live="$(gh api "repos/{owner}/{repo}/pulls/$1" --jq '.head.sha + " " + .base.ref')" \
+     && [[ "$live" == "$2 $3" ]] && git fetch -q origin "refs/heads/$3" \
+     && [[ "$4" == "$(git rev-parse FETCH_HEAD)" ]]; then
+    printf '%s\n' "$out"
+  else
+    grep -v '^RESYNC_PR_SCOPE=' <<<"$out"; echo RESYNC_PR_SCOPE=dirty
+  fi
+}
+
+# resync_pr_scope <release-tree> [<head-checkout> [<diff-base> [<target-tip>]]]
+# -- stdin: the PR's changed files as jq @tsv "<status>\t<path>" lines (plus
+# "\t<previous_filename>" for GitHub `renamed` rows). <target-tip> is the
+# target branch's current commit: its pins hold too, removals are proven
+# against it; if its pins cannot be read, the scope is dirty. Prints "<class>\t<path>"
 # per file and a final RESYNC_PR_SCOPE=clean|dirty. Fails closed: anything it
 # cannot classify as resync output is dirty.
 #   PAYLOAD      a copy from the release's installed payload, a
 #                removal its defaults/.loom-retired.list names, a generated
-#                skill the release's installer retires (_resync_retired_skill),
+#                skill, or a page of one, that the release's installer
+#                retires (_resync_retired_skill),
 #                or a `renamed` row whose destination matches the installed
 #                payload byte-for-byte and whose source is a PAYLOAD removal
 #   MANAGED      installer-written housekeeping with no single upstream file,
@@ -437,7 +541,7 @@ resync_pr_title() {
 #   REPO_OWNED   pinned in .loom/resync-ignore, or the repo's Loom config
 #   OFF_SURFACE  anything else: the resync never writes it
 resync_pr_scope() {
-  local rel="${1:?release tree}" root="${2:-.}" base="${3:-}" st p prev cls up up_prev o pins retired internal dirty=0 n=0
+  local rel="${1:?release tree}" root="${2:-.}" base="${3:-}" target="${4:-}" st p prev cls up up_prev o pins tpins shown retired internal dirty=0 n=0
   local managed='.loom/install-metadata.json .gitignore .gitattributes package.json .github/labels.yml .loom/CLAUDE.md .loom/AGENTS.md'
   local owned='.loom/resync-ignore .loom/resync-pin-base .loom/config.json .loom/credentials.md .loom-local/*'
   # installed path -> defaults/ counterpart. Mirrors land-resync-commit.sh's
@@ -452,11 +556,15 @@ resync_pr_scope() {
   elif [[ -f "$root/.loom/resync-ignore" ]]; then
     pins="$(_resync_pins <"$root/.loom/resync-ignore")" || dirty=1
   fi
+  if tpins="$(_resync_target_pins "$root" "$target")"; then pins+=$'\n'"$tpins"; else target=; dirty=1; fi
   retired="$(_resync_list "$rel/defaults/.loom-retired.list")"
   internal="$(_resync_list "$rel/defaults/.loom-internal.list")" || dirty=1
   while IFS=$'\t' read -r st p prev; do
     [[ -n "$p" ]] || continue
-    n=$((n + 1)); cls=""
+    n=$((n + 1)); cls=""; shown="$p"
+    # Undo @tsv's escapes (\\ \t \n \r): every lookup needs the file's own name.
+    printf -v p '%b' "$p"; printf -v prev '%b' "$prev"
+    [[ "$p$prev" == *[$'\t\n\r']* ]] && cls=OFF_SURFACE
     for o in "${owned_a[@]}"; do [[ "$p" == $o ]] && cls=REPO_OWNED; done
     [[ -z "$cls" ]] && _resync_hit "$pins" "$p" && cls=REPO_OWNED
     if [[ -z "$cls" && "$st" == renamed && -n "$prev" ]]; then
@@ -481,7 +589,7 @@ resync_pr_scope() {
               && _resync_agents_hooks_wiring "$rel" "$root" "$base" "$st" && cls=MANAGED
           fi ;;
         removed)
-          _resync_payload_removal "$rel" "$root" "$base" "$p" "$up" "$retired" "$pins" && cls=PAYLOAD ;;
+          _resync_payload_removal "$rel" "$root" "$target" "$p" "$up" "$retired" "$pins" && cls=PAYLOAD ;;
         renamed)
           # GitHub pairs an installer add + retirement into one `renamed` row (#17374).
           if [[ -n "$prev" && "$prev" != "$p" && "$prev" != /* && "/$prev/" != */../* ]] \
@@ -489,12 +597,12 @@ resync_pr_scope() {
              && [[ -f "$root/$p" && ! -L "$root/$p" ]] \
              && cmp -s "$root/$p" "$rel/$up"; then
             up_prev="$(_resync_upstream_path "$prev" "${map_a[@]}")"
-            _resync_payload_removal "$rel" "$root" "$base" "$prev" "$up_prev" "$retired" "$pins" && cls=PAYLOAD
+            _resync_payload_removal "$rel" "$root" "$target" "$prev" "$up_prev" "$retired" "$pins" && cls=PAYLOAD
           fi ;;
       esac
     fi
     [[ "$cls" == REPO_OWNED || "$cls" == OFF_SURFACE ]] && dirty=1
-    printf '%s\t%s\n' "$cls" "$p"
+    printf '%s\t%s\n' "$cls" "$shown"
   done
   [[ "$n" -eq 0 ]] && dirty=1
   printf 'RESYNC_PR_SCOPE=%s\n' "$([[ "$dirty" -eq 0 ]] && echo clean || echo dirty)"
@@ -517,12 +625,20 @@ SCRATCH=$(mktemp -d) && gh api "repos/2AMLogic/loom/tarball/$LOOM_COMMIT" | tar 
 # 1. Scope -- every changed file is resync output, none of it the repo's own.
 #    DIFF_BASE is the merge base the PR's file list is measured from, as a full
 #    commit id present in this checkout: a modified .claude/settings.json, an
-#    added or modified .agents/hooks.json, and a removed
-#    .agents/skills/loom-<name>/SKILL.md read it, and an empty or unreadable
-#    one leaves that file OFF_SURFACE.
-BASE_REF=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq .base.ref)
-DIFF_BASE=$(gh api "repos/{owner}/{repo}/compare/$BASE_REF...$(git rev-parse HEAD)" --jq .merge_base_commit.sha)
-gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | [.status, .filename, (.previous_filename // empty)] | @tsv' | resync_pr_scope "$REL" . "$DIFF_BASE"
+#    added or modified .agents/hooks.json read it. TARGET is the base branch's
+#    tip now, fetched: removals are proven against it. Either one empty or
+#    unreadable leaves the files that need it OFF_SURFACE.
+HEAD_SHA=$(git rev-parse HEAD)
+BASE_REF=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq .base.ref) || BASE_REF=
+# The branch by its full name: a bare one can resolve to a same-named tag.
+[[ -n "$BASE_REF" ]] && git fetch -q origin "refs/heads/$BASE_REF" && TARGET=$(git rev-parse FETCH_HEAD) || TARGET=
+DIFF_BASE=$(gh api "repos/{owner}/{repo}/compare/$TARGET...$(git rev-parse HEAD)" --jq .merge_base_commit.sha)
+# The listing is read to a variable first, so the status checked is gh's own
+# and never the pipeline's: pasted step by step, the block inherits no
+# pipefail. resync_pr_listing holds its rows to the PR's changed_files (#17987).
+PR_CHANGED_FILES=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER" --jq .changed_files) || PR_CHANGED_FILES=
+PR_FILES_RC=0; PR_FILES=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | [.status, .filename, (.previous_filename // empty)] | @tsv') || PR_FILES_RC=$?
+if resync_pr_listing "$PR_FILES_RC" "$PR_CHANGED_FILES" <<<"$PR_FILES"; then printf '%s\n' "$PR_FILES" | resync_pr_scope "$REL" . "$DIFF_BASE" "$TARGET" | resync_pr_scope_bound "$PR_NUMBER" "$HEAD_SHA" "$BASE_REF" "$TARGET"; else echo RESYNC_PR_SCOPE=dirty; fi
 # 2. Bytes -- exit 0: every copied file matches the release. Exit 2: read the
 #    final `DRY RUN:` summary line (a counted update/remove/blocked: blocking;
 #    only counted prunes: not). Any other exit: not proven. The rm comes after the
@@ -541,14 +657,21 @@ Print the dry-run status before removing `$SCRATCH`. If you stop before the
 last line, run `rm -rf "$SCRATCH"` to remove the release and staging directory
 yourself (#16243).
 
+**The scope verdict covers the PR's whole changed-file list** (#17987). The
+block is pasted step by step and cannot lean on an earlier `pipefail`, so step
+1 reads the listing into `PR_FILES` and `resync_pr_listing` checks `gh`'s own
+status, every row, and the count before any classifier runs. A failure prints
+`RESYNC_PR_SCOPE=dirty` alone: nothing was classified.
+
 | Result | Meaning | Verdict |
 |---|---|---|
 | `RESYNC_PR_TITLE=no` | the title is neither resync PR form | this file does not apply: review the PR as any other, whatever the diff looks like |
 | `RESYNC_PR_TITLE=yes`, `compare` `behind`/`identical`, scope `clean`, dry-run `0` | every copied file in the diff is upstream-identical | a defect in a `PAYLOAD` file is **not blocking**: file it upstream (below), link it, approve |
 | `RESYNC_PR_TITLE=yes`, `compare` `behind`/`identical`, scope `clean`, dry-run `2` with `U=0`, `B=0` and `R` = the number of `would prune manifest entry` lines | every copied file in the diff is upstream-identical; `.loom/install-metadata.json` names a file already gone on disk and retired upstream, and that bookkeeping prune counts toward exit `2` (#14012, #16286) | as the `0` row — a defect in a `PAYLOAD` file is **not blocking**: file it upstream (below), link it, approve — and cite the pruned entries in the verdict |
 | dry-run `2` with `U>0`, `B>0`, or `R` above the prune lines (any other `2`) | a copied file differs from or is missing against the release (`would update` / `would create`), a retired file is still present (`would remove`), or a local fix was withheld (`blocked`) | blocking, as today — name the files those lines list |
+| scope `dirty` with neither such line | unread input, or the head, base branch or base tip moved | not proven: blocking — rerun from the top |
 | a `REPO_OWNED` or `OFF_SURFACE` line | the PR changes a repo-owned file, or something the resync never writes | blocking, as today (`.loom/docs/repo-owned-files.md`) |
-| a `compare` status other than `behind`/`identical`, any other exit, or the release or file list could not be read | not proven | blocking, as today — say what could not be read |
+| a `compare` status other than `behind`/`identical`, any other exit, or the release or file list could not be read — `gh` exited non-zero, `changed_files` is empty or not a number, a row is unreadable, or the rows number other than `changed_files` | not proven | blocking, as today — say what could not be read |
 
 `MANAGED` files have no single upstream file. Read their diffs by hand unless
 one of the replays below proves the change. Check that every hunk matches
@@ -558,121 +681,3 @@ the `.gitignore`/`.gitattributes`/`.github/labels.yml` Loom-managed blocks, the
 `.loom/AGENTS.md`, which the release's `defaults/.loom/` template is installed
 as byte for byte (#16398: no install date, no link rewrite). Any other
 hunk is a repo-owned change and blocks.
-
-**A modified `.claude/settings.json` qualifies as `MANAGED`** when the
-release's `ensure_project_hook_wiring` reproduces it from `DIFF_BASE`
-(#16491). The replay compares JSON with object keys sorted and array order
-preserved. A hook that differs from the release needs a regular file and
-an exact `.loom/resync-ignore` pin in both commits (#17157). The pin proof
-trims ASCII whitespace only. If present, `hook-wiring.sh` must match the release.
-A failed replay reads `OFF_SURFACE`. A pin on the settings file itself
-keeps it `REPO_OWNED`. An added, removed or renamed settings file never qualifies.
-
-**`.agents/hooks.json` is proven the same way when the PR *adds* or *modifies*
-it** (#17377). The Antigravity hook registration is a rendered JSON merge rather
-than a byte-copy of any `defaults/` file: the release's
-`ensure_agents_hooks_json` creates it on first run (absent and unignored at
-`DIFF_BASE`, head object containing only `loom-guards`) or merges only the
-top-level `loom-guards` bundle into an existing JSON object at `DIFF_BASE` while
-preserving every sibling key and value. `_resync_agents_hooks_wiring` replays
-the release's own `ensure_agents_hooks_json` in a scratch repository. It
-requires the head's `.loom/hooks/guard-agy-bridge.sh` to be a regular,
-non-symlink file matching the release bridge byte for byte, rejects symlinked
-registration paths, and requires each registration to be a single JSON object.
-The proof needs Perl's core `JSON::PP` module to validate the base, head, and
-replay before jq normalizes them. If validation cannot run, the file reads
-`OFF_SURFACE`.
-The replay must match the head's JSON (key order ignored, array order kept)
-and committed Git mode. The installer creates a non-executable registration
-and preserves the existing mode on update. For first-time additions, Git
-evaluates the committed `.gitignore` files from `DIFF_BASE` in the scratch
-repository. An ignored addition reads `OFF_SURFACE`. A matching replay reads
-`MANAGED` and needs no hand-read. An edited command or extra guard entry, a
-changed or removed sibling key, invalid or unreadable JSON, a missing or
-unreadable `DIFF_BASE`, a missing or mismatched bridge, or a removed registration
-reads `OFF_SURFACE` and blocks. A pin on the file in any spelling
-`is_ignored()` honours (including `./.loom/.agents/hooks.json`) keeps it
-`REPO_OWNED` and blocks. Release provenance and the installer dry-run still apply.
-
-**A removed generated skill is a removal the retired list does not name**
-(#17282). The release's `retire_agent_skills()` deletes an installed
-`.agents/skills/loom-<name>/SKILL.md` once the release stops shipping the
-skill, and `.loom-retired.list` carries no entry for it (#16670): the set is
-derived, installed minus shipped, because ownership is proven by the
-`<!-- loom-managed-skill -->` marker in the file itself. Since #17871 the same
-pass also deletes a `references/` page of a skill the release still ships, on
-the same marker; `_resync_retired_skill` vouches for the `SKILL.md` shape
-only, so a removed page stays `OFF_SURFACE` and blocks. The classifier mirrors
-that predicate (`_resync_retired_skill`) and reads `PAYLOAD` when the release
-ships no `defaults/.agents/skills/loom-<name>/`, the copy at `DIFF_BASE` carried
-the marker, and no pin holds it — in any spelling the installer's
-`is_ignored()` honours, which are the spellings `_resync_pins` reads (#17293).
-A release that still ships the skill, a base copy without the marker (a
-consumer-authored or detached skill), or a missing `DIFF_BASE` leaves it
-`OFF_SURFACE`, and a pin on it keeps it the repo's — `REPO_OWNED` in the
-repo-relative spelling and in every spelling the installer honours alike
-(#17295); either way it blocks, as before — the bytes proof alone cannot
-tell that removal from a deletion of the repo's own.
-
-**A pin on a generated skill holds in the installer's own spelling too**
-(#17295). `resync_agent_skills()` hands `sync_one()` the rel
-`agents-skills/<name>/SKILL.md`, so that — not the repo-relative path — is the
-form the resync's report prints for a skill and the form
-`.loom/docs/daemon-reference.md` lists as accepted; a consumer who pins a
-forked skill that way does keep the installer off it. `_resync_hit` asked for
-the repo-relative path and its `.agents/`-stripped form alone and never tried
-that one: a modified `.agents/skills/loom-<name>/SKILL.md` under such a pin
-read `PAYLOAD`, and a resync-titled PR that overwrote the fork by hand was
-waived, while the release's own dry-run at the base reports the file `skipped
-(pinned in .loom/resync-ignore)`. `_resync_hit` now tries that spelling for
-`.agents/skills/` paths only, so the file reads `REPO_OWNED`, modified or
-removed, and the PR blocks — as it always did under the repo-relative
-spelling, which the classifier honours and the installer does not (its
-dead-pin report suggests the other form).
-
-### File it upstream (Judge and Doctor)
-
-**Search first, and never pin.** An open match gets a
-comment with your evidence and this PR's link. A closed one gets a comment,
-and a reopen only when you confirmed the defect is still on that repo's
-`main`. Otherwise file one issue per defect, naming the installed path, its
-`defaults/` counterpart, the release (`loom_commit` above), this PR, and —
-kept apart — what you observed and what you only suspect ("Observed vs.
-inferred", above). Pinning the file in `.loom/resync-ignore` is not a
-response here; the ruling excluded it.
-
-```bash
-gh issue list -R 2AMLogic/loom --state all --search "<installed path> <symptom>"
-./.loom/scripts/create-issue.sh --repo 2AMLogic/loom --label loom:triage --title "<defect>" --body-file <path>
-```
-
-## Judge: approve
-
-**Then approve**, citing the upstream issue(s), and record
-`no linked issue: intentional` — the PR is generated output with no issue of
-its own. Never insert a closing keyword for the upstream issue into the PR
-body: that issue must outlive this merge.
-
-**Re-review after a `changes-requested` verdict** — a Doctor that filed upstream
-and handed the PR back without a push ("Doctor: hand back with no push" below). Run the block again on this pass; if
-all three still hold, this file is the disposition both gates ask for, and the
-approval needs both flags: `--reviews-reconciled` citing every review and
-thread id, one entry per finding — `filed upstream as 2AMLogic/loom#N:
-<path> is byte-identical to <release>` — and `--overrules-prior` carrying the
-same list, because the head did not move. A finding outside this section is
-`still open` there, and the verdict stays `changes-requested`.
-
-Nothing else is relaxed: CI, the rebase check, the review-reconciliation gate
-and Champion's merge-risk hold apply as to any PR.
-
-## Doctor: hand back with no push
-
-Run the proof at the checked-out PR head. This handback requires passing
-proofs, green CI, and every finding in a `PAYLOAD` file. File the defects
-upstream. Do not route it to the operator. Leave the installed copy intact
-and never pin the file.
-
-Skip the push and run step 11 with the original head.
-`loom-daemon forge doctor-handback $N --expected-head-sha "$CLAIM_HEAD_SHA"`
-For each finding record **disputed — filed upstream as `<url>`** and cite
-the installed file's byte match to `2AMLogic/loom@<loom_commit>` (#16050).

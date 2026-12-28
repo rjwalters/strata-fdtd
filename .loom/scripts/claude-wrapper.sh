@@ -173,8 +173,13 @@ fi
 SKIP_PERMISSIONS_MODE=false
 
 # Whether --strict-mcp-config was passed (detected in main()). Claude then
-# ignores every project .mcp.json, so check_mcp_server has nothing to check.
+# ignores every project .mcp.json, so check_mcp_server has nothing to check
+# unless --mcp-config names one of them (issue #18019).
 STRICT_MCP_MODE=false
+
+# Values of every --mcp-config argument (detected in main()). Claude loads
+# these even under --strict-mcp-config; each is a JSON file or a JSON string.
+MCP_CONFIG_VALUES=()
 
 # Global state for signal-handler log flush (issue #2586).
 # When tmux kill-session sends SIGHUP, the wrapper needs to append any
@@ -673,6 +678,77 @@ for name, srv in json.load(open(sys.argv[1])).get('mcpServers', {}).items():
     return 1
 }
 
+# Fill MCP_CONFIG_VALUES from the wrapper's arguments (#18019).
+# `--mcp-config=<value>` carries one value. The space form is variadic and
+# takes every following argument up to the next one that starts with `-`,
+# which is how the CLI delimits it. Exact matches only, like the
+# --strict-mcp-config scan in main(): a prompt that merely mentions the flag
+# is one argument.
+_collect_mcp_config_values() {
+    MCP_CONFIG_VALUES=()
+    local i j value
+    for ((i = 1; i <= $#; i++)); do
+        value="${!i}"
+        case "${value}" in
+            --mcp-config=*)
+                MCP_CONFIG_VALUES+=("${value#--mcp-config=}")
+                ;;
+            --mcp-config)
+                for ((j = i + 1; j <= $#; j++)); do
+                    if [[ "${!j}" == -?* ]]; then
+                        break
+                    fi
+                    MCP_CONFIG_VALUES+=("${!j}")
+                done
+                ;;
+        esac
+    done
+    return 0
+}
+
+# Canonical form of a path for comparison: absolute, `.`/`..` collapsed and
+# symlinks resolved (python3 os.path.realpath, the resolver lib/canonical-path.sh
+# uses too). A relative path is taken from the session's working directory, as
+# Claude takes a relative --mcp-config value. Prints nothing, returns 1 on an
+# empty path or when python3 is unavailable.
+_mcp_canonical_path() {
+    [[ -n "${1:-}" ]] || return 1
+    printf '%s' "$1" | "${LOOM_PYTHON}" -c '
+import os, sys
+sys.stdout.write(os.path.realpath(sys.stdin.buffer.read().decode("utf-8", "surrogateescape")))
+' 2>/dev/null
+}
+
+# Under --strict-mcp-config, emit the mcp_candidate_workspaces entries whose
+# .mcp.json a --mcp-config value names: the project configs Claude still loads
+# in strict mode (#18019). An inline JSON string or any other file matches
+# nothing, so the safehouse session config spawn-claude.sh appends never
+# turns the pre-flight back on.
+_strict_named_mcp_candidates() {
+    [[ ${#MCP_CONFIG_VALUES[@]} -gt 0 ]] || return 0
+
+    local -a named_paths=()
+    local value
+    for value in "${MCP_CONFIG_VALUES[@]}"; do
+        value="$(_mcp_canonical_path "${value}")" || continue
+        named_paths+=("${value}")
+    done
+    [[ ${#named_paths[@]} -gt 0 ]] || return 0
+
+    local candidate candidate_path
+    while IFS= read -r candidate; do
+        [[ -n "${candidate}" ]] || continue
+        candidate_path="$(_mcp_canonical_path "${candidate}/.mcp.json")" || continue
+        for value in "${named_paths[@]}"; do
+            if [[ "${value}" == "${candidate_path}" ]]; then
+                printf '%s\n' "${candidate}"
+                break
+            fi
+        done
+    done < <(mcp_candidate_workspaces)
+    return 0
+}
+
 # Pre-flight check: verify an MCP server can start.
 # Iterates the ordered candidate list from mcp_candidate_workspaces (#4349):
 # WORKSPACE's own .mcp.json first, falling back to the git common
@@ -682,11 +758,34 @@ for name, srv in json.load(open(sys.argv[1])).get('mcpServers', {}).items():
 # was a real, parseable config (preserving the #4230 skip when every
 # candidate is unparseable or absent).
 #
-# Under --strict-mcp-config the session never loads a project .mcp.json, so a
-# broken server there cannot affect it and must not stop the launch.
+# Under --strict-mcp-config the session loads no project .mcp.json on its
+# own, so a broken server there cannot affect it and must not stop the
+# launch -- unless a --mcp-config value names one (#18019). Claude loads each
+# named file, so each is checked, with no fallback to the other candidate:
+# a healthy one the session does not load must not hide a broken named file.
 check_mcp_server() {
     if [[ "${STRICT_MCP_MODE:-false}" == "true" ]]; then
-        log_info "Skipping project MCP pre-flight (--strict-mcp-config: .mcp.json is not loaded)"
+        local -a named=()
+        local line
+        while IFS= read -r line; do
+            [[ -n "${line}" ]] && named+=("${line}")
+        done < <(_strict_named_mcp_candidates)
+
+        if [[ ${#named[@]} -eq 0 ]]; then
+            log_info "Skipping project MCP pre-flight (--strict-mcp-config: .mcp.json is not loaded)"
+            return 0
+        fi
+
+        local candidate rc
+        for candidate in "${named[@]}"; do
+            log_info "MCP pre-flight: --mcp-config names ${candidate}/.mcp.json under --strict-mcp-config - checking it"
+            rc=0
+            _check_mcp_candidate "${candidate}" || rc=$?
+            if [[ ${rc} -eq 1 ]]; then
+                log_error "MCP pre-flight failed for the project config named by --mcp-config: ${candidate}/.mcp.json"
+                return 1
+            fi
+        done
         return 0
     fi
 
@@ -3107,6 +3206,7 @@ main() {
             break
         fi
     done
+    _collect_mcp_config_values "$@"
 
     if [[ "${SKIP_PERMISSIONS_MODE}" == "true" ]]; then
         log_info "Skip-permissions mode: ON (--dangerously-skip-permissions detected)"
