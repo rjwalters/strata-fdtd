@@ -8,7 +8,7 @@ The body below is a snapshot of GitHub label state as of the last merged docs-ma
 <!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-27T07:29:01Z (snapshot; compare against live labels)_
+_Generated: 2026-12-28T17:17:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -25,13 +25,13 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 `loom:important`; taken before unlabelled work.
 
-- **#108**: Add EM/Maxwell solver alongside acoustic FDTD
+_None._
 
 ## Ready
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#145**: Share the HDF5 loading hook across the web and desktop viewers
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -43,24 +43,17 @@ _None._
 
 Issues currently being built (`loom:building`).
 
-- **#20**: Add system tray with recent files menu
-- **#21**: Add screenshots and diagrams to documentation
-- **#108**: Add EM/Maxwell solver alongside acoustic FDTD
-- **#109**: Spike: evaluate Burn (Rust) as alternative GPU backend
 - **#118**: Refresh dependencies
-- **#121**: Give the standalone GPU solvers the convolutional PML
-- **#123**: Speaker tools: match CTA-2034 weights and catch inconsistent input
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#139**: fix(gpu): give the standalone GPU solvers the convolutional PML
-- **#142**: docs: add real screenshots, figures and CLI transcripts
+_None._
 
 ## Approved (Awaiting Merge)
 
-PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
+PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides), and PRs marked `*(draft: not queued)*` are drafts the Champion queue skips.
 
 - **#132**: chore: refresh lockfiles and require Python 3.11 — closes #118 *(held: champion critical-file hold)*
 
@@ -68,17 +61,17 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 
 Issues carrying `loom:curated`.
 
-- **#20**: Add system tray with recent files menu *(curated)*
-- **#21**: Add screenshots and diagrams to documentation *(curated)*
 - **#118**: Refresh dependencies *(curated)*
 - **#120**: Finish CUDA support in the GPU solvers *(curated)* *(held)*
-- **#121**: Give the standalone GPU solvers the convolutional PML *(curated)*
-- **#123**: Speaker tools: match CTA-2034 weights and catch inconsistent input *(curated)*
 
 ## Proposed (Architect / Hermit)
 
-- **#134**: Remove obsolete static worker bundles from both viewers *(hermit)*
-- **#141**: Remove leftover migration script and stale agent onboarding docs *(hermit)*
+- **#134**: Remove obsolete static worker bundles from both viewers *(hermit)* *(held)*
+- **#141**: Remove leftover migration script and stale agent onboarding docs *(hermit)* *(held)*
+- **#148**: Remove unused FFmpeg dependencies from the web viewer *(hermit)* *(held)*
+- **#150**: Remove unused ThreeViewer, useSimulation and probe-loader hook from @strata/ui *(hermit)* *(held)*
+- **#151**: Remove the unused, non-working second HDF5 writer and reader (io/output.py) *(hermit)* *(held)*
+- **#153**: Remove the unreachable guided tutorial from the web viewer *(hermit)* *(held)*
 
 ## Epics
 
@@ -90,13 +83,13 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 1 |
 | Very important | 1 |
-| Important | 1 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 7 |
-| Held, no other bucket | 4 |
-| PRs awaiting review | 2 |
+| Important | 0 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 1 |
+| Held, no other bucket | 3 |
+| PRs awaiting review | 0 |
 | Approved PRs awaiting merge | 1 |
-| Curated | 6 |
-| Architect / Hermit proposals | 2 |
+| Curated | 2 |
+| Architect / Hermit proposals | 6 |
 | Active epics | 0 |
 <!-- guide:plan-body:end -->

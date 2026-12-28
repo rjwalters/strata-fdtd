@@ -1,7 +1,23 @@
 # Work Log
 
+### 2026-12-28
+
+- **PR #154**: chore(loom): resync installed Loom to v0.20.196
+- **PR #138**: bench(burn-spike): evaluate Burn as a Yee-step backend
+- **Issue #109** (closed): Spike: evaluate Burn (Rust) as alternative GPU backend
+
 ### 2026-12-27
 
+- **PR #146**: fix(speaker): flag inconsistent inputs and relative spinorama levels
+- **PR #139**: fix(gpu): give the standalone GPU solvers the convolutional PML
+- **PR #136**: feat(em): Yee-grid Maxwell solver alongside the acoustic FDTD
+- **PR #144**: feat: add a desktop tray with recent simulation files
+- **PR #142**: docs: add real screenshots, figures and CLI transcripts
+- **Issue #123** (closed): Speaker tools: match CTA-2034 weights and catch inconsistent input
+- **Issue #121** (closed): Give the standalone GPU solvers the convolutional PML
+- **Issue #108** (closed): Add EM/Maxwell solver alongside acoustic FDTD
+- **Issue #20** (closed): Add system tray with recent files menu
+- **Issue #21** (closed): Add screenshots and diagrams to documentation
 - **PR #133**: feat(examples): expand the web gallery with five advanced examples
 - **PR #135**: refactor(analysis): keep FarFieldSurface as the only far-field surface
 - **PR #131**: feat(web): generate gallery thumbnails from real example runs
