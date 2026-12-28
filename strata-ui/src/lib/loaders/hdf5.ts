@@ -307,6 +307,59 @@ export async function loadTimestep(
 // =============================================================================
 
 /**
+ * Convert an HDF5 attribute or dataset value to a plain array of numbers.
+ *
+ * h5wasm hands back numeric arrays as typed arrays (integers arrive as
+ * BigInt64Array), which fail `Array.isArray` checks.
+ *
+ * @returns Plain number array, or null for scalars and strings
+ */
+function toNumberArray(value: unknown): number[] | null {
+  if (Array.isArray(value)) {
+    return value.map(Number);
+  }
+  if (ArrayBuffer.isView(value)) {
+    return Array.from(value as unknown as ArrayLike<unknown>, Number);
+  }
+  return null;
+}
+
+/**
+ * Read an [x, y, z] triple from an attribute value.
+ *
+ * @returns Position triple, or null if the value is not a numeric sequence
+ */
+function attrToTriple(value: unknown): [number, number, number] | null {
+  const numbers = toNumberArray(value);
+  if (!numbers || numbers.length < 3) {
+    return null;
+  }
+  return [numbers[0], numbers[1], numbers[2]];
+}
+
+/**
+ * Convert a probe or source position written by the Python HDF5 writer to
+ * meters.
+ *
+ * The writer stores positions as cell indices; the viewer places markers in
+ * meters. Values that are not integer cell indices are returned unchanged.
+ */
+function cellIndicesToMeters(
+  position: [number, number, number],
+  grid: HDF5Grid
+): [number, number, number] {
+  const isCellIndices = position.every(
+    (value, axis) => Number.isInteger(value) && value >= 0 && value < grid.shape[axis]
+  );
+  if (!isCellIndices) {
+    return position;
+  }
+  return position.map(
+    (value, axis) => ((value + 0.5) / grid.shape[axis]) * grid.extent[axis]
+  ) as [number, number, number];
+}
+
+/**
  * Parse HDF5 data from a Uint8Array buffer.
  */
 async function parseHDF5Buffer(
@@ -343,10 +396,10 @@ async function parseHDF5Buffer(
     const geometry = materials ? createGeometryFromMaterials(materials, grid.shape) : null;
 
     // Read probes
-    const probes = readProbes(h5file, simulation.timestep);
+    const probes = readProbes(h5file, simulation.timestep, grid);
 
     // Read sources
-    const sources = readSources(h5file);
+    const sources = readSources(h5file, grid);
 
     return {
       metadata,
@@ -420,16 +473,12 @@ function readGrid(h5file: h5wasm.File): HDF5Grid {
   // Read shape
   const shapeEntity = h5file.get("/grid/shape");
   let shape: [number, number, number] = [10, 10, 10];
-  if (shapeEntity instanceof h5wasm.Dataset) {
-    const shapeValue = shapeEntity.value;
-    if (Array.isArray(shapeValue) && shapeValue.length >= 3) {
-      shape = [Number(shapeValue[0]), Number(shapeValue[1]), Number(shapeValue[2])];
-    }
-  } else if (gridEntity.attrs.shape) {
-    const shapeValue = gridEntity.attrs.shape.value;
-    if (Array.isArray(shapeValue) && shapeValue.length >= 3) {
-      shape = [Number(shapeValue[0]), Number(shapeValue[1]), Number(shapeValue[2])];
-    }
+  const shapeFromDataset = shapeEntity instanceof h5wasm.Dataset
+    ? attrToTriple(shapeEntity.value)
+    : null;
+  const shapeFromAttrs = shapeFromDataset ?? attrToTriple(gridEntity.attrs.shape?.value);
+  if (shapeFromAttrs) {
+    shape = shapeFromAttrs;
   }
 
   // Read resolution
@@ -442,11 +491,8 @@ function readGrid(h5file: h5wasm.File): HDF5Grid {
     } else if (Array.isArray(resValue)) {
       resolution = Number(resValue[0]);
     }
-  } else if (gridEntity.attrs.resolution) {
-    const resValue = gridEntity.attrs.resolution.value;
-    if (typeof resValue === "number") {
-      resolution = resValue;
-    }
+  } else if (typeof gridEntity.attrs.resolution?.value === "number") {
+    resolution = gridEntity.attrs.resolution.value;
   }
 
   // Read extent
@@ -456,11 +502,12 @@ function readGrid(h5file: h5wasm.File): HDF5Grid {
     shape[2] * resolution,
   ];
   const extentEntity = h5file.get("/grid/extent");
-  if (extentEntity instanceof h5wasm.Dataset) {
-    const extValue = extentEntity.value;
-    if (Array.isArray(extValue) && extValue.length >= 3) {
-      extent = [Number(extValue[0]), Number(extValue[1]), Number(extValue[2])];
-    }
+  const extentFromDataset = extentEntity instanceof h5wasm.Dataset
+    ? attrToTriple(extentEntity.value)
+    : null;
+  const extentFromAttrs = extentFromDataset ?? attrToTriple(gridEntity.attrs.extent?.value);
+  if (extentFromAttrs) {
+    extent = extentFromAttrs;
   }
 
   // Read is_uniform
@@ -486,7 +533,7 @@ function readSimulationParams(h5file: h5wasm.File): HDF5SimulationParams {
   let totalTime = 0;
   let pmlThickness: number | undefined;
 
-  // Try to get numSteps from pressure dataset shape
+  // The number of frames is the number of stored snapshots
   const pressureEntity = h5file.get("/fields/pressure");
   if (pressureEntity instanceof h5wasm.Dataset && pressureEntity.shape) {
     numSteps = pressureEntity.shape[0];
@@ -496,7 +543,11 @@ function readSimulationParams(h5file: h5wasm.File): HDF5SimulationParams {
   if (simEntity && (simEntity instanceof h5wasm.Group || simEntity instanceof h5wasm.Dataset)) {
     const attrs = simEntity.attrs;
     timestep = getAttrNumber(attrs, "timestep") ?? timestep;
-    numSteps = getAttrNumber(attrs, "num_steps") ?? numSteps;
+    // num_steps counts every timestep; only use it when no snapshots were stored
+    const attrNumSteps = getAttrNumber(attrs, "num_steps");
+    if (numSteps === 0 && attrNumSteps !== undefined) {
+      numSteps = attrNumSteps;
+    }
     cflNumber = getAttrNumber(attrs, "cfl_number") ?? cflNumber;
     totalTime = getAttrNumber(attrs, "total_time") ?? numSteps * timestep;
     pmlThickness = getAttrNumber(attrs, "pml_thickness");
@@ -576,8 +627,10 @@ function createGeometryFromMaterials(
 
 /**
  * Read probe data from /probes.
+ *
+ * @param grid - Grid geometry, used to convert cell-index positions to meters
  */
-function readProbes(h5file: h5wasm.File, timestep: number): ProbeData {
+function readProbes(h5file: h5wasm.File, timestep: number, grid: HDF5Grid): ProbeData {
   const probesEntity = h5file.get("/probes");
   if (!probesEntity || !(probesEntity instanceof h5wasm.Group)) {
     return {
@@ -623,13 +676,11 @@ function readProbes(h5file: h5wasm.File, timestep: number): ProbeData {
 
     maxSamples = Math.max(maxSamples, probeData.length);
 
-    // Read position attribute
+    // Read position attribute (the writer stores cell indices)
     let position: [number, number, number] = [0, 0, 0];
-    if (probeEntity.attrs.position) {
-      const posValue = probeEntity.attrs.position.value;
-      if (Array.isArray(posValue) && posValue.length >= 3) {
-        position = [Number(posValue[0]), Number(posValue[1]), Number(posValue[2])];
-      }
+    const attrPosition = attrToTriple(probeEntity.attrs.position?.value);
+    if (attrPosition) {
+      position = cellIndicesToMeters(attrPosition, grid);
     }
 
     probes[key] = { position, data: probeData };
@@ -646,8 +697,10 @@ function readProbes(h5file: h5wasm.File, timestep: number): ProbeData {
 
 /**
  * Read source definitions from /sources.
+ *
+ * @param grid - Grid geometry, used to convert cell-index positions to meters
  */
-function readSources(h5file: h5wasm.File): HDF5Source[] {
+function readSources(h5file: h5wasm.File, grid: HDF5Grid): HDF5Source[] {
   const sourcesEntity = h5file.get("/sources");
   if (!sourcesEntity || !(sourcesEntity instanceof h5wasm.Group)) {
     return [];
@@ -667,11 +720,9 @@ function readSources(h5file: h5wasm.File): HDF5Source[] {
     const attrs = sourceEntity.attrs;
 
     let position: [number, number, number] = [0, 0, 0];
-    if (attrs.position) {
-      const posValue = attrs.position.value;
-      if (Array.isArray(posValue) && posValue.length >= 3) {
-        position = [Number(posValue[0]), Number(posValue[1]), Number(posValue[2])];
-      }
+    const attrPosition = attrToTriple(attrs.position?.value);
+    if (attrPosition) {
+      position = cellIndicesToMeters(attrPosition, grid);
     }
 
     // Try to read waveform data

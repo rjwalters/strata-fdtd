@@ -8,14 +8,23 @@
 
 > **Part 2 of 3** of [`champion-epic.md`](./champion-epic.md).
 
+## Epic Approval Workflow
+
+**Run the "Idempotency Guard for Unrevised Epics" above FIRST.**
+`ALREADY_ROUTED=yes` ends the pass immediately (a human owns the epic). Its other
+five outcomes — stray marker / operator ruled / skip silently / escalate /
+evaluate — **all enter Step 0 and then Step 0.5 first**, because "is it
+finished?" and "is it already decomposed?" are facts about the epic's
+*children*, not its text (#6516, #7666).
+Only after both decline to act do they resume their own behavior.
+
 ### Step 0: Completion-First Check — ask "is this already done?" before "is this well-shaped?" (#6516)
 
 The 6 criteria above describe an epic **awaiting decomposition**. Run against an
 epic whose work is already decomposed, executed, and merged, they are a
 **permanent deadlock**: nobody retrofits a Phase 1/2/3 skeleton onto finished
 work, so the finding never clears and the epic stays open forever, blocking every
-dependent that cites it (the #6516 incident: all four children closed, deliverable
-merged, and two buildable downstream issues sat `loom:blocked` for days). So:
+dependent that cites it (#6516). So:
 **completion is checked first, and a completion candidate never reaches Step 2's
 structural criteria on that pass.**
 
@@ -24,8 +33,7 @@ structural criteria on that pass.**
 ```bash
 # Read champion-common.md → "Step 1.5 — discover an epic's children" if not
 # already loaded this pass, then:
-# owner/repo this Champion is running in, derived with zero API calls — the same
-# derivation champion-pr-merge.md Step 5 uses.
+# owner/repo this Champion is running in, derived with zero API calls.
 THIS_REPO=$(git remote get-url origin 2>/dev/null \
   | sed -E 's#^(git@[^:]+:|https?://[^/]+/)##; s#\.git$##')
 discover_epic_children "$THIS_REPO" "$EPIC_NUMBER"
@@ -70,10 +78,10 @@ is on the default branch, however many children closed.
 ```bash
 git fetch origin --quiet   # the check reads the remote's tip, not a stale local ref
 # Path-shaped backticked tokens in the epic body. The required directory
-# component is deliberate: it keeps `loom:epic-phase`, `cargo check`, and a
-# prose "see README.md" out of the deliverable set, at the cost of missing a
-# top-level file — precision matters more here, because a false "missing" only
-# downgrades to an ask while a false "present" would close live work.
+# component keeps `loom:epic-phase`, `cargo check` and a prose "see README.md"
+# out of the deliverable set, at the cost of missing a top-level file: precision
+# over recall, because a false "missing" only downgrades to an ask while a false
+# "present" would close live work.
 DELIVERABLES=$(printf '%s\n' "$EPIC_BODY" \
   | grep -Eo '`[A-Za-z0-9._/-]+/[A-Za-z0-9._-]+\.[A-Za-z0-9]+`' | tr -d '`' | sort -u)
 MISSING=""
@@ -108,10 +116,9 @@ Read its outcome first (`VERIFY_STATE`, below): `completed` means the check
 passed, so criteria 2 and 4 are **waived for that residue only** (criteria 1 and 3
 and `EPIC_CHILD_DISCOVERY_COMPLETE=yes` still apply) and the epic closes;
 `not-planned` means it was abandoned, not passed, so it routes to the ranked
-decision as `judgement`. Without this rule the verification child would dedupe on
-`EXISTING` forever and the epic would stall with no close, no ask and no hold.
+decision as `judgement`.
 
-**0a routes; 0c writes only on 0a's say-so.** The block gates every write on
+0a routes; **0c writes only on 0a's say-so.** The block gates every write on
 `$STEP0A_OUTCOME`, the variable 0a's block publishes, and writes nothing unless
 it is one of the three outcomes 0a's table sends here (`completion-candidate`,
 `downgraded-weak-open`, `low-confidence-weak-closed`). `undecomposed`,
@@ -131,12 +138,14 @@ VERIFY_STATE=$(gh issue list --state=all --limit=50 --search "\"champion:epic-ve
       | if . == null then "none" elif .state == "OPEN" then "open"
         elif .stateReason == "NOT_PLANNED" then "not-planned" else "completed" end') || VERIFY_STATE=open  # unreadable = do nothing new
 
-# Residue kind (0c's routing). Computed here, before the branch reads it:
+# Residue kind (0c's routing), computed here before the branch reads it:
 #   machine-checkable — 0b's non-empty $MISSING, or a verification the epic body
 #     itself states ("verify that …", "confirm …"; set it by hand and name the
-#     check in $UNCERTAINTY).
+#     check in $UNCERTAINTY): an agent can run it, so it goes to a verification
+#     child. NEVER a bare loom:operator.
 #   judgement — everything else (criterion 4's comment, prose-only containment,
-#     an open weak reference: WEAK_OPEN > 0).
+#     an open weak reference: WEAK_OPEN > 0, or an acceptance call): a ranked
+#     operator decision.
 RESIDUE_KIND=judgement
 if [ -n "${MISSING:-}" ]; then RESIDUE_KIND=machine-checkable; fi
 if [ "$VERIFY_STATE" = "not-planned" ]; then
@@ -173,11 +182,9 @@ if [ "$VERIFY_STATE" = "open" ] || [ "$VERIFY_STATE" = "not-planned" ]; then
   CLOSE_DIRECTLY=no
 fi
 
-# 0a routes, 0c enforces (#15887): the outcome 0a publishes is the single
-# routing source, so this block cannot drift from 0a's table. Only the three
-# outcomes that table sends here may write; incomplete / open-containment /
-# undecomposed are another step's, and an unset value (0a's block did not run
-# in this shell) fails closed.
+# 0a routes, 0c enforces (#15887): $STEP0A_OUTCOME is the single routing
+# source, so this block cannot drift from 0a's table. An unset value (0a's
+# block did not run in this shell) fails closed.
 case "${STEP0A_OUTCOME:-}" in
   completion-candidate|downgraded-weak-open|low-confidence-weak-closed) STEP0C_MAY_WRITE=yes ;;
   *) STEP0C_MAY_WRITE=no ;;
@@ -197,13 +204,9 @@ All $EPIC_CHILD_STRONG_CLOSED linked children are closed (discovered via: $EPIC_
 ---
 *Automated by Champion role*"
 else
-  # Not confident enough to close unilaterally. Classify the residue (#10935):
-  #   machine-checkable — 0b's missing path, or a verification the epic body
-  #     states ("verify that …", "confirm …"): an agent can run it → route to an
-  #     agent as a verification child. NEVER a bare loom:operator.
-  #   judgement — criterion 4's outstanding-content comment, prose-only
-  #     containment, an open weak reference (0a's downgraded candidate), or an
-  #     acceptance call: → a ranked operator decision.
+  # Not confident enough to close unilaterally: route the residue as classified
+  # above (#10935) — a machine-checkable one to an agent, a judgement one to a
+  # ranked operator decision.
   if [ "$RESIDUE_KIND" = "machine-checkable" ]; then
     # One child per epic: VERIFY_STATE != none means one was already routed (open: wait;
     # completed: CLOSE_DIRECTLY above already closed the epic).
@@ -265,12 +268,9 @@ weak reference (`WEAK_OPEN > 0`: populated automatically from
 `$EPIC_CHILD_WEAK_OPEN_NUMS` — an unlabelled `[Epic #N] Phase M` child may be a
 real phase of this epic, #15861), or criterion 4's outstanding-content comment.
 A bare "not confident" does not satisfy it.
-`$RESIDUE_KIND` is assigned in the block above: `machine-checkable` for 0b's
-non-empty `$MISSING` and for a verification the epic body itself states;
-`judgement` for prose-only containment, an open weak reference,
-and criterion 4. When unsure, it is `judgement` — but still a ranked decision,
-never a bare `loom:operator` (a hold with no `decision` block is what #10935
-removes).
+`$RESIDUE_KIND` is assigned in the block above. When unsure, it is `judgement` —
+but still a ranked decision, never a bare `loom:operator` (a hold with no
+`decision` block is what #10935 removes).
 
 Either branch **ends the pass for this epic**: do not fall through to Step 1.
 Neither counts against "Epic Rate Limiting" below, and the guard's
@@ -297,30 +297,12 @@ defined by:
 | One `loom:epic-phase` child still open, **carrying a phase marker or an `[Epic #N] Phase M` title** (a Champion-style phase issue, #15856; without `loom:epic-phase`, a title-only match is weak — see the `WEAK_OPEN > 0` row above) | Falls through Step 0.5 to Step 1; "Phase Progression" unaffected |
 | One strong child still open, **discovered without a `loom:epic-phase` phase marker or labelled `[Epic #N] Phase M` title** (Curator decomposition / sub-issues / task list) | Step 0.5's tracking-umbrella stand-down: one comment per body hash, then silence. **No** structural evaluation, no `loom:operator` (#7666) |
 
-**Invariants a future edit must preserve:**
-
-- **Completion is evaluated before structure, never after.** Reordering these so
-  Step 2 can reject first reinstates the exact deadlock (#6516).
-- **Discovery stays marker-independent.** Narrowing 0a back to the phase-marker
-  query re-blinds the check to every epic Champion did not decompose itself.
-- **Nothing closes on prose alone.** Weak (`Epic #N` mention) evidence may only
-  reach the operator ask; autonomous closure requires containment. The same
-  holds in the other direction: an *open* weak reference (`WEAK_OPEN > 0` with
-  `STRONG_OPEN == 0`, e.g. an unlabelled `[Epic #N] Phase M` child, #15861 —
-  whether containment children are closed or absent) routes to that operator
-  ask naming the open issue numbers — a completion candidate needs
-  `WEAK_OPEN == 0`.
-- **A failed or truncated read is never "no children".** Discovery that did not
-  complete must not reach 0b/0c's close, however many children closed (#10935).
-- **The operator is asked only through a ranked decision.** A machine-checkable
-  residue goes to an agent as a verification child; a judgement residue goes
-  through `operator-decision apply`. A bare `loom:operator` is neither.
-- **Absence of children is undecomposed, not done.** All-zero counts must route
-  to Step 0.5 (which declines) and on to Step 1, never to 0c.
-- **0c writes only on 0a's say-so.** 0c's block gates its writes on
-  `$STEP0A_OUTCOME`, never on a predicate it re-derives from the counts, so
-  0a's table and 0c's enforcement are one list (#15887). An unset value fails
-  closed.
+The invariants behind these rows — completion before structure,
+marker-independent discovery, no close on prose alone, a failed read is never
+"no children", the operator is asked only through a ranked decision, absence of
+children is undecomposed, and 0c writes only on 0a's say-so — are each stated at
+the step that enforces them (0a, 0c), and listed with their rationale for
+editors in the rationale doc under "Step 0".
 
 ### Step 0.5: Tracking-Umbrella Stand-Down — an already-decomposed epic is not awaiting decomposition (#7666)
 
@@ -354,10 +336,10 @@ Check each of the 6 criteria above. If ANY criterion fails, skip to Step 4 (reje
 
 An epic's own phase description sometimes names an external blocker — e.g.
 "Phase 1 — Blocked by: `owner/repo#N`" — often another epic, sometimes in a
-different repo. **Do not read that reference as a bare `state == OPEN` check** —
-an epic can sit open for months after every capability child has shipped, simply
-because nobody ran "Epic Completion" below to close it; treating that as a live
-block is what produced the unrecoverable cross-repo deadlock behind #5211.
+different repo. **Do not read that reference as a bare `state == OPEN` check**:
+an epic can sit open for months after every capability child has shipped, and
+reading that as a live block deadlocks every dependent that cites it, across
+repositories (#5211).
 
 If the phase you are about to create issues for (Step 3, or a later phase
 under "Phase Progression") names such a reference:
@@ -374,47 +356,31 @@ under "Phase Progression") names such a reference:
 |---|---|
 | `not-epic` | Unchanged — plain state check (`OPEN` holds the phase, `CLOSED` proceeds) |
 | `resolved` | Proceed to Step 3 / next-phase creation as normal |
-| `blocked-not-started` / `blocked-in-progress` | Genuine, unresolved blocker — hold this phase (comment + keep `loom:epic`), exactly as before this section existed |
-| `epic-complete-unpromoted` | **Proceed to Step 3 / next-phase creation anyway.** Unlike a proposal in `champion-issue-promo.md` (which can only pass or fail a promotion decision), Champion evaluating an epic already has standing authority to create phase issues directly — so here the constructive action *is* "unblock and proceed", not just "stop failing the check". The shared check still posts its flag/escalation comments on this epic (as `DEPENDENT_ISSUE`) and on the referenced epic, exactly as documented in `champion-common.md` Step 4, so the trail is preserved even though this epic itself is not held |
+| `blocked-not-started` / `blocked-in-progress` | Genuine, unresolved blocker — hold this phase (comment + keep `loom:epic`) |
+| `epic-complete-unpromoted` | **Proceed to Step 3 / next-phase creation anyway.** Champion evaluating an epic already has standing authority to create phase issues directly — unlike a proposal in `champion-issue-promo.md`, which can only pass or fail a promotion decision — so here the constructive action *is* "unblock and proceed", not just "stop failing the check". The shared check still posts its flag/escalation comments on this epic (as `DEPENDENT_ISSUE`) and on the referenced epic, as documented in `champion-common.md` Step 4, so the trail is preserved even though this epic itself is not held |
 
-This changes behavior only for `epic-complete-unpromoted` — an epic whose
-external blocker is genuinely still in progress or not yet decomposed
-continues to hold exactly as it did before this section existed.
+An epic whose external blocker is genuinely still in progress or not yet
+decomposed continues to hold, exactly as before this section existed.
 
 ### Step 2.75: Pre-Creation Existence Check for Phase Issues (#6601)
 
 **Run this immediately before the `gh issue create` loop, at BOTH creation
 sites — Step 3 (Phase 1) below and "Creating Next Phase Issues" (Phase N+1)
-under "Phase Progression" — never only at one.**
+under "Phase Progression" — never only at one.** Without it a later pass re-ran
+phase-issue creation for an already-completed-and-closed phase and created a
+second, duplicate set carrying the identical marker (#6601).
 
-**Problem this section fixes (#6601)**: neither creation site had *any*
-pre-creation existence check, so a later pass re-ran phase-issue creation for an
-already-completed-and-closed phase and created a second, duplicate set carrying
-the identical marker. The two creations were ~2 hours apart, not simultaneous —
-a missing idempotency check, not a race — so the fix is a query, not a lock (see
-"Why this alone is sufficient — no mutex change" below).
-
-**Phase-form normalization (#6967)**: the marker's phase token is not always a
-plain integer — a foreign convention or another tool can leave a letter-form
-marker (`phase:B`) on an existing issue, and a later pass re-deriving `PHASE=2`
-must still recognize it as "already exists" or it creates a duplicate; an exact
-literal `--search` match cannot (GitHub treats `phase:B` and `phase:2` as
-unrelated). `canonicalize_phase()` maps both forms (`A`/`B`/`C`/… and
-`1`/`2`/`3`/…, case-insensitively) to the same integer; an unrecognized token
-is left as-is so it can never *falsely* collapse into a match.
-
-**Title-identified phase children (#15856)**: the marker query saw only
-children carrying `<!-- loom:epic:N:phase:M -->`. A phase issue filed directly
-— by the operator or another role — commonly carries the `loom:epic-phase`
-label and an exact `[Epic #N] Phase M: …` title but no marker, so this check
-reported `EXISTING_COUNT=0`, and "Detecting Phase Completion" below reported an
-empty phase for a phase that exists (kicad-tools#5784 and #6441). Both call
-sites now read the **same** widened candidate set — every `loom:epic-phase`
-issue, each one's own phase token taken from its marker, else from its anchored
-title. They must be widened together: completion alone would let a title-only
-phase read as complete while this check still saw nothing for phase N+1 and
-created a duplicate set, which is exactly what #6601 added this section to
-prevent.
+- **Phase-form normalization (#6967)**: a letter-form marker (`phase:B`) left
+  by another tool is the same phase as `phase:2`. `canonicalize_phase()` maps
+  `A`/`B`/`C`/… and `1`/`2`/`3`/…, case-insensitively, to one integer; an
+  unrecognized token is returned unchanged, so it can never *falsely* collapse
+  into a match.
+- **Title-identified phase children (#15856)**: a phase issue filed directly
+  may carry the `loom:epic-phase` label and an `[Epic #N] Phase M: …` title but
+  no marker, so each candidate's phase token is read from its marker, else from
+  its anchored title. This check and "Detecting Phase Completion" must read the
+  **same** widened candidate set: widened apart, completion sees a title-only
+  phase that this check then creates again.
 
 ```bash
 EPIC_NUMBER=<number>
@@ -436,22 +402,17 @@ canonicalize_phase() {
 }
 CANONICAL_PHASE=$(canonicalize_phase "$PHASE")
 
-# Any state — a materialized-and-CLOSED phase must dedupe exactly like an
-# open one (that's precisely the incident this fixes: the canonical set was
-# closed-complete, not open, when the duplicate was created). This is the
-# same query "Detecting Phase Completion" already uses below, so the two
-# call sites can never disagree about what "already exists" means. Cached
-# (${GH_READ:-gh}) — this is a content check, not claim arbitration.
+# Any state — a materialized-and-CLOSED phase dedupes exactly like an open
+# one (#6601). The same query "Detecting Phase Completion" uses below, so the
+# two call sites cannot disagree about what "already exists" means. Cached
+# (${GH_READ:-gh}) — a content check, not claim arbitration.
 #
-# Fetched UNFILTERED by epic and narrowed locally (#15856): the earlier body
-# `--search` for `loom:epic:N:phase` could not return a phase child whose body
-# has no marker. The narrowing #6967 moved out of the query — never ask for
-# one literal phase token, compare canonicalized phase tokens instead — now
-# happens entirely in the filter below, so a differently-formed marker
-# (`phase:B`) and a title-only child are admitted by the same rule. Includes
-# loom:frozen (dedup). `--limit=500` keeps the newest 500 `loom:epic-phase`
-# issues of the whole repository — the bound `discover_epic_children` reads and
-# flags as incomplete; a repository past it is seen here through that window.
+# Fetched UNFILTERED by epic and phase and narrowed in the filter below
+# (#15856, #6967): a body `--search` cannot return a phase child whose body
+# has no marker, and asking for one literal phase token misses a letter-form
+# one. Includes loom:frozen (dedup). `--limit=500` keeps the newest 500
+# `loom:epic-phase` issues of the repository — the bound `discover_epic_children`
+# reads and flags as incomplete.
 CANDIDATE_PHASE_ISSUES=$(${GH_READ:-gh} issue list \
   --label="loom:epic-phase" \
   --state=all \
@@ -459,18 +420,15 @@ CANDIDATE_PHASE_ISSUES=$(${GH_READ:-gh} issue list \
   --json number,title,state,body \
   --jq '.')
 
-# Each candidate's own phase token decides membership: the body marker's (the
-# historical form), else the digits of an anchored `[Epic #N] Phase M` title
-# (#15856). Canonicalized comparison is what makes `phase:B` match `PHASE=2`
-# (both canonicalize to 2) while `phase:1` never matches `PHASE=2` (#6967),
-# and it parses the whole phase number, so `Phase 10` never counts toward
-# `PHASE=1`. The title must START with `[Epic #<full epic number>] Phase
-# <digits>`: a different parent (`#12` vs epic `#1`) or a mid-title mention
-# never matches, and a letter phase (`Phase B`) or a letter-suffixed one
-# (`Phase 1A`) is not read from a title. `([^0-9A-Za-z]|$)` is jq's `\b`,
-# spelled for sed: the phase digits must end at a non-word character or at
-# the title's end. A candidate carrying neither form is not a phase child of
-# this epic; one carrying both is emitted once, on the marker's phase.
+# Each candidate's own phase token decides membership: the body marker's, else
+# the digits of an anchored `[Epic #N] Phase M` title (#15856). Canonicalized
+# comparison makes `phase:B` match `PHASE=2` while `phase:1` never does (#6967),
+# and the whole number is parsed, so `Phase 10` never counts toward `PHASE=1`.
+# The title must START with `[Epic #<full epic number>] Phase <digits>`: another
+# parent (`#12` vs epic `#1`), a mid-title mention, a letter phase (`Phase B`)
+# or a letter-suffixed one (`Phase 1A`) never matches. `([^0-9A-Za-z]|$)` is
+# jq's `\b`, spelled for sed. A candidate carrying neither form is not a phase
+# child of this epic; one carrying both is emitted once, on the marker's phase.
 EXISTING_PHASE_ISSUES=$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq -c '.[]' | while IFS= read -r issue; do
   ISSUE_PHASE=$(printf '%s' "$issue" | jq -r '.body' | \
     grep -oE "loom:epic:$EPIC_NUMBER:phase:[A-Za-z0-9]+" | head -1 | \
@@ -485,12 +443,9 @@ done | jq -s '.')
 EXISTING_COUNT=$(printf '%s\n' "$EXISTING_PHASE_ISSUES" | jq 'length')
 
 if [ "$EXISTING_COUNT" -gt 0 ]; then
-  # Already materialized. CLOSED counts exactly the same as OPEN — a phase
-  # closed as merged-and-shipped AND a phase closed as "not planned" both
-  # count as materialized: either way the set of issues for this phase
-  # already exists and must never be recreated. (Explicit AC decision,
-  # #6601: "not planned" is not treated differently from "merged" here —
-  # both are simply CLOSED to this state==all query.)
+  # Already materialized. CLOSED counts exactly the same as OPEN, whether the
+  # phase closed as merged or as "not planned" (#6601): the set of issues for
+  # this phase exists and must never be recreated.
   STANDDOWN_MARKER="<!-- champion:epic-phase-standdown:$EPIC_NUMBER:$PHASE -->"
   ALREADY_COMMENTED=$(${GH_READ:-gh} issue view "$EPIC_NUMBER" --json comments \
     --jq --arg m "$STANDDOWN_MARKER" '[.comments[] | select(.body | contains($m))] | length')
@@ -518,19 +473,10 @@ else
 fi
 ```
 
-#### Why this alone is sufficient — no mutex change (#6601, addresses the mutex-scope AC)
-
-The `#3707` `IssueCreationMutex` (`loom-daemon/src/issue_creation_mutex.rs`) is
-an in-process `tokio::sync::Mutex` held only inside `epic_supervisor.rs`; it
-cannot serialize a plain Champion pass (a separate `claude` process) against the
-daemon, and extending it would need a persistent forge-visible lock — a
-materially bigger change than the failure calls for. That failure was two
-creations ~2 hours apart with the first phase closed in between, which the
-existence check above closes exactly. The residual — two creators evaluating
-this check in the same instant, both observing `EXISTING_COUNT=0` — is the same
-already-accepted risk the "Idempotency Guard for Unrevised Epics" documents for
-its own marker check: bounded to one extra, dedupable-on-next-pass set rather
-than an unbounded stream. No incident evidence implicates that window.
+No lock is added for two creators running this check in the same instant: the
+duplicate #6601 fixed was two creations about two hours apart, which the check
+above closes, and the residual race is bounded to one extra,
+dedupable-on-next-pass set.
 
 ### Step 3: Approve and Create Phase 1 Issues
 
@@ -590,3 +536,118 @@ Epic will progress to Phase 2 when all Phase 1 issues are closed.
 ```
 
 3. **Keep epic open** - it tracks progress across all phases.
+
+### Step 4: Reject (One or More Criteria Fail)
+
+If any criteria fail, first check whether this rejection should **escalate**
+instead of posting another comment — the mechanism that stops the duplicate
+"Epic Needs Revision" loop:
+
+```bash
+# All five were computed by the "Idempotency Guard for Unrevised Epics" above,
+# which always runs first — do NOT recompute them here:
+#   PRIOR_REJECTIONS   — posted "Champion Review: Epic Needs Revision" comments (any revision)
+#   SKIP_STREAK        — silent skips recorded for THIS body revision (0 if the marker did not match)
+#   ALREADY_ROUTED     — yes when loom:operator, loom:blocked, or loom:frozen is present (#7734)
+#   OPERATOR_RULED     — yes when loom:operator was removed after THIS revision's rejection (#7921)
+#   ESCALATE_UNREVISED — yes when the guard sent you straight here without re-evaluating
+UNREVISED_EVALS=$(( PRIOR_REJECTIONS + SKIP_STREAK ))
+```
+
+**If `ESCALATE_UNREVISED=yes`, or `UNREVISED_EVALS >= ${LOOM_MAX_UNREVISED_EVALUATIONS:-2}`
+— and, in both cases, `PRIOR_REJECTIONS >= 1`, `ALREADY_ROUTED=no`, and
+`OPERATOR_RULED=no`** — escalate to the operator instead of rejecting again.
+`PRIOR_REJECTIONS >= 1` ties this branch to a **real, posted**
+`Champion Review: Epic Needs Revision` comment: an epic nobody has ever rejected
+must never reach it, whatever markers its thread carries (#7666). Keep
+`loom:epic` (parked, not withdrawn) and apply `loom:operator`: repeatedly
+failing structural criteria is a judgement call about shape, never a
+self-clearing dependency wait, so a `Blocked by #N` line is never right here.
+
+List what was counted (#12081): one line per posted rejection (its `html_url`), then one line for the
+unrevised re-entries, linking the verdict comment that carries the tally. The total reads
+`N posted rejection(s) + M unrevised re-entr(ies)`, never "rejected N+M times" — a re-entry
+is a counted non-verdict, and the operator must be able to tell the two apart.
+
+```bash
+# Portable sha256 — same fallback shape as the "Idempotency Guard for Unrevised
+# Epics" section above (`_sha256`, restated here so this block is self-contained
+# and does not depend on that section having already run in this shell).
+_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256
+  else cksum; fi
+}
+ESCALATE_MARKER="<!-- champion:epic-escalated -->"
+EVALUATIONS_TEXT=$(gh api "repos/{owner}/{repo}/issues/<number>/comments" --paginate \
+  --jq '.[] | select(.body | contains("Champion Review: Epic Needs Revision")) | "- posted rejection: " + .html_url')
+[ "$SKIP_STREAK" -gt 0 ] && EVALUATIONS_TEXT="$EVALUATIONS_TEXT
+- $SKIP_STREAK unrevised re-entry(ies), no comment (tally on the verdict comment: $(printf '%s\n' "$VERDICT_COMMENT" | jq -r '.html_url // "link unavailable"'))"
+# Options (operator-decision.md): restructure / close / file as ordinary issues.
+loom-daemon operator-decision apply <number> --input /tmp/decision-<number>.json \
+  && J=$(gh issue view <number> --json title,body) \
+  && BODY_HASH=$(printf '%s\n%s' "$(jq -r .title <<<"$J")" "$(jq -r .body <<<"$J")" | _sha256 | awk '{print substr($1, 1, 16)}') \
+  && ./.loom/scripts/post-comment.sh <number> --body "$ESCALATE_MARKER
+<!-- champion:epic-verdict:body-$BODY_HASH -->
+**Champion: Escalating to Operator — Epic Rejected Repeatedly Without Revision**
+
+Evaluated $UNREVISED_EVALS+ times with converging feedback ($PRIOR_REJECTIONS posted rejection(s) + $SKIP_STREAK unrevised re-entry(ies)), never revised. Re-evaluating changes nothing and skipping hides it. Ranked options are in the body.
+
+**Evaluations counted:**
+$EVALUATIONS_TEXT
+
+**Recurring findings:**
+- [Criterion that failed, repeated across rejections]: [Specific reason]
+
+---
+*Automated by Champion role*"
+```
+
+`apply` rewrites the body, so the hash is re-derived and stamped on the comment:
+an un-park then reads as `OPERATOR_RULED` (#7921). On exit 1, fix the JSON and re-run.
+
+**Anti-regression caveat (#6715): `apply` above removes no label and must not remove `loom:epic`**
+(epics are discovered by it and nothing re-applies it).
+
+When you arrive here via `ESCALATE_UNREVISED=yes` you have **not** re-run the 6
+criteria, and must not: the title and body are byte-identical to the revision the
+prior verdict was written against. Lift the **Recurring findings** verbatim from
+that prior "Epic Needs Revision" comment (`$COMMENT_BODY`, fetched by the guard).
+
+**Otherwise** (first or second evaluation, not yet routed): leave detailed
+feedback and keep the `loom:epic` label.
+
+```bash
+# Both markers are load-bearing: $VERDICT_MARKER makes the next cycle skip
+# silently; the skip tally (seeded at 0) is what that silent skip increments, so
+# the epic still escalates on schedule while staying quiet.
+./.loom/scripts/post-comment.sh <number> --body "$VERDICT_MARKER
+<!-- champion:epic-unrevised-skips:$BODY_HASH:0 -->
+**Champion Review: Epic Needs Revision**
+
+This epic requires additional work before approval:
+
+- [Criterion that failed]: [Specific reason]
+- [Another criterion]: [Specific reason]
+
+**Recommended actions:**
+- [Specific suggestion 1]
+- [Specific suggestion 2]
+
+Keeping \`loom:epic\` label. The Architect can revise and resubmit.
+
+---
+*Automated by Champion role*"
+```
+
+`$VERDICT_MARKER` and `$BODY_HASH` come from the guard above. **This rejection
+template is the only place in this file that may emit `$VERDICT_MARKER`** — the
+single-writer rule under the guard's "Hard constraint", enforced by
+`defaults/scripts/tests/test-champion-epic-verdict-marker-scope.sh`. Omitting
+the verdict marker (or substituting a timestamp-keyed one) reopens the
+duplicate-comment loop; omitting the `champion:epic-unrevised-skips:$BODY_HASH:0`
+line beside it makes skips free, so `UNREVISED_EVALS` never advances past
+`PRIOR_REJECTIONS` and an unrevised epic is skipped quietly forever. **Both
+markers ship together or neither works.**
+
+---

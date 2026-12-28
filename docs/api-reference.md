@@ -524,6 +524,36 @@ foam = DebyeModel(
 
 ---
 
+## Electromagnetic Solver
+
+`strata_fdtd.em` runs Maxwell's equations on the Yee grid with the same
+staggered fields, CPML and pole-based materials as the acoustic solver; see
+[em-solver.md](em-solver.md) for the full guide.
+
+```python
+from strata_fdtd.em import C_0, EMFDTDSolver, EMPML, CurrentSheet, GaussianPulse
+
+solver = EMFDTDSolver(shape=(1200, 1, 1), resolution=C_0 / 10e9 / 40)
+solver.add_boundary(EMPML(depth=10))
+solver.add_source(CurrentSheet("z", "x", 20 * solver.dx, GaussianPulse(10e9)))
+probe = solver.add_probe("probe", (300 * solver.dx,))
+solver.run(duration=4.5e-9)
+```
+
+**Classes:**
+- **`EMFDTDSolver(shape, resolution, background=VACUUM, courant=0.95)`**: fields `E`, `H`, `D` of shape `(3, nx, ny, nz)`; `set_material(material, mask)`, `add_source`, `add_probe`, `add_boundary`, `run(duration=..., steps=...)`, `compute_energy()`. An axis one cell wide makes a 1D or 2D problem.
+- **`EMPML(depth, axis, ...)`**: convolutional perfectly matched layer for `E` and `H`.
+- **`Dielectric(name, eps_r, mu_r, sigma, poles)`** with **`DebyePole(delta_chi, tau)`** and **`LorentzPole(delta_chi, omega_0, gamma)`**; `permittivity(omega)`, `refractive_index(omega)`. Library: `VACUUM`, `FUSED_SILICA`, `FR4`, `SILICON`, `WATER`.
+- **`CurrentSheet(component, axis, position, waveform, width)`**, **`ElectricDipole(component, position, waveform)`**, waveforms **`GaussianPulse(frequency, bandwidth)`** and **`RampedSine(frequency, ramp)`**.
+- **`Probe`**: `E` and `H` of shape `(steps, 3)` and times `t`; `H` is sampled at `t - dt / 2`, `H_at_t` is averaged onto `t[:-1]`.
+
+**Helpers (`strata_fdtd.em.analytic`):**
+- **`measure_slab(solver, probe_before, probe_after, reference_before, reference_after, front=, thickness=, index=)`** → `(frequencies, r, t)` from two runs of one pulse.
+- **`fresnel_coefficients(n1, n2)`**, **`slab_coefficients(n0, n1, n2, phase)`**, **`numerical_wavenumber(omega, dx, dt, c)`**, **`discrete_fresnel_coefficients(k1, k2)`**, **`spectrum(samples, dt)`**.
+- Constants `EPS_0`, `MU_0`, `C_0`, `ETA_0`.
+
+---
+
 ## Utility Functions
 
 ### has_native_kernels
@@ -642,6 +672,7 @@ print("✓ Simulation complete!")
 - **[CLI Reference](cli-reference.md)** - Command-line tool
 - **[Viewer Mode Guide](viewer-guide.md)** - Visualization
 - **[Troubleshooting](troubleshooting.md)** - Common issues
+- **[Electromagnetic Solver](em-solver.md)** - Maxwell's equations on the Yee grid
 
 ---
 
@@ -681,6 +712,13 @@ print("✓ Simulation complete!")
 - `materials.aluminum` - Aluminum properties
 - `materials.pzt5` - PZT-5 piezoelectric ceramic
 - `DebyeModel` - Custom lossy material
+
+### Electromagnetics (`strata_fdtd.em`)
+- `EMFDTDSolver` - Yee-grid solver for Maxwell's equations in 1D, 2D and 3D
+- `EMPML` - Convolutional PML for `E` and `H`
+- `Dielectric`, `DebyePole`, `LorentzPole` - Media with auxiliary equations
+- `CurrentSheet`, `ElectricDipole`, `GaussianPulse`, `RampedSine` - Sources
+- `measure_slab`, `fresnel_coefficients`, `slab_coefficients` - Spectra against theory
 
 ### Utilities
 - `has_native_kernels` - Check native backend

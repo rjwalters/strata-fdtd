@@ -175,8 +175,10 @@ update_work_plan() {
 # unrelated titles. Zero bullets passes; a failed lookup fails closed.
 #
 # SUFFIX LOCKSTEP: Approved rows append ` — closes #A, #B` for the PR's
-# sorted closing refs, then the approved_hold_suffix() hold marker (#15325;
-# Operator Attention rows are title + that marker alone). "Issues with Open PRs (Not Dispatchable)" rows
+# sorted closing refs, then the approved_hold_suffix() hold marker (#15325),
+# then the approved_draft_suffix() draft marker (#17930). Operator Attention
+# rows are title + those two markers alone, and only for a genuinely held
+# PR — a draft marker on its own never earns a row there. "Issues with Open PRs (Not Dispatchable)" rows
 # (#14785) append the open_pr_annotation() suffix, verified against a fresh
 # inventory read through the SAME helper the render used. Other sections may
 # append one section tag (` *(curated)*` / ` *(architect)*` / ` *(hermit)*`)
@@ -184,7 +186,7 @@ update_work_plan() {
 # can be title text.
 # Keep these rules paired with the render in test-guide-work-plan-provenance.sh.
 verify_plan_provenance() {
-  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx
+  local body="$1" line num rest got tag ok bad=0 approved=0 openpr=0 opatt=0 approved_json="" openpr_inv="" ann refs hsfx dsfx
   while IFS= read -r line; do
     case "$line" in
       '## Approved (Awaiting Merge)') approved=1; openpr=0; opatt=0; continue ;;
@@ -220,9 +222,11 @@ verify_plan_provenance() {
     if [ "$approved" -eq 1 ] || [ "$opatt" -eq 1 ]; then
       # Fetch once on the first Approved / Operator Attention row, even a
       # plain one: omitting every ref must fail just as changing a single
-      # number does. `body` rides along for approved_hold_suffix() (#15325).
+      # number does. `body` rides along for approved_hold_suffix() (#15325)
+      # and `isDraft` for approved_draft_suffix() (#17930) — the inventory
+      # fetch already carries it; this is the same flag from the same forge.
       if [ -z "$approved_json" ]; then
-        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,closingIssuesReferences \
+        approved_json=$("$GH_READ" pr list --label "loom:pr" --state open --limit 200 --json number,labels,body,isDraft,closingIssuesReferences \
           --jq '[.[] | select(any(.labels[]?.name; . == "loom:frozen") | not)]') || return 1
       fi
       # jq 1.6 exits 0 on zero-byte or whitespace-only input without consuming
@@ -241,12 +245,16 @@ verify_plan_provenance() {
       # Operator Attention section carries the suffix but never the closes
       # list (held rows stay `title` + suffix).
       hsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_hold_suffix)" || return 1
+      # #17930: likewise the draft marker, from the same object's `isDraft`.
+      # The emptiness test below stays the HOLD's alone: a draft marker
+      # without a hold is not an Operator Attention row.
+      dsfx="$(jq -c --argjson n "$num" '.[] | select(.number == $n)' <<<"$approved_json" | approved_draft_suffix)" || return 1
       if [ "$opatt" -eq 1 ]; then
-        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx" ]; then
+        if [ -z "$hsfx" ] || [ "$rest" != "$got$hsfx$dsfx" ]; then
           echo "provenance: #$num Operator Attention row does not match a held approval in $GUIDE_REPO" >&2; bad=1
         fi
-      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx" ]; then
-        echo "provenance: #$num Approved title, closing refs or hold suffix differ from $GUIDE_REPO" >&2; bad=1
+      elif [ "$rest" != "$got${refs:+ — closes $refs}$hsfx$dsfx" ]; then
+        echo "provenance: #$num Approved title, closing refs, hold suffix or draft marker differ from $GUIDE_REPO" >&2; bad=1
       fi
       continue
     fi

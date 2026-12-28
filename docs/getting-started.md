@@ -65,28 +65,39 @@ python -c "from strata_fdtd.core.solver import has_native_kernels, get_native_in
 
 If native kernels are available, you should see information about OpenMP threads and compiler version.
 
-### Step 4: Install Web Visualizer (Optional)
+### Step 4: Install the Web Viewer (Optional)
 
-To visualize simulation results, install the web-based viewer:
+To visualize simulation results, install the web-based viewer. It is the `strata-web` package of the repository's pnpm workspace, so run these from the repository root:
 
 ```bash
-cd viz
-
 # Install pnpm if not already installed (the version pinned in package.json)
 npm install -g pnpm@10.29.3
 
-# Install dependencies
+# Install workspace dependencies (approve the esbuild build script if pnpm asks)
 pnpm install
 
+# Build the shared UI library that strata-web imports
+pnpm --filter @strata/ui build
+
 # Start development server
-pnpm dev
+pnpm --filter strata-web dev
 ```
 
-The visualizer will be available at http://localhost:5173.
+The viewer will be available at http://localhost:5173/viewer.
 
 ## Your First Simulation
 
 Let's create a simple simulation of a Gaussian pulse propagating through air.
+
+The toolchain has three parts. A simulation script (written by hand or with the Builder in the desktop app) sets up the solver; the `fdtd-compute` command runs it and writes an HDF5 file with probe data and pressure snapshots; the web viewer and Python then read that file.
+
+```mermaid
+flowchart LR
+    A["Simulation script<br/>or Builder"] --> B["fdtd-compute<br/>runs solver.run()"]
+    B --> C["results.h5<br/>probes + pressure snapshots"]
+    C -->|upload| D["Web viewer<br/>3D, slice, probe plots, export"]
+    C -->|h5py / HDF5ResultReader| E["Python analysis<br/>plots, FFT"]
+```
 
 ### Step 1: Create a Simulation Script
 
@@ -103,6 +114,7 @@ from strata_fdtd import (
     GaussianPulse,
     FDTDSolver,
 )
+from strata_fdtd.core.solver import get_native_info
 
 # Create the FDTD solver
 # - 100x100x100 cells
@@ -133,19 +145,18 @@ solver.add_probe(
 )
 
 # Print simulation info
+native = get_native_info()
 print(f"Grid shape: {solver.grid.shape}")
-print(f"Grid resolution: {solver.grid.resolution*1e3:.2f} mm")
-print(f"Timestep: {solver.dt*1e9:.3f} ns")
-print(f"Estimated memory: {solver.estimate_memory_mb():.1f} MB")
-print(f"Backend: {solver.backend}")
-print(f"Threads: {solver.num_threads}")
+print(f"Grid resolution: {solver.dx*1e3:.2f} mm")
+print(f"Timestep: {solver.dt*1e6:.3f} us")
+print(f"Native kernels: {solver.using_native} ({native['num_threads']} threads)")
 print()
 
 # Run the simulation
-# Duration is in seconds (0.001s = 1ms)
+# Duration is in seconds (0.001s = 1ms); snapshots every 25 steps for the viewer
 print("Running simulation...")
-solver.run(duration=0.001, output_file="results.h5")
-print("✓ Simulation complete!")
+solver.run(duration=0.001, output_file="results.h5", snapshot_interval=25)
+print("Simulation complete!")
 print(f"Output saved to: results.h5")
 ```
 
@@ -155,38 +166,36 @@ print(f"Output saved to: results.h5")
 python my_first_sim.py
 ```
 
-**Expected output:**
+**Expected output** (with the native kernels installed; a run without them reports `Native kernels: False (1 threads)`):
+
 ```
 Grid shape: (100, 100, 100)
 Grid resolution: 1.00 mm
-Timestep: 1.942 ns
-Estimated memory: 240.0 MB
-Backend: native
-Threads: 8
+Timestep: 1.599 us
+Native kernels: True (4 threads)
 
 Running simulation...
-[████████████████████████████████] 100% | 515000/515000 steps
-✓ Simulation complete!
+Simulation complete!
 Output saved to: results.h5
 ```
 
 **What just happened?**
 
-1. A 100×100×100 grid was created (1 million cells, ~240 MB)
+1. A 100×100×100 grid was created (1 million cells)
 2. A 40 kHz Gaussian pulse was injected at x=25mm
-3. The wave propagated through the grid for 1ms of simulated time (~515,000 timesteps)
-4. Pressure fields were saved to `results.h5` every few timesteps
-5. The probe recorded pressure over time at x=75mm
+3. The wave propagated through the grid for 1ms of simulated time (626 timesteps of 1.6 µs)
+4. Pressure fields were saved to `results.h5` every 25 timesteps (26 snapshots, about 76 MB)
+5. The probe recorded pressure over time at x=75mm (626 samples)
 
 ### Step 3: Visualize the Results
 
 #### Option A: Using the Web Visualizer
 
-1. Make sure the visualizer is running (`pnpm dev` in the `viz/` directory)
-2. Open http://localhost:5173 in your browser
-3. Click "Upload Results" and select `results.h5`
-4. Use the playback controls to scrub through time
-5. Watch the pulse propagate from the source to the probe
+1. Make sure the viewer is running (`pnpm --filter strata-web dev` from the repository root)
+2. Open http://localhost:5173/viewer in your browser
+3. Drop `results.h5` on the upload area
+4. Under **Voxel Display → Geometry**, click **Points** so the pressure field is drawn
+5. Use the playback controls to scrub through time and watch the pulse propagate from the source to the probe
 
 **Visualizer features:**
 - **Playback controls**: Play, pause, scrub through time
@@ -197,68 +206,63 @@ Output saved to: results.h5
 
 #### Option B: Using Python (Quick Analysis)
 
+The HDF5 file holds the probe time series under `/probes/<name>` and the saved pressure fields under `/fields/pressure`:
+
 ```python
 import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Load results
 with h5py.File("results.h5", "r") as f:
-    # Load probe data
-    probe_data = f["probes/downstream/pressure"][:]
-    probe_time = f["probes/downstream/time"][:]
+    shape = tuple(f["grid"].attrs["shape"])       # (100, 100, 100)
+    resolution = f["grid"].attrs["resolution"]    # 0.001 m
+    dt = f["simulation"].attrs["timestep"]        # 1.6e-6 s
+    probe = f["probes/downstream"][:]             # one sample per timestep
+    snapshot = f["fields/pressure"][4]            # frame 4 = step 100 (interval 25)
 
-    # Load a snapshot at t=500 steps
-    snapshot = f["snapshots/500"][:]
+time_us = np.arange(len(probe)) * dt * 1e6
+freq_khz = np.fft.rfftfreq(len(probe), dt) / 1e3
 
-# Plot probe time series
-plt.figure(figsize=(12, 4))
-
-plt.subplot(1, 2, 1)
-plt.plot(probe_time * 1e6, probe_data)
-plt.xlabel("Time (µs)")
-plt.ylabel("Pressure (Pa)")
-plt.title("Pressure at Probe")
-plt.grid(True)
-
-# Plot FFT
-plt.subplot(1, 2, 2)
-dt = probe_time[1] - probe_time[0]
-freq = np.fft.rfftfreq(len(probe_data), dt)
-fft = np.abs(np.fft.rfft(probe_data))
-plt.plot(freq / 1e3, fft)
-plt.xlabel("Frequency (kHz)")
-plt.ylabel("Magnitude")
-plt.title("Frequency Spectrum")
-plt.xlim(0, 100)
-plt.grid(True)
-
+fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(15, 4))
+ax1.plot(time_us, probe)
+ax1.set_xlabel("Time (us)")
+ax1.set_ylabel("Pressure at probe (Pa)")
+ax2.plot(freq_khz, np.abs(np.fft.rfft(probe)))
+ax2.set_xlabel("Frequency (kHz)")
+ax2.set_ylabel("|FFT|")
+# Mid-plane through the source (x = 25 mm) and probe (x = 75 mm)
+ax3.imshow(snapshot[:, shape[1] // 2, :].T, origin="lower", cmap="RdBu_r",
+           extent=[0, shape[0], 0, shape[2]])
+ax3.set_xlabel("x (mm)")
+ax3.set_ylabel("z (mm)")
 plt.tight_layout()
 plt.savefig("probe_analysis.png", dpi=150)
 plt.show()
-
-print(f"✓ Plots saved to probe_analysis.png")
 ```
 
 ## Understanding the Results
 
 ### Pressure Field Evolution
 
-The simulation captured the propagation of the acoustic pulse:
+The simulation captured the propagation of the acoustic pulse. These are the saved snapshots at steps 50, 100 and 150 on the mid-plane through the source and probe:
 
-- **t = 0-200 steps**: Pulse emerges from the source
-- **t = 200-600 steps**: Pulse propagates through the domain
-- **t = 600-800 steps**: Pulse reaches the probe location
-- **t = 800-1000 steps**: Pulse continues and begins to exit the domain
+![basic_pulse pressure field at steps 50, 100 and 150: red and blue rings expanding from the source at x = 25 mm towards the probe at x = 75 mm, reflecting off the rigid domain walls](images/basic-pulse-pressure-field.png)
+
+- **Steps 0-50**: the pulse emerges from the source as a spherical wavefront (a red compression front and a blue rarefaction behind it)
+- **Steps 50-100**: the wavefront reaches the probe, 50 mm away, and reflects off the near walls
+- **Steps 100-150**: the reflected waves travel back through the domain and interfere
+
+The figure was rendered with matplotlib from `fields/pressure` in `results.h5`, one frame per saved snapshot.
 
 ### Probe Data
 
-The probe at x=75mm recorded:
+The probe at x=75mm recorded the pressure at its position for every timestep:
 
-- **Arrival time**: ~600 steps (~1.2 µs)
-- **Distance traveled**: 50mm
-- **Wave speed**: ~343 m/s (speed of sound in air)
-- **Peak frequency**: ~40 kHz (as designed)
+![basic_pulse probe data: the time series shows a small direct arrival near 150 us followed by larger wall reflections; the spectrum peaks near 80 kHz](images/basic-pulse-probe-data.png)
+
+- **First arrival**: about 150 µs (step 93), which matches 50 mm traveled at 343 m/s (146 µs)
+- **Wall reflections**: the larger peaks after about 350 µs are reflections from the rigid domain walls; add a `PML` boundary to absorb them
+- **Spectrum peak**: near 80 kHz; the source is a 40 kHz Gaussian pulse with an 80 kHz bandwidth, so its energy is spread over a wide band
 
 ### Boundary Effects
 

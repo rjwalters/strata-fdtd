@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 5 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 5 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ```bash
 PR_NUMBER=<number>
@@ -285,35 +285,30 @@ condition is also closed only by a person's comment — an App-spelled author
 (`x[bot]`, how `forge trusted-comments --gh-shape` spells the fleet's own
 Apps) is trusted to hold, never to record an operator's condition as met.
 
-**Edge cases the precheck already covers** (no extra handling needed):
+**Edge cases the precheck already covers** (the code decides each; no extra
+handling needed):
 
 - **Several hold comments from different ticks** — only the *latest* one matters
-  (`| last`); the count is irrelevant, and the marker's presence is what binds.
-  The idempotency guard is head-scoped to that latest notice (#14833): a repeat
-  tick at the head it records is quiet, while a red verdict at a NEW head posts
-  a fresh notice for that head — exactly one notice per held head, so the
-  `champion:hold-state` marker `--release-hold` reads never goes stale while
-  the hold stands.
+  (`| last`). The idempotency guard is head-scoped to it (#14833): one notice
+  per held head, so the `champion:hold-state` marker `--release-hold` reads
+  never goes stale while the hold stands.
 - **Force-push that leaves commit dates untouched** — caught by the head-SHA
   comparison, which is why the hold records `champion:hold-state head=<sha>`.
   Legacy holds without that line fall back to `committedDate`, so a same-date
-  force-push keeps them held (fail-safe, the conservative direction).
-- **PR closed and reopened** — comments survive, so the hold survives with them.
-  A reopened PR is re-held until a real release signal appears.
-- **A comment that *reinforces* or merely *asks about* the hold** — `Please do NOT
-  merge anyway until QA signs off`, `Do not clear the hold yet`, `Is it ok to
-  merge?` — is **not** a release signal. Path (b) matches the trigger phrase only
-  as the leading clause of a non-interrogative first sentence, so a negation or a
-  question lead-in (which must precede the phrase) fails the anchor. The
-  conservative direction is preserved: an unrecognized phrasing leaves the hold in
-  force, which costs one human merge; a false release costs a bad auto-merge.
-- **A human `--remove-label loom:blocked` IS release (e) (#11416, #11861)** — before,
-  #7048 only stopped the label being reasserted while the precheck still
-  refused the PR, so it sat as plain `loom:pr`, unmerged and out of the census
-  (#10280). Only a positively identified human counts (`actor.type == "User"`, non-empty login, no `[bot]` suffix); type `Bot`, a `[bot]` login, or a null/missing actor or login is
-  not a release, so a failed merge after Step 2 is never read as one. Limit: where agents run under the operator's own user token, the
-  two are indistinguishable. A missing label with no human removal after the
-  hold is repaired, not released.
+  force-push keeps them held.
+- **PR closed and reopened** — comments survive, so the hold survives; a
+  reopened PR is re-held until a real release signal appears.
+- **A comment that *reinforces* or merely *asks about* the hold** (`Please do
+  NOT merge anyway until QA signs off`, `Do not clear the hold yet`, `Is it ok
+  to merge?`) is **not** a release signal: path (b) matches the trigger phrase
+  only as the leading clause of a non-interrogative first sentence, so a
+  negation or a question lead-in fails the anchor.
+- **A human `--remove-label loom:blocked` IS release (e) (#11416, #11861)** —
+  but only a positively identified human counts (`actor.type == "User"`,
+  non-empty login, no `[bot]` suffix); type `Bot`, a `[bot]` login, or a
+  null/missing actor or login is not a release. Limit: where agents run under
+  the operator's own user token, the two are indistinguishable. A missing label
+  with no human removal after the hold is repaired, not released.
 
 **Reversal is one mandatory comment, and the idempotency guard must not eat it.**
 Whenever `PRIOR_HOLD=true` and this PR proceeds to merge, Step 2's pre-merge
@@ -339,13 +334,12 @@ fi
 ```
 
 `$HOLD_REVERSAL_BLOCK` non-empty is also the exact signal that gates the
-`loom:blocked` label removal (#5502, #11861) — this precheck already distinguishes
-"never held", "held and still bound" (which bails out at the STICKY HOLD
-branch above and never reaches here with a merge decision), and "held and
-genuinely released", so the label reuses that same computation instead of a
-second state-tracking mechanism. The actual `gh pr edit --remove-label` call
-lives in Step 2 below, in the same pass that posts this block's text — see
-"Step 2: Add Pre-Merge Comment".
+`loom:blocked` label removal (#5502, #11861): this precheck already
+distinguishes "never held", "held and still bound" (which bails out at the
+STICKY HOLD branch above and never reaches a merge decision) and "held and
+genuinely released", so the label reuses that computation. The actual `gh pr
+edit --remove-label` call lives in Step 2 below, in the same pass that posts
+this block's text — see "Step 2: Add Pre-Merge Comment".
 
 "Seems fine now", "re-evaluated, looks OK", or any restatement that would read
 the same against the original diff is **not** an acceptable flip rationale — if
@@ -513,17 +507,11 @@ fi
 It is also release path (a) in the sticky-hold precheck — the one signal that
 releases a *previously posted* hold without re-scoring the axes. When it does,
 Step 2's reversal block is still mandatory: the comment must cite the label as
-the honored override, so the merge is not silent (#4742).
-
-This label is orthogonal to, and unaffected by, the **standing operator
-authorization** mechanism above (#6850): `loom:auto-merge-ok` is a per-PR,
+the honored override, so the merge is not silent (#4742). It is orthogonal to
+the **standing operator authorization** mechanism above (#6850): a per-PR,
 human/Judge-applied override of a hold that already exists on *this specific*
-PR; a standing authorization is an operator-declared, config-driven
-pre-authorization for an entire *class* of PR that prevents a hold from being
-written in the first place. Neither mechanism reads or short-circuits the
-other, and this issue does not change `loom:auto-merge-ok`'s semantics,
-its critical-file caveat, or its role as sticky-hold release path (a).
-
-**Rationale**: A raw line count is a poor risk proxy. Every substantive change-plus-tests PR exceeds any tolerable numeric threshold, so a ceiling holds *all* real work while letting through small changes to exactly the high-blast-radius files that most need human eyes (on 2026-07-30 the 200-line ceiling stalled four consecutive Judge-approved, CI-green PRs: #4551, #4558, #4560, #4562). Champion is an LLM agent that has already read the diff and the Judge's review — it can assess actual risk directly. The four axes keep that judgment concrete and checkable rather than a vague "use your best judgment".
+PR, where a standing authorization is an operator-declared, config-driven
+pre-authorization for an entire *class* of PR. Neither mechanism reads or
+short-circuits the other.
 
 **Migration note (retired config knob)**: `champion.auto_merge_max_lines` is **no longer read** — an existing key in `.loom/config.json` is inert and can be deleted. A repo that used a low value to keep Champion conservative should rely instead on this criterion's conservative bias, hold individual PRs by removing `loom:pr`, or stop running the auto-merge pass.

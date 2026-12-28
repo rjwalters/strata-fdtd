@@ -5,12 +5,14 @@ This directory contains example simulation scripts demonstrating various feature
 ## Running Examples
 
 ```bash
-# Run any example directly
+# Run any example directly (basic_pulse.py saves a snapshot every 25 steps)
 python examples/basic_pulse.py
 
-# Or using the CLI tool
-fdtd-compute examples/basic_pulse.py --output results.h5
+# Or using the CLI tool, with a progress bar and snapshots for the viewer
+fdtd-compute examples/basic_pulse.py --snapshot-interval 25 --output basic_pulse.h5
 ```
+
+To look at a results file, start the web viewer (`pnpm --filter @strata/ui build && pnpm --filter strata-web dev` from the repository root), open http://localhost:5173/viewer and drop the `.h5` file on the upload area. See the [Viewer Guide](../docs/viewer-guide.md).
 
 ## Example Index
 
@@ -42,6 +44,16 @@ fdtd-compute examples/basic_pulse.py --output results.h5
 | `waveguide.py` | Rectangular acoustic waveguide | 64×64×256 | ~45s | Waveguide modes, cutoff frequencies |
 | `frequency_sweep.py` | Chirp source for bandwidth test | 100³ | ~30s | Chirp source, FFT analysis |
 
+### Electromagnetic Examples
+
+The `em/` directory runs Maxwell's equations with the same Yee-grid machinery
+(see [em/README.md](em/README.md) and [docs/em-solver.md](../../docs/em-solver.md)).
+
+| Example | Description | Grid Size | Runtime | Features |
+|---------|-------------|-----------|---------|----------|
+| `em/plane_wave_1d.py` | Free-space plane wave against the analytic solution | 800×1×1 | ~3s | `EMFDTDSolver`, `CurrentSheet`, `EMPML`, probes |
+| `em/dielectric_slab.py` | Fresnel and Airy coefficients of a slab | 1200×1×1 | ~2s | `Dielectric`, `measure_slab`, reference runs |
+
 ## Example Categories
 
 ### 1. Getting Started
@@ -70,6 +82,12 @@ Explore advanced solver features.
 - **sdf_csg/ported_enclosure.py** - Bass-reflex enclosure using CSG primitives
 
 Design acoustic devices.
+
+### 5. Electromagnetics
+- **em/plane_wave_1d.py** - Plane wave in free space against the analytic solution
+- **em/dielectric_slab.py** - Fresnel coefficients of a dielectric slab
+
+Use the Yee grid for Maxwell's equations.
 
 ## Creating Your Own Examples
 
@@ -113,7 +131,7 @@ print("Upload results.h5 to the Viewer to visualize.")
 ## Output Files
 
 Each example generates:
-- **results_[hash].h5** - HDF5 file with pressure snapshots and probe data
+- **results.h5** - HDF5 file with probe data, plus pressure snapshots when the example saves them (about 76 MB for `basic_pulse.py`)
 - **[example]_analysis.png** - Optional analysis plots (if script creates them)
 
 **Note**: Results files are gitignored (.h5 files are large).

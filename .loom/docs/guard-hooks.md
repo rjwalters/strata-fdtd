@@ -767,9 +767,26 @@ Loom ships with several built-in `PreToolUse` guard hooks, registered independen
 
 You can also add project-specific guards to protect read-only directories from accidental edits (see below).
 
-### Which generic guard is authoritative — and why the vendored copy stays (#4403, #4566)
+### Which guard decides: Rust, with bash as the fallback (`guards.engine` / `LOOM_GUARD_ENGINE`, #17242)
 
-**At runtime the canonical Repo Skills guard wins** when it is present **and passes all four dispatcher probes** (version + write-confinement capability + search/jq-mask capability + `--body @path` literal-string capability, #4894 / #5916 / #5974 — the shared list in `defaults/hooks/guard-destructive.sh`, #17473; see the bullet above): `guard-destructive.sh` is a dispatcher, so the vendored `guard-destructive-generic.sh` is a *fallback*, never a second guard running alongside it. A canonical guard that has the `repo#29` fix but not (yet) the write-confinement, search/jq-mask, and/or `--body @path` categories still routes to the vendored fallback.
+`guard-destructive.sh` asks the Rust guard first ([`2AMLogic/loom-guard`](https://github.com/2AMLogic/loom-guard), linked into `loom-daemon`, run as `loom-daemon guard bash`). This holds in every repo, with or without Repo Skills. Only its catastrophic rules, three AWS deletes (`catastrophic:aws-s3-rm-recursive`, `catastrophic:aws-s3-rb`, `catastrophic:cfn-delete-stack`) and `rm` outside the repo (next paragraph) block or ask. Every other rule ships in `log` mode: the command runs and the rule is recorded (see "Verdict telemetry" below). One rule can be raised with `guards.modes.<rule-id>` (`log`, `ask`, `deny`) in `.loom/config.json`; `guards.modes` cannot weaken the ones above.
+
+**`rm` outside the repo** is denied when the command spells the target out, as in `rm -rf /etc` (`rm-protected-path`) or `rm -rf /Users/x/other` (`rm-scope-outside-repo`). A target the guard cannot resolve (`rm -rf "$UNSET/x"`) is only recorded. The bash guard's allowances hold: temp and scratch directories, the repo's worktrees including a `worktree.root` elsewhere, and what `ssh host '…'` runs on the other machine. `guards.rmScope` / `LOOM_RM_SCOPE` set to `off` turns off `rm-scope-outside-repo` but not `rm-protected-path`.
+
+**To go back to the bash guard**, set `bash`. No release is needed, and the next Bash call uses it:
+
+- one repo: `{"guards": {"engine": "bash"}}` in the main checkout's `.loom-project/project.json`, else its `.loom/config.json`; the first file with the key decides;
+- one session, host or fleet: `LOOM_GUARD_ENGINE=bash` in the environment the session starts with (Claude Code's settings `env`, or the daemon's own environment, which its sessions inherit). It wins over the config, and `REPO_GUARD_ENGINE` wins over it.
+
+`rust` is the default. Any value other than `rust` selects the bash guard.
+
+**Fallback.** The Rust guard exits 10 when it has decided, and never otherwise. On anything else the dispatcher gives the same hook event to the bash guard, so a failure is never an allow: a missing binary, one older than #17242, a crash, or its own deadline (500 ms here). The rest of this page's rules and toggles describe the bash guards; the Rust guard reads the family toggles that have a rule in it (`guards.sqlDdl`, `guards.cloudCli`, `guards.rmScope` and so on) from the environment and `.loom/config.json` only.
+
+Two sealed paths run `guard-destructive-generic.sh` directly and are unchanged: the private session image's control bundle and the Codex bridge's `--replay-protected` mode.
+
+### Which bash guard is used — and why the vendored copy stays (#4403, #4566)
+
+**When a bash guard decides, the canonical Repo Skills guard wins** when it is present **and passes all four dispatcher probes** (version + write-confinement capability + search/jq-mask capability + `--body @path` literal-string capability, #4894 / #5916 / #5974 — the shared list in `defaults/hooks/guard-destructive.sh`, #17473; see the bullet above): `guard-destructive.sh` is a dispatcher, so the vendored `guard-destructive-generic.sh` is a *fallback*, never a second guard running alongside it. A canonical guard that has the `repo#29` fix but not (yet) the write-confinement, search/jq-mask, and/or `--body @path` categories still routes to the vendored fallback.
 
 **A repository can keep the vendored guard anyway: `guards.genericGuard: "vendored"` (#17633).** The dispatcher then runs `guard-destructive-generic.sh` even when a compatible Repo Skills guard is present:
 
@@ -781,6 +798,7 @@ You can also add project-specific guards to protect read-only directories from a
 }
 ```
 
+- **Scope:** it picks between the two bash guards. `guards.engine` above decides whether one runs at all.
 - **Default:** unset. Any other value also leaves the probe-based choice above unchanged, so a repository that never sets the key is unaffected.
 - **Where it is read:** the main checkout's `.loom-project/project.json`, else its `.loom/config.json`. The first file that has `guards.genericGuard` decides; a file that is not exactly one valid JSON document is skipped. Write the key literally: one spelled with JSON escapes (`"\u0067enericGuard"`) is not recognized, so the Repo Skills guard still runs. An escaped value is recognized. There is no environment override. The project hook wiring resolves the main checkout, so a worktree's own copy is not read; anything that can write the main checkout's config can change the choice.
 - **Fail-safe:** when the vendored guard is missing, empty, only comments, or cut short so that it fails any of the four probes above, or when `jq` is not available, the key does nothing and the compatible Repo Skills guard still runs. Without a compatible Repo Skills guard, a damaged but non-empty vendored guard still runs, and may allow everything. In a copy-mode Loom install that does not track the vendored copy, resync removes it once a compatible *copied* guard is detected (table below), so the key has no effect there unless the copy is committed. A linked Loom install uses the copy in its shared payload.
@@ -3126,6 +3144,8 @@ LOOM_GUARD_MCP_TOOL_ARGS=0 claude
 
 `guard-destructive.sh` **and** `guard-loom-workflow.sh` can record every **deny** and **ask** decision to a JSONL decision log (issue #3771, extended to the Loom-workflow guard in #3898), separate from `hook-errors.log`, so guard-hook friction becomes **measurable** — which patterns fire, how often, and whether a precision fix (#3755/#3756/#3757/#3898) actually cut the false-positive rate. Without it, "we keep hitting the hooks" is unquantifiable. Both guards share the **same log file, schema, and stable rule tags**, so a single reader aggregates fires across both (`guard-loom-workflow.sh`'s two denies carry the tags `loom:gh-pr-merge-redirect` and `loom:pip-install-editable-worktree`).
 
+Since #17242 the generic guard writes it only when the **bash** guard decides; the Rust guard records to `guard.verdict` instead. `guard-loom-workflow.sh` is unaffected.
+
 The log is **off by default** — enabling it writes a new persistent, cross-session artifact, so like the other opt-in data-collection features (transcript archival #3726, the model-cost experiment #3725) a zero-config install sees no new file and no behaviour change. It is resolved in this order (highest precedence first):
 
 1. **`LOOM_GUARD_DECISION_LOG` env var** — `1`/`true`/`yes`/`on` enables; `0`/`false`/`no`/`off` disables. Overrides the config value.
@@ -3176,18 +3196,20 @@ LOOM_GUARD_DECISION_LOG=0 <command>
 
 ### Verdict telemetry (`guard.verdict`, epic #17177)
 
-Separate from the opt-in decision log above, **every** deny and ask from `guard-destructive-generic.sh` becomes one `guard.verdict` instant span whenever the session runs inside a traced execution (`LOOM_TRACE_CONTEXT_FILE` and `LOOM_TRACEPARENT` set, as for every dispatched step). The hook pipes the command on stdin to `loom-daemon guards verdict --verdict <ask|deny> --rule <tag>`, which appends the span to the execution's trace journal; the daemon drains it to its OTLP exporters, the same route as `guard.cargo_target_dir.denied`. It carries:
+Separate from the opt-in decision log above, **every** deny and ask from the Rust guard or `guard-destructive-generic.sh` becomes one `guard.verdict` instant span whenever the session runs inside a traced execution (`LOOM_TRACE_CONTEXT_FILE` and `LOOM_TRACEPARENT` set, as for every dispatched step). The hook pipes the command on stdin to `loom-daemon guards verdict --verdict <ask|deny> --rule <tag>`, which appends the span to the execution's trace journal; the daemon drains it to its OTLP exporters, the same route as `guard.cargo_target_dir.denied`. It carries:
 
 - `loom.guard.verdict` (`ask`, `deny`) and `loom.guard.category`, the rule family from the tag prefix (`catastrophic`, `write-confinement`, `primary-checkout-mutation`, `rm-scope`, `force-op`, `stash-scope`, `ask`, `cloud`, `reversible-gh`, `sql`, `lifecycle`, `gh-body-literal`, `cargo-clean`, `git-read-tree`, `masker-failed`, `untagged`, `other`);
 - `loom.guard.rule`, the stable rule tag: kept verbatim when it is a plain token (`stash-scope:main-checkout`), else its leading word plus `h` and a 12-hex sha256 of the suffix (`ask:printenv:h…`, `catastrophic:h…` for a regex pattern), so no command-derived text survives;
 - `loom.guard.command_sha`, the first 12 hex digits of the command's sha256, to group repeats;
 - `loom.role`, `loom.runtime`, `loom.repo`, `loom.sweep_id` from the environment when set.
 
-It never carries the command, a path from it, or the reason text. Outside a traced execution the hook spawns nothing. Every failure (no binary, unwritable journal) is silent, and the verdict is decided before the call, so telemetry can never change it. Allows are not recorded.
+It never carries the command, a path from it, or the reason text. Outside a traced execution nothing is recorded. Every failure (no binary, unwritable journal) is silent, and the verdict is decided before the record, so telemetry can never change it.
+
+The Rust guard writes the span itself and adds `loom.guard.parse`, `loom.guard.unresolved`, `loom.guard.eval_us` and `loom.guard.would`, described under the shadow below; `loom.guard.parse` is on every Rust record and on no bash one. It also records an **allow** (`loom.guard.verdict = allow`) when a `log`-mode rule fired, with what the rule would have done in `loom.guard.would`, or when it could not fully read the command. A plain allow is not recorded by either guard.
 
 ### Rust guard shadow (`guard.shadow`, `guards.rustShadow`, epic #17177)
 
-The Rust guard ([`2AMLogic/loom-guard`](https://github.com/2AMLogic/loom-guard), linked into `loom-daemon`, ADR 0028) runs in **shadow** beside `guard-destructive-generic.sh`: it judges the same Bash call and records what it found, and the bash guard stays the only enforcer. Inside a traced execution the bash guard installs an `EXIT` trap that, after its own decision is written, pipes the original hook JSON on stdin to `loom-daemon guard bash --shadow --bash-verdict <allow|ask|deny> --bash-rule <tag>`. That subcommand is dispatched in `main` before the tokio runtime starts, prints nothing, stops itself at its own deadline (`--deadline-ms`, 50 ms by default; no `timeout(1)` needed), and always exits 0. A missing, failing or slow binary never changes the bash verdict, its output or its exit status.
+The Rust guard ([`2AMLogic/loom-guard`](https://github.com/2AMLogic/loom-guard), linked into `loom-daemon`, ADR 0028) runs in **shadow** beside `guard-destructive-generic.sh` whenever that bash guard decides a call (`guards.engine: "bash"`, or the fallback above): it judges the same Bash call and records what it found. A `guard.shadow` span therefore marks a call the bash guard decided. Inside a traced execution the bash guard installs an `EXIT` trap that, after its own decision is written, pipes the original hook JSON on stdin to `loom-daemon guard bash --shadow --bash-verdict <allow|ask|deny> --bash-rule <tag>`. That subcommand is dispatched in `main` before the tokio runtime starts, prints nothing, stops itself at its own deadline (`--deadline-ms`, 50 ms by default; no `timeout(1)` needed), and always exits 0. A missing, failing or slow binary never changes the bash verdict, its output or its exit status.
 
 It writes one `guard.shadow` instant span to the execution's trace journal **only when** the Rust decision is not allow, a log-mode rule fired (`would` set), the parse status is not `understood`, the Rust decision differs from bash's (together an *unusual* call), **or** the evaluation was selected by the sample described next. A clean allow both engines agree on (nearly every call) is written only when selected. The span carries:
 
@@ -3199,7 +3221,7 @@ It writes one `guard.shadow` instant span to the execution's trace journal **onl
 
 Never the command, a path or a reason text. Outside a traced execution the hook spawns nothing.
 
-Turn it off with `guards.rustShadow: false` (`.loom-project/project.json`, else `.loom/config.json`; read by the binary) or `LOOM_GUARD_RUST_SHADOW=0` (`0|false|no|off`; checked by the hook, which then spawns nothing). Default **on**. Without `--shadow`, `loom-daemon guard bash` is the enforcing hook contract (nothing on allow, the decision JSON on ask/deny, exit 0); nothing wires it as a hook yet.
+Turn it off with `guards.rustShadow: false` (`.loom-project/project.json`, else `.loom/config.json`; read by the binary) or `LOOM_GUARD_RUST_SHADOW=0` (`0|false|no|off`; checked by the hook, which then spawns nothing). Default **on**. Without `--shadow`, `loom-daemon guard bash` is the enforcing guard.
 
 #### Sample of completed evaluations (`guards.rustShadowSample`, #17568)
 

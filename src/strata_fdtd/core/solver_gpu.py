@@ -1,27 +1,35 @@
-"""GPU-accelerated FDTD solver using PyTorch MPS backend.
+"""GPU-accelerated FDTD solvers using the PyTorch MPS or CUDA backend.
 
-This module provides GPU-accelerated FDTD simulation for Apple Silicon Macs
-using the Metal Performance Shaders (MPS) backend via PyTorch.
+This module provides GPU-accelerated FDTD simulation on Apple Silicon (Metal
+Performance Shaders, MPS) and NVIDIA GPUs (CUDA) via PyTorch.
 
 Key Features:
     - Single-band GPU acceleration (2-6x speedup over CPU)
     - Batched multi-band simulation (N bands with near-linear scaling)
     - Geometry masks for solid obstacles
     - Materials with their own density and modulus (Debye and Lorentz poles)
-    - PML absorbing boundaries (>40dB reflection reduction)
+    - Convolutional PML absorbing boundaries, the layer of ``PML``: about -90 dB
+      echo with 10 cells for a pulse the grid resolves well
     - Compatible API with FDTDSolver
 
-PML Performance Impact:
-    The PML (Perfectly Matched Layer) implementation uses pre-computed exponential
-    decay factors stored as GPU tensors, minimizing per-timestep overhead:
+Absorbing layer:
+    ``pml_layers`` wraps the grid in the convolutional PML of
+    ``strata_fdtd.boundaries.PML``, so the torch solvers and ``FDTDSolver``
+    give the same answer for the same timestep and layer settings. The layer
+    keeps memory variables, which ``reset()`` clears.
 
-    - Memory overhead: 3 decay tensors (1D per axis)
-    - Compute overhead: ~5-10% per timestep (3 element-wise multiplications)
-    - No auxiliary field storage required (simplified formulation)
-    - Batched solver: PML tensors shared across all bands (no N× overhead)
-
-    For typical simulations with 10-20 PML layers, the performance impact is
-    negligible compared to the benefit of eliminating boundary reflections.
+    - Memory: per absorbing axis, two memory variables (for the pressure
+      gradient and for the velocity divergence) over the ``pml_layers`` cells
+      at both ends of the axis. With 10 cells on a 100-cell axis that is 30%
+      of the four fields. The batched solver keeps them per band, like the
+      fields; the coefficients are shared across bands.
+    - Compute: a handful of elementwise operations on those cells per step.
+      On the CPU a step takes about 15% longer with 10 cells on a 100-cell or
+      a 200-cell axis, and about 25% longer with four bands.
+    - A pulse with much content near the grid's resolution limit reflects
+      more: the echo of a 2 kHz pulse whose Gaussian is half as wide as that
+      of ``GaussianPulse(frequency=2000)`` is about -55 dB in the worst
+      direction. ``FDTDSolver`` with ``PML`` gives the same.
 
 Example with PML:
     >>> from strata_fdtd import GPUFDTDSolver, has_gpu_support
@@ -42,7 +50,7 @@ Multi-Band Example:
     ...     shape=(100, 100, 100),
     ...     resolution=1e-3,
     ...     bands=[(250, 100), (500, 200), (1000, 400), (2000, 800)],
-    ...     pml_layers=15,  # PML shared across all bands
+    ...     pml_layers=15,  # same layer for all bands
     ... )
     >>> results = solver.run(duration=0.01)
     >>> # results is dict: {'250Hz': array, '500Hz': array, ...}
@@ -65,13 +73,16 @@ Material Example:
 Memory Usage:
     - Base fields: 4 fields × nx × ny × nz × 4 bytes
     - Geometry mask: nx × ny × nz × 4 bytes (shared, not per-band)
+    - Absorbing layer: 16 × pml_layers × nx × ny × nz / n bytes per axis of
+      n cells, per band (see "Absorbing layer" above)
     - Materials: a few states per material cell and pole, nothing elsewhere
       Each auxiliary field: nx × ny × nz × 4 bytes
-    - Example (100³ grid, 1 material with 2 Debye poles):
+    - Example (100³ grid, 1 material with 2 Debye poles, 10-cell layer):
       Fields: 4 × 1M × 4B = 16 MB
       Geometry: 1M × 4B = 4 MB
+      Layer: 12 × 10 × 100² × 4B = 4.8 MB
       Material, if it filled the grid: up to 4 × 2 × 1M × 4B = 32 MB
-      Total: up to ~52 MB GPU memory
+      Total: up to ~57 MB GPU memory
 """
 
 from __future__ import annotations
@@ -81,6 +92,8 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
+
+from strata_fdtd.boundaries._boundaries import CPML_ALPHA_MAX, layer_profiles
 
 from .dispersion import MaterialUpdater, check_passive, stable_timestep
 
@@ -129,146 +142,174 @@ def get_gpu_info() -> dict:
     }
 
 
+def _select_device(device: str) -> str:
+    """Resolve a ``device`` request to the name of a usable backend.
+
+    ``'auto'`` prefers CUDA, then MPS, then CPU. An explicit GPU backend that
+    is not available raises instead of quietly running on the CPU, and so does
+    a name that is not a backend at all.
+
+    Raises:
+        RuntimeError: If CUDA or MPS is requested but not available.
+        ValueError: If ``device`` is not one of the known names.
+    """
+    if device == "auto":
+        return "cuda" if _HAS_CUDA else ("mps" if _HAS_MPS else "cpu")
+    if device == "cuda":
+        if not _HAS_CUDA:
+            raise RuntimeError("CUDA backend not available. Check PyTorch installation.")
+        return "cuda"
+    if device == "mps":
+        if not _HAS_MPS:
+            raise RuntimeError("MPS backend not available. Check PyTorch installation.")
+        return "mps"
+    if device == "cpu":
+        return "cpu"
+    raise ValueError(
+        f"Unknown device {device!r}. Expected 'auto', 'cuda', 'mps' or 'cpu'."
+    )
+
+
+def _synchronize(device: str) -> None:
+    """Block until all work queued on ``device`` has finished (no-op on CPU)."""
+    if device == "cuda":
+        _torch.cuda.synchronize()
+    elif device == "mps":
+        _torch.mps.synchronize()
+
+
 # Physical constants
 SPEED_OF_SOUND = 343.0  # m/s at 20°C
 AIR_DENSITY = 1.204  # kg/m³ at 20°C
 
 
-def _create_pml_damping_tensors(
-    shape: tuple[int, int, int],
-    pml_layers: int,
-    resolution: float,
-    c: float,
-    dt: float,
-    device: str,
-    batched: bool = False,
-    pml_r_target: float = 1e-6,
-    pml_order: int = 3,
-    pml_max_sigma: float | None = None,
-) -> tuple:
-    """Create PML damping tensors with exponential decay factors.
+def _slab(tensor, axis: int, start: int, depth: int):
+    """View of ``depth`` cells of a torch tensor along ``axis``, from ``start``."""
+    index = [slice(None)] * tensor.dim()
+    index[axis] = slice(start, start + depth)
+    return tensor[tuple(index)]
+
+
+def _layer_entry(profile, coeff, depth, coeff_shape, psi_shape, device):
+    """Coefficients and memory variables of the layer for one axis and one update."""
+    def tensor(array):
+        return _torch.tensor(array, device=device).reshape(coeff_shape)
+
+    b, a = profile
+    return {
+        "depth": depth,
+        "coeff": coeff,
+        "b": [tensor(b[side * depth:(side + 1) * depth]) for side in range(2)],
+        "a": [tensor(a[side * depth:(side + 1) * depth]) for side in range(2)],
+        "psi": _torch.zeros(2, *psi_shape, device=device, dtype=_torch.float32),
+    }
+
+
+class _TorchCPML:
+    """The convolutional PML of ``strata_fdtd.boundaries.PML`` for torch fields.
+
+    ``velocity_step`` and ``pressure_step`` add the layers' share of the pressure
+    gradient and of the velocity divergence to the fields. Call them between the
+    material updater's begin and end calls, as ``FDTDSolver`` does with ``PML``.
+
+    Fields are 3D, or 4D with a leading batch axis of length ``batch``. The
+    coefficients are the same for every band; the memory variables are per band.
 
     Args:
         shape: Grid dimensions (nx, ny, nz)
-        pml_layers: Number of PML cells on each boundary
         resolution: Grid spacing in meters
         c: Speed of sound in m/s
         dt: Timestep in seconds
-        device: PyTorch device ('mps' or 'cpu')
-        batched: If True, add batch dimension for BatchedGPUFDTDSolver
-        pml_r_target: Target reflection coefficient (0, 1). Lower values provide
-            stronger absorption. Default 1e-6 gives ~60dB reduction.
-        pml_order: Polynomial order for damping profile. Higher orders provide
-            smoother transitions but slower computation. Default: 3.
-        pml_max_sigma: Manual override for maximum damping coefficient. If None,
-            auto-computed from pml_r_target. Must be positive if specified.
-
-    Returns:
-        Tuple of (decay_x, decay_y, decay_z) PyTorch tensors
-
-    Raises:
-        ValueError: If pml_layers is negative or too large for grid
-        ValueError: If pml_r_target not in range (0, 1)
-        ValueError: If pml_order < 1
-        ValueError: If pml_max_sigma <= 0 when specified
+        depth: Number of cells in the layer at each end of every axis
+        coeff_v: Velocity update coefficient (-dt / (rho * resolution))
+        coeff_p: Pressure update coefficient (-rho * c**2 * dt / resolution)
+        order: Polynomial order of the absorption profile
+        max_sigma: Absorption at the outer edge (1/s). None chooses it for a
+            theoretical reflection ``reflection`` at normal incidence.
+        reflection: Theoretical reflection at normal incidence when ``max_sigma``
+            is None (``PML`` uses 1e-6)
+        device: PyTorch device ('cuda', 'mps' or 'cpu')
+        batch: Number of bands, or None for 3D fields
     """
-    nx, ny, nz = shape
-    d = pml_layers
 
-    # Validate PML layers
-    if d < 0:
-        raise ValueError(f"pml_layers must be non-negative, got {d}")
+    def __init__(
+        self,
+        shape: tuple[int, int, int],
+        resolution: float,
+        c: float,
+        dt: float,
+        depth: int,
+        coeff_v: float,
+        coeff_p: float,
+        order: int = 3,
+        max_sigma: float | None = None,
+        reflection: float = 1e-6,
+        device: str = "cpu",
+        batch: int | None = None,
+    ):
+        self.dt = dt
+        self._lead = int(batch is not None)
+        self._layers = []
+        lead = (1,) * self._lead
+        for axis, n in enumerate(shape):
+            faces, cells = layer_profiles(
+                np.full(n, resolution), depth, c, dt, order, CPML_ALPHA_MAX, max_sigma, reflection)
+            coeff_shape = [*lead, 1, 1, 1]
+            coeff_shape[self._lead + axis] = depth
+            psi_shape = [batch, *shape] if batch else list(shape)
+            psi_shape[self._lead + axis] = depth
+            self._layers.append({
+                "velocity": _layer_entry(faces, coeff_v, depth, coeff_shape, psi_shape, device),
+                "pressure": _layer_entry(cells, coeff_p, depth, coeff_shape, psi_shape, device),
+            })
 
-    if d > 0:
-        max_pml = min(nx, ny, nz) // 2
-        if d >= max_pml:
-            raise ValueError(
-                f"pml_layers ({d}) too large for grid shape {shape}. "
-                f"Maximum allowed: {max_pml - 1}"
-            )
+    def velocity_step(self, vx, vy, vz, p) -> None:
+        """Add the layers' share of the pressure gradient to the velocities."""
+        for axis, layer in enumerate(self._layers):
+            self._add(layer["velocity"], axis, (vx, vy, vz)[axis], p, None, True)
 
-    # Validate PML tuning parameters
-    if pml_r_target <= 0 or pml_r_target >= 1:
-        raise ValueError(
-            f"pml_r_target must be in range (0, 1), got {pml_r_target}"
+    def pressure_step(self, p, vx, vy, vz, air) -> None:
+        """Add the layers' share of the velocity divergence to the pressure in ``air``."""
+        for axis, layer in enumerate(self._layers):
+            self._add(layer["pressure"], axis, p, (vx, vy, vz)[axis], air, False)
+
+    def _add(self, entry, axis, target, source, air, forward) -> None:
+        ax = axis + self._lead
+        d, n = entry["depth"], target.shape[ax]
+        for side in range(2):
+            start = 0 if side == 0 else n - d - int(forward)
+            slab = _slab(source, ax, start, d)
+            if forward:
+                diff = _slab(source, ax, start + 1, d) - slab
+            elif start:
+                diff = slab - _slab(source, ax, start - 1, d)
+            else:
+                prev = _torch.zeros_like(slab)
+                _slab(prev, ax, 1, d - 1).copy_(_slab(slab, ax, 0, d - 1))
+                diff = slab - prev
+            q = entry["psi"][side]
+            q.mul_(entry["b"][side]).addcmul_(entry["a"][side], diff)
+            if air is None:
+                _slab(target, ax, start, d).add_(q, alpha=entry["coeff"])
+            else:
+                mask = _slab(air, axis, start, d)
+                _slab(target, ax, start, d).add_(q * (mask.unsqueeze(0) if self._lead else mask),
+                                                 alpha=entry["coeff"])
+
+    def reset(self) -> None:
+        """Clear the memory variables."""
+        for layer in self._layers:
+            layer["velocity"]["psi"].zero_()
+            layer["pressure"]["psi"].zero_()
+
+    def memory_bytes(self) -> int:
+        """Size of the memory variables and coefficients on the device."""
+        return sum(
+            t.numel() * t.element_size()
+            for layer in self._layers
+            for kind in ("velocity", "pressure")
+            for t in (layer[kind]["psi"], *layer[kind]["b"], *layer[kind]["a"])
         )
-    if pml_order < 1:
-        raise ValueError(f"pml_order must be >= 1, got {pml_order}")
-    if pml_max_sigma is not None and pml_max_sigma <= 0:
-        raise ValueError(
-            f"pml_max_sigma must be positive when specified, got {pml_max_sigma}"
-        )
-
-    # Compute max_sigma for PML
-    # Rule of thumb: sigma_max = -(order+1) * c * ln(R) / (2 * d * dx)
-    if pml_max_sigma is None:
-        pml_thickness = d * resolution
-        max_sigma = -(pml_order + 1) * c * np.log(pml_r_target) / (2 * pml_thickness)
-    else:
-        max_sigma = pml_max_sigma
-
-    # Create 1D damping profiles for each axis
-    def create_profile_1d(n: int) -> NDArray[np.float32]:
-        """Create polynomial damping profile for one axis."""
-        sigma = np.zeros(n, dtype=np.float32)
-        # Left PML region
-        for i in range(d):
-            dist = (d - i) / d
-            sigma[i] = max_sigma * (dist ** pml_order)
-        # Right PML region
-        for i in range(n - d, n):
-            dist = (i - (n - d - 1)) / d
-            sigma[i] = max_sigma * (dist ** pml_order)
-        return sigma
-
-    # Create profiles
-    sigma_x = create_profile_1d(nx)
-    sigma_y = create_profile_1d(ny)
-    sigma_z = create_profile_1d(nz)
-
-    # Convert to PyTorch tensors with proper broadcasting shapes
-    if batched:
-        # For batched solver: (1, nx, 1, 1), (1, 1, ny, 1), (1, 1, 1, nz)
-        # to broadcast across batch dimension
-        sigma_x_tensor = _torch.tensor(
-            sigma_x[np.newaxis, :, np.newaxis, np.newaxis],
-            device=device,
-            dtype=_torch.float32
-        )
-        sigma_y_tensor = _torch.tensor(
-            sigma_y[np.newaxis, np.newaxis, :, np.newaxis],
-            device=device,
-            dtype=_torch.float32
-        )
-        sigma_z_tensor = _torch.tensor(
-            sigma_z[np.newaxis, np.newaxis, np.newaxis, :],
-            device=device,
-            dtype=_torch.float32
-        )
-    else:
-        # For single-band solver: (nx, 1, 1), (1, ny, 1), (1, 1, nz)
-        sigma_x_tensor = _torch.tensor(
-            sigma_x[:, np.newaxis, np.newaxis],
-            device=device,
-            dtype=_torch.float32
-        )
-        sigma_y_tensor = _torch.tensor(
-            sigma_y[np.newaxis, :, np.newaxis],
-            device=device,
-            dtype=_torch.float32
-        )
-        sigma_z_tensor = _torch.tensor(
-            sigma_z[np.newaxis, np.newaxis, :],
-            device=device,
-            dtype=_torch.float32
-        )
-
-    # Precompute decay factors: exp(-sigma * dt)
-    decay_x = _torch.exp(-sigma_x_tensor * dt)
-    decay_y = _torch.exp(-sigma_y_tensor * dt)
-    decay_z = _torch.exp(-sigma_z_tensor * dt)
-
-    return (decay_x, decay_y, decay_z)
 
 
 @dataclass
@@ -278,7 +319,9 @@ class GPUGaussianPulse:
     Args:
         position: Grid coordinates (i, j, k) for point source
         frequency: Center frequency in Hz
-        bandwidth: Frequency bandwidth in Hz (default: 2 * frequency)
+        bandwidth: Frequency bandwidth in Hz (default: 2 * frequency). The
+            Gaussian is half as wide in time as that of ``GaussianPulse`` with
+            the same bandwidth.
         amplitude: Peak pressure amplitude (default: 1.0)
     """
     position: tuple[int, int, int]
@@ -304,9 +347,9 @@ class GPUGaussianPulse:
 class GPUFDTDSolver:
     """GPU-accelerated FDTD solver for single-band simulation.
 
-    Uses PyTorch MPS backend for Apple Silicon GPU acceleration. Supports
-    geometry masks for solid boundaries and frequency-dependent materials
-    (Debye and Lorentz poles).
+    Uses the PyTorch MPS backend (Apple Silicon) or CUDA backend (NVIDIA) for
+    GPU acceleration. Supports geometry masks for solid boundaries and
+    frequency-dependent materials (Debye and Lorentz poles).
 
     Features:
         - Free-space and geometry-constrained propagation
@@ -318,20 +361,27 @@ class GPUFDTDSolver:
         resolution: Grid spacing in meters
         c: Speed of sound in m/s (default: 343.0)
         rho: Air density in kg/m³ (default: 1.204)
-        device: PyTorch device ('mps', 'cpu', 'auto')
-        pml_layers: Number of PML absorbing boundary layers (default: 0 = rigid)
-        pml_r_target: PML target reflection coefficient in range (0, 1). Lower values
-            give stronger absorption. Default 1e-6 provides ~60dB reduction. Use 1e-8
-            for >80dB (ultra-quiet boundaries).
-        pml_order: Polynomial order for PML damping profile (default: 3). Higher orders
-            give smoother absorption but slower computation. Use 2 for faster performance.
-        pml_max_sigma: Manual override for maximum PML damping coefficient. If None
-            (default), auto-computed from pml_r_target. Must be positive if specified.
-            Use for direct control when pml_r_target behavior is insufficient.
+        device: PyTorch device ('auto', 'cuda', 'mps' or 'cpu'). 'auto' picks
+            CUDA if available, else MPS, else CPU.
+        pml_layers: Number of cells in the convolutional PML at each end of
+            every axis (default: 0 = rigid). It is the layer of ``PML``, kept
+            to at most ``min(shape) // 2 - 1`` cells.
+        pml_r_target: Theoretical reflection at normal incidence that the
+            absorption profile is chosen for, in range (0, 1), when
+            pml_max_sigma is None. Lower values absorb more. Default 1e-6,
+            the value ``PML`` uses.
+        pml_order: Polynomial order of the absorption profile (default: 3),
+            as ``PML(order=...)``.
+        pml_max_sigma: Absorption at the outer edge of the layer in 1/s. If
+            None (default), chosen from pml_r_target. Must be positive,
+            as ``PML(max_sigma=...)``.
 
     Raises:
         ImportError: If PyTorch is not installed
-        RuntimeError: If MPS is not available and device='mps'
+        RuntimeError: If CUDA or MPS is requested but not available
+        ValueError: If device is not one of the known names, pml_layers is
+            negative or too large for the grid, or another pml argument is
+            out of range
 
     Example:
         >>> # Basic simulation
@@ -345,19 +395,19 @@ class GPUFDTDSolver:
         ...     shape=(100,100,100), resolution=1e-3, pml_layers=10
         ... )
 
-        >>> # Ultra-quiet PML boundaries (>80dB reduction)
+        >>> # Stronger absorption at the outer edge, from a lower target
         >>> solver = GPUFDTDSolver(
         ...     shape=(100,100,100), resolution=1e-3,
         ...     pml_layers=20, pml_r_target=1e-8
         ... )
 
-        >>> # Performance-optimized PML (lower order)
+        >>> # Another profile order
         >>> solver = GPUFDTDSolver(
         ...     shape=(100,100,100), resolution=1e-3,
         ...     pml_layers=10, pml_order=2
         ... )
 
-        >>> # Manual PML damping control
+        >>> # Manual control of the absorption at the outer edge
         >>> solver = GPUFDTDSolver(
         ...     shape=(100,100,100), resolution=1e-3,
         ...     pml_layers=15, pml_max_sigma=500.0
@@ -384,7 +434,7 @@ class GPUFDTDSolver:
         resolution: float,
         c: float = SPEED_OF_SOUND,
         rho: float = AIR_DENSITY,
-        device: Literal["mps", "cuda", "cpu", "auto"] = "auto",
+        device: Literal["auto", "cuda", "mps", "cpu"] = "auto",
         pml_layers: int = 0,
         pml_r_target: float = 1e-6,
         pml_order: int = 3,
@@ -395,9 +445,13 @@ class GPUFDTDSolver:
                 "PyTorch is required for GPU FDTD. Install with: pip install torch"
             )
 
-        # Validate PML parameters
         if pml_layers < 0:
             raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
+        if pml_layers and pml_layers >= min(shape) // 2:
+            raise ValueError(
+                f"pml_layers ({pml_layers}) too large for grid shape {shape}. "
+                f"Maximum allowed: {min(shape) // 2 - 1}"
+            )
         if pml_r_target <= 0 or pml_r_target >= 1:
             raise ValueError(
                 f"pml_r_target must be in range (0, 1), got {pml_r_target}"
@@ -407,24 +461,8 @@ class GPUFDTDSolver:
         if pml_max_sigma is not None and pml_max_sigma <= 0:
             raise ValueError(f"pml_max_sigma must be positive, got {pml_max_sigma}")
 
-        # Select device
-        if device == "auto":
-            self._device = "cuda" if _HAS_CUDA else ("mps" if _HAS_MPS else "cpu")
-        elif device == "cuda":
-            if not _HAS_CUDA:
-                raise RuntimeError("CUDA backend not available. Check PyTorch installation.")
-            self._device = "cuda"
-        elif device == "mps":
-            if not _HAS_MPS:
-                raise RuntimeError(
-                    "MPS backend not available. Check PyTorch installation."
-                )
-            self._device = "mps"
-        else:
-            self._device = "cpu"
+        self._device = _select_device(device)
 
-        if pml_layers < 0:
-            raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
         self.shape = shape
         self.resolution = resolution
         self.c = c
@@ -461,9 +499,9 @@ class GPUFDTDSolver:
         self._material_id = None  # Will be torch tensor when materials are added
         self._material_updater: MaterialUpdater | None = None  # built on the first step
 
-        # PML damping tensors (if enabled)
-        self._pml_enabled = pml_layers > 0
-        if self._pml_enabled:
+        # Convolutional PML (if enabled)
+        self._pml: _TorchCPML | None = None
+        if pml_layers:
             self._init_pml()
 
         # Sources and probes
@@ -477,8 +515,8 @@ class GPUFDTDSolver:
 
     @property
     def using_gpu(self) -> bool:
-        """True if running on GPU (MPS)."""
-        return self._device == "mps"
+        """True if running on GPU (MPS or CUDA)."""
+        return self._device in ("mps", "cuda")
 
     @property
     def device(self) -> str:
@@ -494,6 +532,11 @@ class GPUFDTDSolver:
     def has_materials(self) -> bool:
         """Check if any materials are registered."""
         return len(self._materials) > 0
+
+    @property
+    def _pml_enabled(self) -> bool:
+        """True if the absorbing layer is active."""
+        return self._pml is not None
 
     def set_geometry(self, mask: NDArray[np.bool_]) -> None:
         """Set the geometry mask and compute rigid boundary masks.
@@ -580,7 +623,7 @@ class GPUFDTDSolver:
             self.dt = 0.95 * limit
             self._coeff_v = -self.dt / (self.rho * self.resolution)
             self._coeff_p = -self.rho * self.c**2 * self.dt / self.resolution
-            if self._pml_enabled:
+            if self._pml is not None:
                 self._init_pml()
         return material_id
 
@@ -590,33 +633,20 @@ class GPUFDTDSolver:
             self.rho, self.c, self.dt, torch=_torch, device=self._device, batch=None)
 
     def _init_pml(self) -> None:
-        """Initialize PML damping profiles and tensors."""
-        self._decay_x, self._decay_y, self._decay_z = _create_pml_damping_tensors(
+        """Build the absorbing layer for the current timestep."""
+        self._pml = _TorchCPML(
             shape=self.shape,
-            pml_layers=self.pml_layers,
             resolution=self.resolution,
             c=self.c,
             dt=self.dt,
+            depth=self.pml_layers,
+            coeff_v=self._coeff_v,
+            coeff_p=self._coeff_p,
+            order=self.pml_order,
+            max_sigma=self.pml_max_sigma,
+            reflection=self.pml_r_target,
             device=self._device,
-            batched=False,
-            pml_r_target=self.pml_r_target,
-            pml_order=self.pml_order,
-            pml_max_sigma=self.pml_max_sigma,
         )
-
-    def _apply_pml(self) -> None:
-        """Apply PML damping to velocity and pressure fields."""
-        if not self._pml_enabled:
-            return
-
-        # Apply exponential decay to velocity components
-        # Each component is damped by its corresponding axis
-        self._vx *= self._decay_x
-        self._vy *= self._decay_y
-        self._vz *= self._decay_z
-
-        # Apply combined damping to pressure (product of all axes)
-        self._p *= self._decay_x * self._decay_y * self._decay_z
 
     def add_source(
         self,
@@ -679,6 +709,9 @@ class GPUFDTDSolver:
         if self.has_materials:
             self._material_updater.begin_velocity(self._vx, self._vy, self._vz)
 
+        if self._pml is not None:
+            self._pml.velocity_step(self._vx, self._vy, self._vz, self._p)
+
         # Velocity update: v += coeff_v * grad(p)
         self._vx[:-1, :, :] += self._coeff_v * (
             self._p[1:, :, :] - self._p[:-1, :, :]
@@ -715,14 +748,14 @@ class GPUFDTDSolver:
             self._vz[:, :, 1:] - self._vz[:, :, :-1]
         )
 
+        if self._pml is not None:
+            self._pml.pressure_step(self._p, self._vx, self._vy, self._vz, self._geometry)
+
         if self.has_materials:
             self._material_updater.end_pressure(self._p)
 
         # Apply geometry mask (zero pressure in solid cells)
         self._p *= self._geometry
-
-        # Apply PML damping
-        self._apply_pml()
 
         # Inject sources and record probes
         self._inject_sources()
@@ -731,6 +764,10 @@ class GPUFDTDSolver:
         # Advance time
         self._time += self.dt
         self._step_count += 1
+
+    def synchronize(self) -> None:
+        """Wait for all queued GPU work to finish (no-op on the CPU)."""
+        _synchronize(self._device)
 
     def run(self, duration: float | None = None, steps: int | None = None) -> None:
         """Run simulation for specified duration or steps.
@@ -744,16 +781,12 @@ class GPUFDTDSolver:
         elif steps is None:
             raise ValueError("Must specify either duration or steps")
 
-        # Synchronize before timing (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
         for _ in range(steps):
             self.step()
 
-        # Synchronize after (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
     def get_probe_data(self) -> dict[str, NDArray[np.float32]]:
         """Get recorded probe data.
@@ -777,6 +810,7 @@ class GPUFDTDSolver:
             Total memory usage including:
             - 4 field arrays (p, vx, vy, vz)
             - 1 geometry mask
+            - the memory variables and coefficients of the absorbing layer, if any
             - the states of the material poles, for material cells only
 
         Example:
@@ -794,6 +828,10 @@ class GPUFDTDSolver:
         # Base fields: p, vx, vy, vz, geometry
         base_fields = 5
         total_bytes = base_fields * bytes_per_field
+
+        # Absorbing layer: memory variables and coefficients
+        if self._pml is not None:
+            total_bytes += self._pml.memory_bytes()
 
         # Material states (only for the cells that need them)
         if self.has_materials:
@@ -813,6 +851,8 @@ class GPUFDTDSolver:
         self._step_count = 0
         for name in self._probe_data:
             self._probe_data[name] = []
+        if self._pml is not None:
+            self._pml.reset()
         if self._material_updater is not None:
             self._material_updater.reset()
 
@@ -826,21 +866,32 @@ class BatchedGPUFDTDSolver:
     Args:
         shape: Grid dimensions (nx, ny, nz)
         resolution: Grid spacing in meters
-        bands: List of (center_freq, bandwidth) tuples
+        bands: List of (center_freq, bandwidth) tuples. The bandwidth sets the
+            pulse width as in ``GPUGaussianPulse``
         source_position: Grid coordinates for all sources (default: center)
         probe_position: Grid coordinates for probe (default: 3/4 along x)
         c: Speed of sound in m/s
         rho: Air density in kg/m³
-        device: PyTorch device ('mps', 'cpu', 'auto')
-        pml_layers: Number of PML absorbing boundary layers (default: 0 = rigid)
-        pml_r_target: PML target reflection coefficient in range (0, 1). Lower values
-            give stronger absorption. Default 1e-6 provides ~60dB reduction. Use 1e-8
-            for >80dB (ultra-quiet boundaries).
-        pml_order: Polynomial order for PML damping profile (default: 3). Higher orders
-            give smoother absorption but slower computation. Use 2 for faster performance.
-        pml_max_sigma: Manual override for maximum PML damping coefficient. If None
-            (default), auto-computed from pml_r_target. Must be positive if specified.
-            Use for direct control when pml_r_target behavior is insufficient.
+        device: PyTorch device ('auto', 'cuda', 'mps' or 'cpu'). 'auto' picks
+            CUDA if available, else MPS, else CPU.
+        pml_layers: Number of cells in the convolutional PML at each end of
+            every axis (default: 0 = rigid), the same layer for every band.
+        pml_r_target: Theoretical reflection at normal incidence that the
+            absorption profile is chosen for, in range (0, 1), when
+            pml_max_sigma is None. Lower values absorb more. Default 1e-6,
+            the value ``PML`` uses.
+        pml_order: Polynomial order of the absorption profile (default: 3),
+            as ``PML(order=...)``.
+        pml_max_sigma: Absorption at the outer edge of the layer in 1/s. If
+            None (default), chosen from pml_r_target. Must be positive,
+            as ``PML(max_sigma=...)``.
+
+    Raises:
+        ImportError: If PyTorch is not installed
+        RuntimeError: If CUDA or MPS is requested but not available
+        ValueError: If bands is empty, device is not one of the known names,
+            pml_layers is negative or too large for the grid, or another pml
+            argument is out of range
 
     Example:
         >>> # Basic multi-band simulation
@@ -853,7 +904,7 @@ class BatchedGPUFDTDSolver:
         >>> results = solver.run(duration=0.01)
         >>> print(results.keys())  # dict_keys(['250Hz', '500Hz', '1000Hz', '2000Hz'])
 
-        >>> # Ultra-quiet PML for critical measurements
+        >>> # Stronger absorption at the outer edge, from a lower target
         >>> solver = BatchedGPUFDTDSolver(
         ...     shape=(100, 100, 100),
         ...     resolution=1e-3,
@@ -862,7 +913,7 @@ class BatchedGPUFDTDSolver:
         ...     pml_r_target=1e-8,
         ... )
 
-        >>> # Performance-optimized PML
+        >>> # Another profile order
         >>> solver = BatchedGPUFDTDSolver(
         ...     shape=(100, 100, 100),
         ...     resolution=1e-3,
@@ -881,7 +932,7 @@ class BatchedGPUFDTDSolver:
         probe_position: tuple[int, int, int] | None = None,
         c: float = SPEED_OF_SOUND,
         rho: float = AIR_DENSITY,
-        device: Literal["mps", "cpu", "auto"] = "auto",
+        device: Literal["auto", "cuda", "mps", "cpu"] = "auto",
         pml_layers: int = 0,
         pml_r_target: float = 1e-6,
         pml_order: int = 3,
@@ -895,9 +946,13 @@ class BatchedGPUFDTDSolver:
         if not bands:
             raise ValueError("Must specify at least one frequency band")
 
-        # Validate PML parameters
         if pml_layers < 0:
             raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
+        if pml_layers and pml_layers >= min(shape) // 2:
+            raise ValueError(
+                f"pml_layers ({pml_layers}) too large for grid shape {shape}. "
+                f"Maximum allowed: {min(shape) // 2 - 1}"
+            )
         if pml_r_target <= 0 or pml_r_target >= 1:
             raise ValueError(
                 f"pml_r_target must be in range (0, 1), got {pml_r_target}"
@@ -907,18 +962,8 @@ class BatchedGPUFDTDSolver:
         if pml_max_sigma is not None and pml_max_sigma <= 0:
             raise ValueError(f"pml_max_sigma must be positive, got {pml_max_sigma}")
 
-        # Select device
-        if device == "auto":
-            self._device = "mps" if _HAS_MPS else "cpu"
-        elif device == "mps":
-            if not _HAS_MPS:
-                raise RuntimeError("MPS backend not available")
-            self._device = "mps"
-        else:
-            self._device = "cpu"
+        self._device = _select_device(device)
 
-        if pml_layers < 0:
-            raise ValueError(f"pml_layers must be non-negative, got {pml_layers}")
         self.shape = shape
         self.resolution = resolution
         self.bands = bands
@@ -969,9 +1014,9 @@ class BatchedGPUFDTDSolver:
         self._rigid_mask_y = _torch.ones(shape[0], shape[1]-1, shape[2], device=self._device, dtype=_torch.float32)
         self._rigid_mask_z = _torch.ones(shape[0], shape[1], shape[2]-1, device=self._device, dtype=_torch.float32)
 
-        # PML damping tensors (if enabled)
-        self._pml_enabled = pml_layers > 0
-        if self._pml_enabled:
+        # Convolutional PML (if enabled)
+        self._pml: _TorchCPML | None = None
+        if pml_layers:
             self._init_pml()
 
         # Precompute source parameters for each band
@@ -995,8 +1040,8 @@ class BatchedGPUFDTDSolver:
 
     @property
     def using_gpu(self) -> bool:
-        """True if running on GPU (MPS)."""
-        return self._device == "mps"
+        """True if running on GPU (MPS or CUDA)."""
+        return self._device in ("mps", "cuda")
 
     @property
     def device(self) -> str:
@@ -1012,6 +1057,11 @@ class BatchedGPUFDTDSolver:
     def has_materials(self) -> bool:
         """True if any materials are registered."""
         return len(self._materials) > 0
+
+    @property
+    def _pml_enabled(self) -> bool:
+        """True if the absorbing layer is active."""
+        return self._pml is not None
 
     def set_geometry(self, mask: NDArray[np.bool_]) -> None:
         """Set the geometry mask and compute rigid boundary masks (shared across all bands).
@@ -1056,32 +1106,21 @@ class BatchedGPUFDTDSolver:
         )
 
     def _init_pml(self) -> None:
-        """Initialize PML damping profiles and tensors for batched solver."""
-        self._decay_x, self._decay_y, self._decay_z = _create_pml_damping_tensors(
+        """Build the absorbing layer for the current timestep (memory variables per band)."""
+        self._pml = _TorchCPML(
             shape=self.shape,
-            pml_layers=self.pml_layers,
             resolution=self.resolution,
             c=self.c,
             dt=self.dt,
+            depth=self.pml_layers,
+            coeff_v=self._coeff_v,
+            coeff_p=self._coeff_p,
+            order=self.pml_order,
+            max_sigma=self.pml_max_sigma,
+            reflection=self.pml_r_target,
             device=self._device,
-            batched=True,
-            pml_r_target=self.pml_r_target,
-            pml_order=self.pml_order,
-            pml_max_sigma=self.pml_max_sigma,
+            batch=self.n_bands,
         )
-
-    def _apply_pml(self) -> None:
-        """Apply PML damping to all bands simultaneously."""
-        if not self._pml_enabled:
-            return
-
-        # Apply exponential decay to velocity components (all bands at once)
-        self._vx *= self._decay_x
-        self._vy *= self._decay_y
-        self._vz *= self._decay_z
-
-        # Apply combined damping to pressure (all bands at once)
-        self._p *= self._decay_x * self._decay_y * self._decay_z
 
     def _evaluate_sources(self, t: float) -> NDArray[np.float32]:
         """Evaluate all source amplitudes at time t."""
@@ -1100,6 +1139,9 @@ class BatchedGPUFDTDSolver:
 
         if self.has_materials:
             self._material_updater.begin_velocity(self._vx, self._vy, self._vz)
+
+        if self._pml is not None:
+            self._pml.velocity_step(self._vx, self._vy, self._vz, self._p)
 
         # Velocity update: v += coeff_v * grad(p) - ALL BANDS AT ONCE
         self._vx[:, :-1, :, :] += self._coeff_v * (
@@ -1137,14 +1179,14 @@ class BatchedGPUFDTDSolver:
             self._vz[:, :, :, 1:] - self._vz[:, :, :, :-1]
         )
 
+        if self._pml is not None:
+            self._pml.pressure_step(self._p, self._vx, self._vy, self._vz, self._geometry)
+
         if self.has_materials:
             self._material_updater.end_pressure(self._p)
 
         # Apply geometry mask (zero pressure in solid cells, broadcast across bands)
         self._p *= self._geometry
-
-        # Apply PML damping
-        self._apply_pml()
 
         # Inject sources (different frequency per band)
         source_values = self._evaluate_sources(self._time)
@@ -1165,6 +1207,10 @@ class BatchedGPUFDTDSolver:
         self._time += self.dt
         self._step_count += 1
 
+    def synchronize(self) -> None:
+        """Wait for all queued GPU work to finish (no-op on the CPU)."""
+        _synchronize(self._device)
+
     def run(
         self, duration: float | None = None, steps: int | None = None
     ) -> dict[str, NDArray[np.float32]]:
@@ -1182,16 +1228,12 @@ class BatchedGPUFDTDSolver:
         elif steps is None:
             raise ValueError("Must specify either duration or steps")
 
-        # Synchronize before timing (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
         for _ in range(steps):
             self.step()
 
-        # Synchronize after (if on MPS)
-        if self._device == "mps":
-            _torch.mps.synchronize()
+        self.synchronize()
 
         return self.get_probe_data()
 
@@ -1229,16 +1271,25 @@ class BatchedGPUFDTDSolver:
         self._time = 0.0
         self._step_count = 0
         self._probe_data = [[] for _ in range(self.n_bands)]
-
+        if self._pml is not None:
+            self._pml.reset()
         if self._material_updater is not None:
             self._material_updater.reset()
 
     def memory_usage_mb(self) -> float:
-        """Estimate GPU memory usage in MB."""
+        """Estimate GPU memory usage in MB.
+
+        Includes the 4 fields per band, the absorbing layer (memory variables
+        per band, coefficients shared) and the states of the material poles.
+        """
         # 4 fields × n_bands × nx × ny × nz × 4 bytes
         nx, ny, nz = self.shape
         bytes_per_field = self.n_bands * nx * ny * nz * 4
         total_bytes = 4 * bytes_per_field
+
+        # Absorbing layer: memory variables and coefficients
+        if self._pml is not None:
+            total_bytes += self._pml.memory_bytes()
 
         # Material states (only for the cells that need them)
         if self.has_materials:
@@ -1301,7 +1352,7 @@ class BatchedGPUFDTDSolver:
             self.dt = 0.95 * limit
             self._coeff_v = -self.dt / (self.rho * self.resolution)
             self._coeff_p = -self.rho * self.c**2 * self.dt / self.resolution
-            if self._pml_enabled:
+            if self._pml is not None:
                 self._init_pml()
         return material_id
 

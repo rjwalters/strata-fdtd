@@ -10,23 +10,27 @@
 
 ## Concurrency Guard and Idempotency (`loom:evaluating`)
 
-**Problem this section fixes (#4954)**: an unrevised `loom:architect` proposal re-entering the queue every cycle used to get a **full re-evaluation and a fresh "NEEDS REVISION" comment every single time** — six duplicate comments over ~6.5 hours in the incident that motivated this section — and two evaluations landed comments 40 seconds apart because nothing claimed the issue while it was being evaluated. The same three mechanisms `champion-pr-merge.md`'s Capped-PR Recovery Pass already uses for PRs (idempotency marker, escalation marker, `loom:operator` routing) apply here, adapted with a Curator-style (`loom:curating`) claim label instead of the full Judge-style CAS machinery — proposal evaluation runs seconds to a few minutes, not the review-duration timescale `judge.md`'s stale-claim system is sized for.
+An unrevised proposal re-entering the queue every cycle must not be
+re-evaluated and re-commented each time (#4954), and two evaluations must not
+land on one issue at once. The same three mechanisms `champion-pr-merge.md`'s
+Capped-PR Recovery Pass uses for PRs apply here (idempotency marker,
+escalation marker, `loom:operator` routing), with a Curator-style
+(`loom:curating`) claim label instead of Judge's CAS machinery: a proposal
+evaluation runs seconds to a few minutes, not the timescale `judge.md`'s
+stale-claim system is sized for.
 
-**Applies to every proposal evaluated by this file** — `loom:curated`, `loom:architect`, `loom:hermit`, and `loom:auditor` alike — not just the `loom:architect` case that surfaced it.
+**Applies to every proposal evaluated by this file** — `loom:curated`, `loom:architect`, `loom:hermit`, and `loom:auditor` alike.
 
 **There is no silent skip (#11860).** Every evaluation is terminal, so an unchanged body this file already rejected is not skipped: it goes straight to Step 4's bound, which ends in a verdict. Read "The bound without a silent skip" below before changing either half.
 
-**Does not shadow the Epic-Aware Blocker Check (#5211)**: this section's skip
-is keyed to a hash of the *proposal's own* title + body, which is exactly
-correct for detecting "has the proposal been revised" — but a dependent
-citing an epic as a blocker can sit at an unchanged body hash for weeks while
-the *epic* underneath it finishes. If the "Epic-aware blocker sub-check"
-under criterion 2 runs, it must run on **every** pass regardless of whether
-this section's marker matched — the two markers
-are independent (`champion:proposal-verdict:body-*` here vs.
-`champion:epic-block:*` in `champion-common.md`), and only the latter is
-keyed to the blocker's own state, so only the latter can detect a resolved
-blocker under an unrevised proposal body.
+**Does not shadow the Epic-Aware Blocker Check (#5211)**: this section's marker
+is keyed to a hash of the *proposal's own* title + body, which is right for
+"has the proposal been revised" but blind to a blocker that clears under an
+unrevised body. If the "Epic-aware blocker sub-check" under criterion 2 runs,
+it runs on **every** pass regardless of a marker match. The two markers are
+independent (`champion:proposal-verdict:body-*` here vs.
+`champion:epic-block:*` in `champion-common.md`); only the latter is keyed to
+the blocker's own state.
 
 ### Idempotency check (run BEFORE claiming — an already-rejected, unchanged body goes straight to Step 4)
 
@@ -94,15 +98,13 @@ if [ "$FORCE_REEVALUATE" = "no" ] && printf '%s\n' "$ISSUE_JSON" | jq -e --arg m
   COMMENT_BODY=$(printf '%s\n' "$VERDICT_COMMENT" | jq -r '.body // ""')
   VERDICT_CREATED_AT=$(printf '%s\n' "$VERDICT_COMMENT" | jq -r '.createdAt // ""')
 
-  # Operator un-park (#8245, porting champion-epic.md's #7921): loom:operator
-  # removed AFTER this revision's own rejection is a human ruling on THIS body —
-  # never re-escalate it, unrevised. Without it the next pass re-escalates: no
-  # label distinguishes "ruled on" from "never escalated". A DIFFERENT signal from FORCE_REEVALUATE
-  # above (a human's label edit, not a closed dependency) — never fold the two.
-  # The actor is not inspected (agents authenticate as the operator); the bot's
-  # OWN un-park is excluded by TIME, via the marker classify-dependency-block.sh
-  # --apply posts right after removing the label. Why not the epic path's
-  # presence-based BOT_UNESCALATABLE: champion-epic-guard-invariants.md.
+  # Operator un-park (#8245): loom:operator removed AFTER this revision's own
+  # rejection is a human ruling on THIS body — never re-escalate it, unrevised.
+  # A DIFFERENT signal from FORCE_REEVALUATE above (a human's label edit, not a
+  # closed dependency) — never fold the two. The actor is not inspected (agents
+  # authenticate as the operator); the bot's OWN un-park is excluded by TIME,
+  # via the marker classify-dependency-block.sh --apply posts right after
+  # removing the label.
   BOT_UNESCALATED_AT=$(printf '%s\n' "$ISSUE_JSON" | jq -r \
     '[.comments[] | select(.body | contains("<!-- champion:proposal-unescalated")) | .createdAt] | max // ""')
   UNPARKED_AT=$(gh api "repos/{owner}/{repo}/issues/$ISSUE_NUMBER/timeline" --paginate \
@@ -135,11 +137,19 @@ fi
 
 #### Why a body hash and NOT the issue's `updatedAt` (#4966)
 
-`updatedAt` is **self-invalidating**: posting the verdict comment bumps it, so a marker keyed to it never matches and every pass re-evaluates and re-comments. A hash of title + body changes only when the proposal is edited; comments, label churn and Champion's own verdict leave it alone. Claim staleness has the same trap and the same fix, an anchor Champion's own write does not bump: the label's `labeled` timeline event (Claim below; `judge.md` and `daemon-reference.md` "Stale-claim reconciliation" for `loom:reviewing`/`loom:treating`). Never use `updatedAt` for either.
+Never key the idempotency marker or claim staleness on `updatedAt`: posting
+the verdict comment bumps it, so a marker keyed to it never matches and every
+pass re-evaluates. A hash of title + body changes only when the proposal is
+edited. Claim staleness uses an anchor Champion's own write does not bump, the
+label's `labeled` timeline event (Claim below; `judge.md` and
+`daemon-reference.md` "Stale-claim reconciliation" for
+`loom:reviewing`/`loom:treating`).
 
 #### The bound without a silent skip (#4967, #11860)
 
-**Read this before editing either half.** The idempotency check and Step 4's bound are coupled. #4966's real skip once made Step 4 unreachable for an unrevised proposal, so it never escalated (#4967); a per-skip tally (`champion:unrevised-skips`) fixed that, and #11860 removed both: a skip left the issue `loom:curated` with no verdict, and a body-hash counter would never advance anyway, because Curator's revise always changes the hash.
+**Read this before editing either half.** The idempotency check and Step 4's
+bound are coupled: a real skip once made Step 4 unreachable for an unrevised
+proposal, so it never escalated (#4967). Neither half may reintroduce one.
 
 **`PRIOR_REJECTIONS` is the one counter.** It counts every posted `Champion Review: NEEDS REVISION` comment, across revisions, and never resets. An unchanged body (`UNREVISED=yes`) counts as a failed round and goes straight to Step 4's bound. Invariants a future edit must preserve:
 
@@ -147,21 +157,21 @@ fi
 - **Comment budget for an unrevised proposal is at most 4**: one `NEEDS REVISION`, the final-round and disposition rounds, one escalation (#10753).
 - **Escalation goes through the claim.** `UNREVISED=yes` falls through to the Claim step and the verdict-time recheck, so two concurrent passes cannot post two escalations.
 - **`ALREADY_ROUTED=yes` short-circuits everything.** A proposal carrying `loom:operator`, `loom:blocked` or `loom:frozen` (#8245, #11795) is already terminal: never re-escalated (Pass 0's un-escalation is retired, #11861).
-- **An un-park is a ruling on the current revision (#8245).** `OPERATOR_RULED=yes` re-evaluates but never re-escalates this body. Two preconditions keep that safe: a non-empty `VERDICT_CREATED_AT` (an empty one is an unknown time, and `> ""` matches any historical un-park), and an `UNPARKED_AT` newer than `BOT_UNESCALATED_AT`, so Champion's own un-escalation cannot masquerade as a human's ([`champion-epic-guard-invariants.md`](./champion-epic-guard-invariants.md)).
+- **An un-park is a ruling on the current revision (#8245).** `OPERATOR_RULED=yes` re-evaluates but never re-escalates this body. Two preconditions keep that safe: a non-empty `VERDICT_CREATED_AT` (an empty one is an unknown time, and `> ""` matches any historical un-park), and an `UNPARKED_AT` newer than `BOT_UNESCALATED_AT`, so Champion's own un-escalation cannot masquerade as a human's (see `docs/design/champion-epic-guard-invariants.md` in the Loom repository; maintainer notes, not shipped).
 - **Escalation is gated on the finding's *kind*** (#5664): Step 4's dependency-timing gate blocks, rather than escalates, an open non-cycle dependency.
 
 `LOOM_MAX_UNREVISED_EVALUATIONS` (default **2**): the `PRIOR_REJECTIONS` count at which Step 4's bound applies.
 
 #### A Curator-appended `## Revision` section is an ordinary body edit, not a special case (#7650, #10753)
 
-Two Curator paths revise a proposal by appending a dated `## Revision` section to its body: "De-escalating Fact-Based Champion Escalations" (#7650, which also removes `loom:operator`) and "Revising a Champion send-back" (#10753, #11860, which puts `loom:curated` back). Neither needs Champion-side code. `BODY_HASH` hashes `.title` + `.body` verbatim, so any appended text gives a new `VERDICT_MARKER`; the Idempotency check finds no comment carrying it, and the next pass evaluates fresh, as if a human had edited the proposal. `tests/test-classify-dependency-block.sh` checks that the hash changes when a `## Revision` section is appended.
+Two Curator paths revise a proposal by appending a dated `## Revision` section to its body ("De-escalating Fact-Based Champion Escalations", #7650; "Revising a Champion send-back", #10753, #11860). Neither needs Champion-side code: `BODY_HASH` hashes `.title` + `.body` verbatim, so any appended text gives a new `VERDICT_MARKER` and the next pass evaluates fresh, as if a human had edited the proposal. `tests/test-classify-dependency-block.sh` checks that the hash changes when a `## Revision` section is appended.
 
 ### Claim (staleness-aware, run only when NOT skipped above)
 
 The staleness check below (`check-evaluating-staleness.sh`) is the SAME script the
-"Pass 0b: Stale `loom:evaluating` Claim Re-Scan" section uses (see above, and
-`champion.md`'s Priority 2/3 discovery notes) — one implementation of "how old
-is this labeled event", never two copies that can drift apart (#6828):
+"Pass 0b: Stale `loom:evaluating` Claim Re-Scan" section uses — one
+implementation of "how old is this labeled event", never two copies that can
+drift apart (#6828):
 
 ```bash
 ISSUE_NUMBER=<number>
@@ -191,13 +201,10 @@ gh issue edit "$ISSUE_NUMBER" --add-label "loom:evaluating"
 ```
 
 **Post-claim candidacy recheck (#11989).** The claim only says nobody else is
-evaluating *right now*. Your candidate list was read earlier, so another
-Champion (this host's next tick, or a peer host's) may have claimed, decided
-and released this issue in between: on one issue (2026-10-15) one host promoted
-the issue and released its claim at 00:01:59Z, and a second host, working from
-the same stale list, claimed it at 00:02:00Z and promoted it again, with a
-second approval comment. Right after claiming, re-read the issue **uncached**
-(plain `gh`, never `"$GH_READ"`) and step back if a verdict already landed:
+evaluating *right now*; your candidate list was read earlier, so another
+Champion may have claimed, decided and released this issue in between. Right
+after claiming, re-read the issue **uncached** (plain `gh`, never
+`"$GH_READ"`) and step back if a verdict already landed:
 
 ```bash
 POST_CLAIM=$(gh issue view "$ISSUE_NUMBER" --json state,labels \
@@ -212,13 +219,14 @@ if ! printf '%s\n' "$POST_CLAIM" | awk -F'\t' '
 fi
 ```
 
-A label claim is not a compare-and-swap: two passes that both find no claim in
-the same second both add it. The recheck above closes the sequential case,
-which is the one observed; the simultaneous one stays possible and is caught
-by the verdict-time recheck below only when the other pass has already
-written its verdict.
+A label claim is not a compare-and-swap: the simultaneous case (two passes
+adding it in the same second) stays possible and is caught by the verdict-time
+recheck below, only when the other pass has already written its verdict.
 
-`LOOM_STALE_EVALUATING_MINUTES` (default **45**) — named to mirror `LOOM_STALE_REVIEWING_MINUTES`/`LOOM_STALE_TREATING_MINUTES`; longer than a Champion step's 30-minute timeout (#11909), so a running promotion step's claim never reads as stale. `check-evaluating-staleness.sh` reads the same env var (or an explicit `--threshold-minutes`) for its own default.
+`LOOM_STALE_EVALUATING_MINUTES` (default **45**), longer than a Champion
+step's 30-minute timeout (#11909), so a running promotion step's claim never
+reads as stale; `check-evaluating-staleness.sh` reads the same env var (or an
+explicit `--threshold-minutes`).
 
 **Release the claim** — `--remove-label "loom:evaluating"` — as part of the SAME command that writes the verdict (promote, revise, block or escalate) in Steps 3/4 below, never as a separate call. This keeps "claimed but no verdict written yet" the only window where the label is genuinely in flight.
 

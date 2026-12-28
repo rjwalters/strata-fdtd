@@ -21,7 +21,10 @@
 #   1. extracts the classifier from the shared file and RUNS it on fixture
 #      change lists (hermetic git fixtures, no forge),
 #   2. asserts the generated skill twin matches it and that neither role
-#      carries a second copy, so the roles cannot drift apart again,
+#      carries a second copy, so the roles cannot drift apart again. The twin
+#      is every page generate-agent-skills emits for a role, in reading order:
+#      once the page passes MAX_REF_BYTES it is split into -part2, -part3, ...
+#      (#17988), and each part is still that twin,
 #   3. asserts the classifier's surface table has not drifted from
 #      land-resync-commit.sh's is_resync_surface_path() -- the same parity the
 #      Rust resync_surface_parity_tests.rs already holds between the two
@@ -38,7 +41,9 @@
 #
 #   6. (#16491) runs the settings.json proof for real: a modified
 #      .claude/settings.json is MANAGED only when the release's own installer,
-#      replayed on the diff base, reproduces it; paired faithful/mixed fixtures.
+#      replayed on the diff base, reproduces it; paired faithful/mixed
+#      fixtures. (#17157) a hook pinned in .loom/resync-ignore is in the replay
+#      like a byte-copy of the release's, and nothing else changes.
 #
 #   7. (#17039) runs the title trigger. The rule is loaded by the title, and
 #      until 2026-12-06 it named the versionless form alone: Doctor declined
@@ -92,16 +97,31 @@ DOCTOR_RAW_MD="$PROMPT_DIR/doctor.md"
 JUDGE_RAW_SKILL="$SKILLS_DIR/loom-judge/SKILL.md"
 DOCTOR_RAW_SKILL="$SKILLS_DIR/loom-doctor/SKILL.md"
 SHARED_MD="$PROMPT_DIR/resync-pr-upstream-defects.md"
-SHARED_SKILL="$SKILLS_DIR/loom-judge/references/resync-pr-upstream-defects.md"
-DOCTOR_SHARED_SKILL="$SKILLS_DIR/loom-doctor/references/resync-pr-upstream-defects.md"
+JUDGE_SHARED_PAGE="$SKILLS_DIR/loom-judge/references/resync-pr-upstream-defects.md"
+DOCTOR_SHARED_PAGE="$SKILLS_DIR/loom-doctor/references/resync-pr-upstream-defects.md"
 LAND_RESYNC="$SCRIPTS_DIR/land-resync-commit.sh"
 RESYNC="$SCRIPTS_DIR/resync-installed.sh"
 
 source "$TEST_DIR/lib/assert.sh"
 
-for f in "$JUDGE_RAW_MD" "$DOCTOR_RAW_MD" "$JUDGE_RAW_SKILL" "$DOCTOR_RAW_SKILL" "$SHARED_MD" "$SHARED_SKILL" "$DOCTOR_SHARED_SKILL" "$LAND_RESYNC" "$RESYNC"; do
+for f in "$JUDGE_RAW_MD" "$DOCTOR_RAW_MD" "$JUDGE_RAW_SKILL" "$DOCTOR_RAW_SKILL" "$SHARED_MD" "$JUDGE_SHARED_PAGE" "$DOCTOR_SHARED_PAGE" "$LAND_RESYNC" "$RESYNC"; do
     [[ -f "$f" ]] || { echo "FATAL: subject not found: $f" >&2; exit 1; }
 done
+
+# shared_pages <skill> -- every page generate-agent-skills emits for the shared
+# reference under <skill>, in reading order: resync-pr-upstream-defects.md,
+# then each part the generator split out of it once it passed MAX_REF_BYTES
+# (-part2, -part3, ...; #17988), by number.
+shared_pages() {
+    local base="$SKILLS_DIR/$1/references/resync-pr-upstream-defects" f n
+    echo "$base.md"
+    for f in "$base"-part*.md; do
+        [[ -f "$f" ]] || continue
+        n="${f##*-part}"
+        [[ "$n" =~ ^[0-9]+\.md$ ]] || continue
+        printf '%s\t%s\n' "${n%.md}" "$f"
+    done | sort -n | cut -f2
+}
 
 JUDGE_SECTION='## Mechanical Resync PRs in a Consumer Repo (#16050)'
 DOCTOR_SECTION='### Resync PR whose findings are all in upstream-matching files (#16050)'
@@ -153,10 +173,29 @@ JUDGE_MD="$WORKDIR/judge-bundle.md"
 DOCTOR_MD="$WORKDIR/doctor-bundle.md"
 JUDGE_SKILL="$WORKDIR/judge-skill-bundle.md"
 DOCTOR_SKILL="$WORKDIR/doctor-skill-bundle.md"
-cat "$JUDGE_RAW_MD" "$PROMPT_DIR/judge-rebase.md" > "$JUDGE_MD"
+cp "$JUDGE_RAW_MD" "$JUDGE_MD"
 cat "$DOCTOR_RAW_MD" "$PROMPT_DIR/doctor-worktree.md" "$PROMPT_DIR/doctor-resync-gate.md" > "$DOCTOR_MD"
-cat "$JUDGE_RAW_SKILL" "$SKILLS_DIR/loom-judge/references/judge-rebase.md" > "$JUDGE_SKILL"
+cp "$JUDGE_RAW_SKILL" "$JUDGE_SKILL"
 cat "$DOCTOR_RAW_SKILL" "$SKILLS_DIR/loom-doctor/references/doctor-worktree.md" "$SKILLS_DIR/loom-doctor/references/doctor-resync-gate.md" > "$DOCTOR_SKILL"
+# The two skill twins, one bundle per role: every page shared_pages lists for
+# it, in reading order, a blank line between pages. A fence is never split
+# across pages (the generator keeps each fenced block whole), so a bundle reads
+# as the one page the source is.
+SHARED_SKILL="$WORKDIR/judge-shared-skill-bundle.md"
+DOCTOR_SHARED_SKILL="$WORKDIR/doctor-shared-skill-bundle.md"
+# bundle_pages -- stdin: one page path per line; stdout: their contents.
+bundle_pages() { local f; while read -r f; do cat "$f"; echo; done; }
+shared_pages loom-judge | bundle_pages > "$SHARED_SKILL"
+shared_pages loom-doctor | bundle_pages > "$DOCTOR_SHARED_SKILL"
+# The list is the page, then its parts by number, and nothing else that
+# happens to share the stem: this tree's single page does not exercise that.
+assert_eq "resync-pr-upstream-defects.md
+resync-pr-upstream-defects-part2.md
+resync-pr-upstream-defects-part10.md" "$(
+    d="$WORKDIR/pages/loom-judge/references"; mkdir -p "$d"
+    touch "$d/resync-pr-upstream-defects-part10.md" "$d/resync-pr-upstream-defects.md" \
+          "$d/resync-pr-upstream-defects-partners.md" "$d/resync-pr-upstream-defects-part2.md"
+    SKILLS_DIR="$WORKDIR/pages" shared_pages loom-judge | sed 's|.*/||')" "shared_pages lists the page, then its parts by number, and no other file"
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 
@@ -188,6 +227,31 @@ scope() { printf '%s\n' "$2" | resync_pr_scope "$REL" "$1"; }
 last() { printf '%s\n' "$1" | tail -n1 | cut -d= -f2; }
 # cls_of <scope-output> <path> -- the class the classifier gave <path>
 cls_of() { grep -F "	$2" <<<"$1" | head -n1 | cut -f1; }
+
+# A committed directory link may lead to a directory with no optional pin file.
+# Git reports "dangling" for the full path in that case and for a broken pin link.
+linked="$WORKDIR/linked-loom"
+mkdir -p "$linked/managed" "$linked/.claude"
+git -C "$linked" init -q -b main
+ln -s managed "$linked/.loom"
+printf 'managed\n' > "$linked/managed/README.md"
+printf 'old\n' > "$linked/.claude/README.md"
+git -C "$linked" add -A
+git -C "$linked" commit -qm base
+cp "$REL/defaults/.claude/README.md" "$linked/.claude/README.md"
+git -C "$linked" commit -qam resync
+readme_change=$'modified\t.claude/README.md'
+OUT="$(scope "$linked" "$readme_change")"
+assert_eq PAYLOAD "$(cls_of "$OUT" .claude/README.md)" "a linked .loom without a pin file leaves the README as payload"
+assert_eq clean "$(last "$OUT")" "an absent optional pin file under a linked .loom stays clean"
+ln -s missing "$linked/managed/resync-ignore"
+git -C "$linked" add -f managed/resync-ignore
+git -C "$linked" commit -qm "dangling pin link"
+assert_eq dirty "$(last "$(scope "$linked" "$readme_change")")" "a dangling pin link under a linked .loom holds the proof"
+printf '.claude/README.md\n' > "$linked/managed/missing"
+git -C "$linked" add managed/missing
+git -C "$linked" commit -qm "resolve pin link"
+assert_eq REPO_OWNED "$(cls_of "$(scope "$linked" "$readme_change")" .claude/README.md)" "a resolved pin through both links still holds the README"
 
 CLEAN=$'modified\t.loom/hooks/guard.sh\nadded\t.loom/scripts/tool.sh\nremoved\t.loom/scripts/status.sh\nremoved\t.loom/hooks/old.sh\nmodified\t.loom/roles/judge.md\nadded\t.agents/skills/loom-judge/SKILL.md\nmodified\t.claude/README.md\nmodified\t.github/CONFIGURATION.md\nmodified\t.loom/install-metadata.json\nmodified\t.gitignore\nadded\t.loom/AGENTS.md\nmodified\t.loom/CLAUDE.md'
 OUT="$(scope "$HEADROOT" "$CLEAN")"
@@ -404,6 +468,162 @@ JSON
     rm -rf "$WORKDIR/hp-nolauncher"; cp -a "$HP" "$WORKDIR/hp-nolauncher"
     rm -f "$WORKDIR/hp-nolauncher/.loom/hooks/hook-wiring.sh"
     assert_eq MANAGED "$(cls_of "$(sw "$WORKDIR/hp-nolauncher" "$SETLIST")" .claude/settings.json)" "an absent launcher is allowed (entries then run their scripts directly)"
+
+    # A pinned hook is the repo's own (#17157): by construction not the release's
+    # bytes, yet the installer wires any script on disk and renders the same
+    # entry for it, so the replay includes it too.
+    # pinned_copy <name> <from-dir> <pin> -- a copy of <from-dir> whose
+    # .loom/resync-ignore holds <pin>, under a comment and blank lines.
+    # The pin is read from the commits, as the installer saw it: committed at
+    # HEAD, and present at a base that also carries the hook. PB_NOPIN=1 leaves
+    # it out of the base, PB_NOHOOK=1 leaves the hook out, PB_UNCOMMITTED=1
+    # leaves it in the checkout only. PB_PIN_LINK sets a relative link target
+    # for the pin file. PB_BASE_HOOK carries a second hook unchanged.
+    pinned_copy() {
+        local hk="$WORKDIR/hp-$1" tree idx="$WORKDIR/pb-index" pin_path=.loom/resync-ignore target=""
+        rm -rf "$hk"; mkdir -p "$hk"; cp -a "$2/." "$hk/"
+        if [[ -n "${PB_PIN_LINK:-}" ]]; then
+            target=".loom/$PB_PIN_LINK"
+            mkdir -p "$hk/${target%/*}"
+            ln -s "$PB_PIN_LINK" "$hk/$pin_path"
+            if [[ ! -f "$hk/$target" ]]; then
+                printf '# local overrides\n\n%s  # maintained here\n' "$3" > "$hk/$target"
+            fi
+        else
+            printf '# local overrides\n\n%s  # maintained here\n' "$3" > "$hk/$pin_path"
+        fi
+        rm -f "$idx"; GIT_INDEX_FILE="$idx" git -C "$hk" read-tree "$BASE"
+        [[ -n "${PB_NOPIN:-}" ]] || GIT_INDEX_FILE="$idx" git -C "$hk" add -f -- "$pin_path" ${target:+"$target"}
+        [[ -n "${PB_NOHOOK:-}" ]] || GIT_INDEX_FILE="$idx" git -C "$hk" add -- .loom/hooks/guard-worktree-paths.sh
+        if [[ -n "${PB_BASE_HOOK:-}" ]]; then
+            GIT_INDEX_FILE="$idx" git -C "$hk" add -- "$PB_BASE_HOOK"
+        fi
+        tree="$(GIT_INDEX_FILE="$idx" git -C "$hk" write-tree)"
+        git -C "$hk" -c user.name=t -c user.email=t@t commit-tree "$tree" -p "$BASE" -m "pinned base" > "$WORKDIR/hp-$1.base"
+        if [[ -z "${PB_UNCOMMITTED:-}" ]]; then
+            git -C "$hk" add -A >/dev/null 2>&1
+            git -C "$hk" -c user.name=t -c user.email=t@t commit -qm "head" >/dev/null 2>&1
+        fi
+    }
+    # swp <name> <list> -- sw over a pinned_copy fixture, against its own base.
+    swp() { sw "$WORKDIR/hp-$1" "$2" "$(<"$WORKDIR/hp-$1.base")"; }
+    for hookpin in hooks/guard-worktree-paths.sh .loom/hooks/guard-worktree-paths.sh; do
+        pinned_copy pinned "$WORKDIR/hp-edited" "$hookpin"
+        OUT="$(swp pinned "$SETLIST")"
+        assert_eq MANAGED "$(cls_of "$OUT" .claude/settings.json)" "a wired script that differs from the release but is pinned ($hookpin) -> MANAGED"
+        assert_eq clean "$(last "$OUT")" "$hookpin: the diff is clean"
+    done
+    # The installer also works through a committed `.loom -> managed` link, so
+    # the pinned hook's mode is read through it in both commits.
+    pinned_copy pinned-linked "$WORKDIR/hp-edited" hooks/guard-worktree-paths.sh
+    hk="$WORKDIR/hp-pinned-linked"
+    # relink <rev> -- print <rev> rewritten with .loom/ moved behind a link.
+    relink() {
+        local idx="$WORKDIR/link-index" mode oid path link tree
+        rm -f "$idx"; GIT_INDEX_FILE="$idx" git -C "$hk" read-tree "$1"
+        while IFS=$' \t' read -r mode _ oid path; do
+            GIT_INDEX_FILE="$idx" git -C "$hk" update-index --force-remove "$path"
+            GIT_INDEX_FILE="$idx" git -C "$hk" update-index --add --cacheinfo "$mode,$oid,managed/${path#.loom/}"
+        done < <(git -C "$hk" ls-tree -r "$1" -- .loom)
+        link="$(printf managed | git -C "$hk" hash-object -w --stdin)"
+        GIT_INDEX_FILE="$idx" git -C "$hk" update-index --add --cacheinfo "120000,$link,.loom"
+        tree="$(GIT_INDEX_FILE="$idx" git -C "$hk" write-tree)"
+        git -C "$hk" -c user.name=t -c user.email=t@t commit-tree "$tree" -p "$BASE" -m linked
+    }
+    relink "$(<"$WORKDIR/hp-pinned-linked.base")" > "$WORKDIR/hp-pinned-linked.base"
+    git -C "$hk" update-ref HEAD "$(relink HEAD)"
+    mv "$hk/.loom" "$hk/managed"; ln -s managed "$hk/.loom"
+    assert_eq MANAGED "$(cls_of "$(swp pinned-linked "$SETLIST")" .claude/settings.json)" "a pinned hook under a linked .loom -> MANAGED"
+    pinned_copy pinned "$WORKDIR/hp-edited" hooks/guard-worktree-paths.sh
+    # Simulate a release read error for this otherwise admissible pinned hook.
+    OUT="$(
+        cmp() {
+            if [[ "$3" == "$REL6/defaults/hooks/guard-worktree-paths.sh" ]]; then
+                return 2
+            fi
+            command cmp "$@"
+        }
+        swp pinned "$SETLIST"
+    )"
+    assert_eq OFF_SURFACE "$(cls_of "$OUT" .claude/settings.json)" "a pin cannot excuse a failed release hook comparison"
+    assert_eq dirty "$(last "$OUT")" "a comparison error holds the settings proof"
+    # The proof must account for an unchanged, differing hook even when the
+    # head settings omit its entry and another differing hook has a valid pin.
+    variant incomplete 'del(.hooks.SessionStart)'
+    printf '# unpinned repo copy\n' >> "$WORKDIR/hp-incomplete/.loom/hooks/gh-front-env.sh"
+    printf '# pinned repo copy\n' >> "$WORKDIR/hp-incomplete/.loom/hooks/guard-worktree-paths.sh"
+    PB_BASE_HOOK=.loom/hooks/gh-front-env.sh pinned_copy incomplete-settings "$WORKDIR/hp-incomplete" hooks/guard-worktree-paths.sh
+    ERR="$WORKDIR/incomplete-settings.err"
+    OUT="$(swp incomplete-settings "$SETLIST" 2>"$ERR")"
+    assert_eq OFF_SURFACE "$(cls_of "$OUT" .claude/settings.json)" "settings that omit a present, differing unpinned hook -> OFF_SURFACE"
+    assert_contains "$(<"$ERR")" ".loom/hooks/gh-front-env.sh differs from the release" "the incomplete replay names the hook that failed provenance"
+
+    PB_PIN_LINK=../config/pins.txt pinned_copy pinned-symlink "$WORKDIR/hp-edited" hooks/guard-worktree-paths.sh
+    assert_eq yes "$(installer_honours "$WORKDIR/hp-pinned-symlink/.loom/resync-ignore" hooks/guard-worktree-paths.sh)" "the installer sees the pin in the symlink's target file"
+    assert_eq MANAGED "$(cls_of "$(swp pinned-symlink "$SETLIST")" .claude/settings.json)" "a symlink to a committed regular pin file -> MANAGED"
+    ln -sfn "$WORKDIR/hp-pinned/.loom/resync-ignore" "$WORKDIR/hp-pinned-symlink/.loom/resync-ignore"
+    git -C "$WORKDIR/hp-pinned-symlink" add .loom/resync-ignore
+    git -C "$WORKDIR/hp-pinned-symlink" -c user.name=t -c user.email=t@t commit -qm "pin link outside the tree"
+    OUT="$(swp pinned-symlink "$SETLIST")"
+    assert_eq OFF_SURFACE "$(cls_of "$OUT" .claude/settings.json)" "a pin file resolving only outside the commit cannot supply provenance"
+    assert_eq dirty "$(last "$OUT")" "a checkout-external pin link holds the scope proof"
+    PB_PIN_LINK=hooks/guard-worktree-paths.sh pinned_copy pin-shaped-link "$WORKDIR/hp-edited" ""
+    assert_eq no "$(installer_honours "$WORKDIR/hp-pin-shaped-link/.loom/resync-ignore" hooks/guard-worktree-paths.sh)" "the installer finds no pin in the linked hook script"
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pin-shaped-link "$SETLIST")" .claude/settings.json)" "a symlink whose target path looks like a pin supplies no pin"
+
+    # The pin admits the script and nothing else: each extra still fails.
+    pinned_copy pinned-perm "$WORKDIR/hp-pinned" hooks/guard-worktree-paths.sh
+    jq '.permissions.allow += ["Bash(rm:*)"]' "$HP/.claude/settings.json" > "$WORKDIR/hp-pinned-perm/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-perm "$SETLIST")" .claude/settings.json)" "a pinned hook plus an extra permission -> OFF_SURFACE"
+    pinned_copy pinned-hook "$WORKDIR/hp-pinned" hooks/guard-worktree-paths.sh
+    jq '.hooks.Notification = [{"matcher":"","hooks":[{"type":"command","command":"./extra.sh"}]}]' "$HP/.claude/settings.json" > "$WORKDIR/hp-pinned-hook/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-hook "$SETLIST")" .claude/settings.json)" "a pinned hook plus an extra hook -> OFF_SURFACE"
+    pinned_copy pinned-tmo "$WORKDIR/hp-pinned" hooks/guard-worktree-paths.sh
+    jq '.hooks.PreToolUse |= map(.hooks |= map(if (.command | contains(".loom/hooks/guard-worktree-paths.sh")) then .timeout = 600 else . end))' "$HP/.claude/settings.json" > "$WORKDIR/hp-pinned-tmo/.claude/settings.json"
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-tmo "$SETLIST")" .claude/settings.json)" "a pinned hook plus an edited timeout -> OFF_SURFACE"
+    # Absent from disk or a symlink, a pinned hook is not wired, as an unpinned
+    # one is not; and the launcher stays the release's, pin or no pin.
+    rm -rf "$WORKDIR/hp-pinned-gone"; cp -a "$WORKDIR/hp-pinned" "$WORKDIR/hp-pinned-gone"; cp "$WORKDIR/hp-pinned.base" "$WORKDIR/hp-pinned-gone.base"
+    rm -f "$WORKDIR/hp-pinned-gone/.loom/hooks/guard-worktree-paths.sh"
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-gone "$SETLIST")" .claude/settings.json)" "a pinned hook the head does not carry -> OFF_SURFACE"
+    rm -rf "$WORKDIR/hp-pinned-link"; cp -a "$WORKDIR/hp-pinned" "$WORKDIR/hp-pinned-link"; cp "$WORKDIR/hp-pinned.base" "$WORKDIR/hp-pinned-link.base"
+    rm -f "$WORKDIR/hp-pinned-link/.loom/hooks/guard-worktree-paths.sh"
+    ln -s "$REL6/defaults/hooks/guard-worktree-paths.sh" "$WORKDIR/hp-pinned-link/.loom/hooks/guard-worktree-paths.sh"
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-link "$SETLIST")" .claude/settings.json)" "a pinned hook that is a symlink -> OFF_SURFACE"
+    pinned_copy pinned-launcher "$WORKDIR/hp-launcher" hooks/hook-wiring.sh
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-launcher "$SETLIST")" .claude/settings.json)" "a pinned launcher that differs from the release -> OFF_SURFACE"
+    # A pin for something else admits nothing.
+    pinned_copy pinned-other "$WORKDIR/hp-edited" hooks/post-worktree.sh
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-other "$SETLIST")" .claude/settings.json)" "a differing script that some other pin does not name -> OFF_SURFACE"
+    # The proof reads the pin and the hook from the commits (#17200 review).
+    PB_NOPIN=1 pinned_copy pinned-nobasepin "$WORKDIR/hp-edited" hooks/guard-worktree-paths.sh
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-nobasepin "$SETLIST")" .claude/settings.json)" "a pin the PR itself adds (absent at the base) -> OFF_SURFACE"
+    PB_NOHOOK=1 pinned_copy pinned-nobasehook "$WORKDIR/hp-edited" hooks/guard-worktree-paths.sh
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-nobasehook "$SETLIST")" .claude/settings.json)" "an existing pin whose hook first appears in the PR -> OFF_SURFACE"
+    PB_UNCOMMITTED=1 pinned_copy pinned-local "$WORKDIR/hp-edited" hooks/guard-worktree-paths.sh
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-local "$SETLIST")" .claude/settings.json)" "a pin file only in the checkout (not in HEAD) -> OFF_SURFACE"
+    # Entries the installer does not honour for .loom/hooks/x.sh.
+    pinned_copy pinned-double "$WORKDIR/hp-edited" .loom/.loom/hooks/guard-worktree-paths.sh
+    assert_eq OFF_SURFACE "$(cls_of "$(swp pinned-double "$SETLIST")" .claude/settings.json)" "a .loom/.loom/ doubled pin -> OFF_SURFACE (the installer misses it)"
+    # The named release's is_ignored() may trim only what the locale calls a
+    # space (v0.20.182 does), so an entry padded with any other space admits
+    # nothing, in any locale. ASCII whitespace is trimmed by every release.
+    released_honours() { ( while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"; line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+        [[ "$line" == "$2" ]] && exit 0; done <"$1"; exit 1 ) && echo yes || echo no; }
+    unicode_locale="$(locale -a | awk 'tolower($0) ~ /utf-?8/ { print; exit }')"
+    for pin_locale in C ${unicode_locale:+"$unicode_locale"}; do
+        for space in $'\t' $'\xe2\x80\x83' $'\xe3\x80\x80' $'\xc2\xa0'; do
+            expected_class=OFF_SURFACE; [[ "$space" == $'\t' ]] && expected_class=MANAGED
+            pinned_copy pinned-space "$WORKDIR/hp-edited" "${space}hooks/guard-worktree-paths.sh${space}"
+            space_bytes="$(LC_ALL=C printf '%q' "$space")"
+            if [[ "$expected_class" == MANAGED || "$pin_locale" == C ]]; then
+                expected_pin=no; [[ "$expected_class" == MANAGED ]] && expected_pin=yes
+                assert_eq "$expected_pin" "$(export LC_ALL="$pin_locale"; released_honours "$WORKDIR/hp-pinned-space/.loom/resync-ignore" hooks/guard-worktree-paths.sh)" "a released installer reads pin whitespace $space_bytes in $pin_locale"
+            fi
+            assert_eq "$expected_class" "$(cls_of "$(LC_ALL="$pin_locale" swp pinned-space "$SETLIST")" .claude/settings.json)" "the replay admits only what every release honours: $space_bytes in $pin_locale"
+        done
+    done
 
     # Inputs it cannot read or parse.
     rm -rf "$WORKDIR/hp-bad"; cp -a "$HP" "$WORKDIR/hp-bad"
@@ -1116,6 +1336,49 @@ assert_eq "$SHARED_FN" "$(fence_with "$DOCTOR_SHARED_SKILL" 'resync_pr_scope() {
 assert_eq "" "$(fence_with "$JUDGE_MD" 'resync_pr_scope() {')$(fence_with "$DOCTOR_MD" 'resync_pr_scope() {')" "judge.md and doctor.md carry no copy of the classifier (one source, load-gated)"
 assert_eq "" "$(fence_with "$JUDGE_MD" 'resync_pr_title() {')$(fence_with "$DOCTOR_MD" 'resync_pr_title() {')" "judge.md and doctor.md carry no copy of the title trigger (one source, load-gated)"
 
+# links_to <page> <file name> -- <page> has a Markdown link whose destination
+# is the sibling <file name> itself: bare or "./"-prefixed, with or without a
+# "#fragment". The name in a label or in prose, or inside a longer destination
+# (<file name>.old), takes a reader nowhere.
+links_to() {
+    local dest
+    while IFS= read -r dest; do
+        dest="${dest#']('}"
+        dest="${dest%')'}"
+        dest="${dest%%#*}"
+        [[ "${dest#./}" == "$2" ]] && return 0
+    done < <(grep -oE '\]\([^()[:space:]]+\)' "$1")
+    return 1
+}
+# Pinned here because this tree's single page never needs a link.
+for d in 'p-part2.md yes' './p-part2.md#a-heading yes' 'p-part2.md.old no' \
+    'p-part2.md.old#a-heading no' 'old-p-part2.md no' 'gone/p-part2.md no'; do
+    printf -- '- [p-part2.md](%s)\n' "${d% *}" > "$WORKDIR/link.md"
+    assert_eq "${d##* }" "$(links_to "$WORKDIR/link.md" p-part2.md && echo yes || echo no)" "links_to: destination '${d% *}'"
+done
+
+# reach <skill> <heading line> -- a reader who opens
+# resync-pr-upstream-defects.md reaches <heading line>: it is on that first
+# page, or the first page links to the part holding it. The generator moves each
+# contents-list link to the part its section was split onto and adds a split
+# index to the first page (#17988), so a split must not strand the rule or a
+# role's disposition on a page nothing points at.
+reach() {
+    local first hits page f
+    first="$SKILLS_DIR/$1/references/resync-pr-upstream-defects.md"
+    hits="$(while read -r f; do grep -qxF -- "$2" "$f" && echo "$f"; done < <(shared_pages "$1"))"
+    assert_eq 1 "$(grep -c . <<<"$hits")" "$1: one generated page carries '$2'"
+    page="$(head -n1 <<<"$hits")"
+    linked=no
+    [[ "$page" == "$first" ]] && linked=yes
+    links_to "$first" "${page##*/}" && linked=yes
+    assert_eq yes "$linked" "$1: the first page reaches '$2' directly or through a link"
+}
+reach loom-judge '## Rule and proof (Judge and Doctor)'
+reach loom-judge '## Judge: approve'
+reach loom-doctor '## Rule and proof (Judge and Doctor)'
+reach loom-doctor '## Doctor: hand back with no push'
+
 # The trigger and the role docs' own resync guards -- judge.md's "no
 # automated update" guard (#16226, #16170) and doctor.md's drift gate
 # (#16126) -- are one notion of a resync PR title: the pattern lists must
@@ -1191,6 +1454,7 @@ echo "prose"
 flat() { tr '\n' ' ' <<<"$1" | tr -s ' '; }
 SEC="$(flat "$(cat "$SHARED_MD")")"
 SSEC="$(flat "$(cat "$SHARED_SKILL")")"
+DSEC="$(flat "$(cat "$DOCTOR_SHARED_SKILL")")"
 JGATE="$(section_of "$JUDGE_MD" "$JUDGE_SECTION")"
 DGATE="$(section_of "$DOCTOR_MD" "$DOCTOR_SECTION")"
 JSGATE="$(section_of "$JUDGE_SKILL" "$JUDGE_SECTION")"
@@ -1237,18 +1501,21 @@ for needle in 'RESYNC_PR_SCOPE=clean' 'repo-owned-files.md' '2AMLogic/loom' \
               'An added, removed or renamed settings file never qualifies'; do
     assert_contains "$SEC" "$needle" "resync-pr-upstream-defects.md: $needle"
     assert_contains "$SSEC" "$needle" "shared skill twin: $needle"
+    assert_contains "$DSEC" "$needle" "Doctor shared skill twin: $needle"
 done
-# The trigger is stated for both title forms, once, in the shared file and its
-# skill twin (#17039): in the load trigger and in condition 1, which is
+# The trigger is stated for both title forms, once, in the shared file and each
+# role's skill twin (#17039): in the load trigger and in condition 1, which is
 # checked with the shipped predicate. The old carve-out -- the daemon's form
 # "proven" elsewhere, so to be evaluated normally -- is what sent
 # daemon-titled PRs to the operator; it must not come back.
 load_when() { awk '/^\*\*Load when\*\*/ { on = 1 } on && /^$/ { exit } on' "$1"; }
 condition_1() { awk '/^1\. The title begins/ { on = 1 } /^2\. / { exit } on' "$1"; }
-for f in "$SHARED_MD" "$SHARED_SKILL"; do
-    n="$(basename "$f")"
+for pair in "resync-pr-upstream-defects.md"$'\t'"$SHARED_MD" \
+            "shared skill twin"$'\t'"$SHARED_SKILL" \
+            "Doctor shared skill twin"$'\t'"$DOCTOR_SHARED_SKILL"; do
+    n="${pair%%$'\t'*}" f="${pair#*$'\t'}"
     LW="$(flat "$(load_when "$f")")"; C1="$(flat "$(condition_1 "$f")")"
-    [[ -n "$LW" && -n "$C1" ]] || { echo "FATAL: $f lost its load trigger or condition 1" >&2; exit 1; }
+    [[ -n "$LW" && -n "$C1" ]] || { echo "FATAL: $n lost its load trigger or condition 1" >&2; exit 1; }
     for needle in 'chore: resync installed Loom surfaces' 'chore(loom): resync installed Loom to v'; do
         assert_contains "$LW" "$needle" "$n: the load trigger names $needle"
         assert_contains "$C1" "$needle" "$n: condition 1 names $needle"
@@ -1257,6 +1524,7 @@ for f in "$SHARED_MD" "$SHARED_SKILL"; do
 done
 assert_not_contains "$SEC" 'Evaluate it normally' "resync-pr-upstream-defects.md no longer sends the daemon's form to a normal review"
 assert_not_contains "$SSEC" 'Evaluate it normally' "nor does the shared skill twin"
+assert_not_contains "$DSEC" 'Evaluate it normally' "nor does the Doctor shared skill twin"
 assert_contains "$SEC" '| `RESYNC_PR_TITLE=no` |' "the table says what a non-resync title means"
 # The dry-run command the roles are told to run carries the flags part 5 pins.
 JCMD="$(fence_with "$SHARED_MD" 'resync-installed.sh --dry-run')"

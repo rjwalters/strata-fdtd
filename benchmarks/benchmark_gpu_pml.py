@@ -96,11 +96,6 @@ def run_single_band_benchmark(
     Returns:
         SingleBandResult with timing and throughput data
     """
-    try:
-        import torch
-    except ImportError:
-        raise ImportError("PyTorch required for GPU benchmarks")
-
     solver = GPUFDTDSolver(
         shape=shape,
         resolution=1e-3,
@@ -115,8 +110,7 @@ def run_single_band_benchmark(
         solver.step()
 
     # Ensure GPU synchronization
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     # Benchmark
     start = time.perf_counter()
@@ -124,8 +118,7 @@ def run_single_band_benchmark(
         solver.step()
 
     # Synchronize before stopping timer
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     elapsed = time.perf_counter() - start
 
@@ -168,11 +161,6 @@ def run_batched_benchmark(
     Returns:
         BatchedResult with timing and throughput data
     """
-    try:
-        import torch
-    except ImportError:
-        raise ImportError("PyTorch required for GPU benchmarks")
-
     # Create bands with different frequencies
     bands = []
     for i in range(n_bands):
@@ -192,8 +180,7 @@ def run_batched_benchmark(
         solver.step()
 
     # Ensure GPU synchronization
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     # Benchmark
     start = time.perf_counter()
@@ -201,8 +188,7 @@ def run_batched_benchmark(
         solver.step()
 
     # Synchronize before stopping timer
-    if solver.using_gpu:
-        torch.mps.synchronize()
+    solver.synchronize()
 
     elapsed = time.perf_counter() - start
 
@@ -549,8 +535,8 @@ def main():
 
     # Check GPU support
     if not has_gpu_support():
-        print("\nERROR: GPU (MPS) support not available")
-        print("This benchmark requires PyTorch with MPS backend (Apple Silicon)")
+        print("\nERROR: GPU (MPS or CUDA) support not available")
+        print("Requires PyTorch with an MPS (Apple Silicon) or CUDA (NVIDIA) backend")
         return 1
 
     gpu_info = get_gpu_info()

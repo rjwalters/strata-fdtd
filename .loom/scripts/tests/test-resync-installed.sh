@@ -2422,10 +2422,17 @@ stage_quick_install() {
 # engine_in_repo <repo> -> canonical | vendored | none (which includes the
 # dispatcher's own no-engine deny, #17668) | MULTI: which engine the
 # REAL dispatcher installed in <repo> decides with for a destructive payload.
+# Bash is selected for the probe (#17978): with no engine named, a loom-daemon
+# on PATH whose Rust guard denies the payload exits 10 and the dispatcher
+# prints that decision, whose "deny" passes for a vendored run and masks a
+# missing or incompatible guard. Both names are set, so neither inherited as
+# rust selects it. Default dispatch is covered by case 15 of
+# tests/hooks/test-guard-destructive-dispatcher.sh.
 engine_in_repo() {
     local repo="$1" engine_out ran_canonical=no ran_vendored=no
     engine_out="$(printf '{"tool_input":{"command":"%s"},"cwd":"%s"}\n' "$danger" "$repo" \
-        | LOOM_PROJECT_ROOT="$repo" bash "$repo/.loom/hooks/guard-destructive.sh" 2>/dev/null)"
+        | REPO_GUARD_ENGINE=bash LOOM_GUARD_ENGINE=bash LOOM_PROJECT_ROOT="$repo" \
+            bash "$repo/.loom/hooks/guard-destructive.sh" 2>/dev/null)"
     if grep -q 'No generic command guard can run' <<<"$engine_out"; then echo none; return; fi
     grep -q 'CANON-RAN' <<<"$engine_out" && ran_canonical=yes
     grep -q '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"' <<<"$engine_out" && ran_vendored=yes

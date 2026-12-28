@@ -225,6 +225,9 @@ check "<!-- champion:hold-state head=$HEAD_SHA -->" "$(sed -n 2p "$T/last_body")
 check "<!-- champion:ratification-keys-pass head=$HEAD_SHA -->" "$(sed -n 3p "$T/last_body")" "keys: the keys line tells this release from a person's"
 check 1 "$(grep -c 'within 24 hours of the merge' "$T/last_body" || true)" "keys: notice names the post-merge veto window"
 check 0 "$(grep -c 'clear the hold' "$T/last_body" || true)" "keys: no operator release is asked for"
+EE=approve MARKET=not-applicable KEYS=pass tick keys 0
+check "$KEYS_W" "$WRITES" "keys: a market not-applicable releases the hold"
+check 1 "$(grep -Fc 'the market verdict was `not-applicable`' "$T/last_body" || true)" "keys: the release records the actual market verdict"
 # An already-held PR (standing ratification hold) is released the same way.
 KEYS=pass tick keys 0 - "ratification-hold";  check "$KEYS_W" "$WRITES" "keys: an already-held PR is released too"
 # Overlapping holds: the keys release only the ratification hold.
@@ -251,6 +254,7 @@ EE=approve EE_URL=$EE_URL MARKET=escalate MARKET_URL=$MARKET_URL tick hold 0
 check 1 "$(grep -c "^| EE | \`approve\` | $EE_URL |\$" "$T/last_body" || true)" "hold: the ee key's verdict and review link are shown"
 check 1 "$(grep -c "^| Market | \`escalate\` | $MARKET_URL |\$" "$T/last_body" || true)" "hold: the market key's verdict and review link are shown"
 check 1 "$(grep -c 'the EE key said `approve` and the market key said `escalate`' "$T/last_body" || true)" "hold: ee approve + market escalate leaves the decision with the operator"
+check 1 "$(grep -Fc 'report `not-applicable`' "$T/last_body" || true)" "hold: the notice explains when the market verdict can clear the gate"
 check "COMMENT:ratification-hold;$PARK" "$WRITES" "operator: ee approve + market escalate is held — nothing routed"
 EE=approve EE_URL=$EE_URL MARKET=uncompetitive MARKET_URL=- tick hold 0
 check "COMMENT:ratification-hold;$PARK" "$WRITES" "operator: ee approve + market uncompetitive is held — nothing routed"

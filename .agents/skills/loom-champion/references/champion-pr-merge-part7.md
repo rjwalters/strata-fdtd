@@ -6,15 +6,13 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 7 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 7 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ## Held-PR Health Pass (#6720)
 
 **A merge-risk hold governs *merging*. It does not suspend *health reporting*.**
-Before #6720 the sticky-hold bail-out skipped the `mergeable`, `recency` and `ci-green` criteria on a held PR,
-and `recency`'s stale route is the only path from `loom:pr` to Doctor (held: only if
-`HELD_CI_FAILING=true`, #6852): 20 of 21 held
-PRs sat `CONFLICTING` with Doctor's queue empty (2026-08-22).
+`recency`'s stale route is the only path from `loom:pr` to Doctor (held: only if
+`HELD_CI_FAILING=true`, #6852), so a held PR whose mechanical state goes bad must still be reported.
 
 ### When this pass runs
 
@@ -88,15 +86,13 @@ fi
 
 **Why a notice and not an immediate route to Doctor.** Doctor's *Priority 1*
 queue is exactly "`loom:pr` + `CONFLICTING`", and it excludes every park —
-`loom:blocked` (the hold's label since #11861) included, as `loom:operator` was
-before (#5978) — so autonomous Finding Work never rebases and force-pushes a
-held PR. That exclusion is correct and this section does **not** reverse it: a
+`loom:blocked` (the hold's label since #11861) included — so autonomous Finding
+Work never rebases and force-pushes a held PR. That exclusion stands: a
 held+conflicting PR is *surfaced* here, and only becomes Doctor's work through
 the recency route below (only if `HELD_CI_FAILING=true`, #6852), which lands it
-on `loom:changes-requested` (Doctor's
-*Priority 2* queue, which serves `loom:changes-requested` + `loom:blocked` with
-a standing trusted Champion hold marker, #11861).
-Conflict alone is a report; conflict plus staleness is a route.
+on `loom:changes-requested` (Doctor's *Priority 2* queue, which serves
+`loom:changes-requested` + `loom:blocked` with a standing trusted Champion hold
+marker, #11861). Conflict alone is a report; conflict plus staleness is a route.
 
 ### `ci-green` under a hold — report a broken build, and flag genuine feedback (#6852)
 

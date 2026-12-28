@@ -6,6 +6,9 @@ Tests verify:
 - Single-band solver correctness
 - Batched multi-band solver functionality
 - Wave propagation on GPU matches physics
+
+Device selection and synchronization, which need no GPU, are covered in
+``test_fdtd_gpu_device.py``.
 """
 
 import numpy as np
@@ -20,12 +23,21 @@ from strata_fdtd.core.solver_gpu import (
 )
 
 # Skip all tests if PyTorch is not available
-pytest.importorskip("torch")
+torch = pytest.importorskip("torch")
 
-# Mark all tests to skip if MPS is not available
+
+def _expected_backend() -> str:
+    """The GPU backend PyTorch itself reports on this machine."""
+    if torch.cuda.is_available():
+        return "cuda"
+    assert torch.backends.mps.is_available()
+    return "mps"
+
+
+# Mark all tests to skip if no GPU (MPS or CUDA) is available
 pytestmark = pytest.mark.skipif(
     not has_gpu_support(),
-    reason="GPU (MPS) support not available"
+    reason="GPU (MPS or CUDA) support not available"
 )
 
 
@@ -55,7 +67,7 @@ class TestGPUAvailability:
         info = get_gpu_info()
         assert info["available"] == has_gpu_support()
         if info["available"]:
-            assert info["backend"] == "mps"
+            assert info["backend"] == _expected_backend()
             assert info["pytorch_version"] is not None
 
 
@@ -128,7 +140,7 @@ class TestGPUFDTDSolver:
         """Solver should report GPU usage."""
         if has_gpu_support():
             assert small_gpu_solver.using_gpu is True
-            assert small_gpu_solver.device == "mps"
+            assert small_gpu_solver.device == _expected_backend()
 
     def test_timestep_satisfies_cfl(self, small_gpu_solver):
         """Timestep should satisfy CFL condition."""
@@ -229,6 +241,11 @@ class TestBatchedGPUFDTDSolver:
         assert batched_solver.shape == (30, 30, 30)
         assert batched_solver.n_bands == 4
         assert len(batched_solver.bands) == 4
+
+    def test_using_gpu_property(self, batched_solver):
+        """Batched solver should report GPU usage."""
+        assert batched_solver.using_gpu is True
+        assert batched_solver.device == _expected_backend()
 
     def test_bands_stored_correctly(self, batched_solver):
         """Band specifications should be stored."""

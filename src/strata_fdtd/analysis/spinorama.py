@@ -1,19 +1,20 @@
 """ANSI/CTA-2034-A (CEA-2034) Spinorama far-field loudspeaker directivity analysis.
 
 Evaluates horizontal and vertical polar orbits around a loudspeaker's acoustic
-center at a standard 2.0 m anechoic measurement sphere via :class:`NearFieldBox`
+center at a standard 2.0 m anechoic measurement sphere via :class:`FarFieldSurface`
 and computes the full suite of CTA-2034 energy-averaged curves, Directivity
 Indices, front-to-back ratio, and -6 dB horizontal/vertical beamwidths.
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
-from strata_fdtd.analysis.near_to_far import NearFieldBox
+from strata_fdtd.analysis.far_field import FarFieldSurface
 
 P_REF_PA = 20e-6
 
@@ -23,6 +24,13 @@ class SpinoramaResult:
     """Complete ANSI/CTA-2034-A Spinorama directivity dataset.
 
     All SPL arrays are in dB re 20 uPa and Directivity Indices (DI) are in dB.
+
+    The SPL level is only absolute when ``absolute_spl`` is ``True``, i.e. when
+    :func:`compute_spinorama` was given ``reference_spectrum``. Otherwise the
+    curves are relative: their level scales with the source amplitude, the
+    grid spacing and the timestep, so refining the grid shifts them. Differences
+    of curves (Directivity Indices, ``front_to_back_db``) and beamwidths are
+    level-independent and remain valid either way.
     """
 
     freqs: NDArray[np.float64]
@@ -62,6 +70,8 @@ class SpinoramaResult:
     # Full -6 dB beamwidths, shape (n_freqs,)
     horizontal_beamwidth_deg: NDArray[np.float64]
     vertical_beamwidth_deg: NDArray[np.float64]
+
+    absolute_spl: bool
 
 
 def _orthonormal_speaker_frame(
@@ -156,12 +166,32 @@ def _angle_indices(
 def cta2034_sound_power_weights(
     angles_deg: NDArray[np.floating],
 ) -> NDArray[np.float64]:
-    """Compute ANSI/CTA-2034-A Appendix A spherical-zone solid-angle weights.
+    """Compute exact solid-angle Sound Power weights for the CTA-2034 orbit points.
 
-    Returns normalized weights ``w`` of shape ``(n_angles,)`` to apply equally
-    to BOTH the horizontal orbit and vertical orbit mean-square pressures so
-    that ``sum(w * |P_H|^2) + sum(w * |P_V|^2)`` integrates over the full
-    ``4 * pi`` sphere (with ``sum(w) = 0.5``, total H+V weight ``= 1.0``).
+    Each orbit step stands for one spherical zone of the CTA-2034 70-point
+    sampling (horizontal and vertical orbits at 10 deg): the on-axis and rear
+    points each stand for a 5 deg spherical cap shared by both orbits (weight
+    / 2) and every other point stands for a polar ring shared by four points
+    (+H, -H, +V, -V; weight / 4). The zone solid angles are exact, so the
+    weights sum to 0.5 per orbit and 1.0 over both orbits.
+
+    These are exact solid angles, **not** the rounded weight table printed in
+    ANSI/CTA-2034-A Appendix A, which this module does not reproduce. Sound
+    Power and the Directivity Indices derived from it therefore do not exactly
+    match published spinoramas computed with the standard's table, while the
+    curves that do not use the weights (On-Axis, Listening Window, Early
+    Reflections, beamwidths, front-to-back) are unaffected. To use another
+    table, pass it as ``compute_spinorama(..., sound_power_weights=...)``.
+
+    Args:
+        angles_deg: Orbit angles in degrees, spaced ``dtheta`` apart (default
+            orbit ``0, 10, ..., 350``).
+
+    Returns:
+        Normalized weights ``w`` of shape ``(n_angles,)`` to apply equally
+        to BOTH the horizontal orbit and vertical orbit mean-square pressures so
+        that ``sum(w * |P_H|^2) + sum(w * |P_V|^2)`` integrates over the full
+        ``4 * pi`` sphere (with ``sum(w) = 0.5``, total H+V weight ``= 1.0``).
     """
     angles = np.mod(np.asarray(angles_deg, dtype=np.float64).ravel(), 360.0)
     n = angles.size
@@ -304,36 +334,56 @@ def beamwidth_deg(
 
 
 def compute_spinorama(
-    near_field_box: NearFieldBox,
+    surface: FarFieldSurface,
     *,
     acoustic_center: tuple[float, float, float],
-    freqs: NDArray[np.floating] | None = None,
-    n_fft: int | None = None,
     distance_m: float = 2.0,
     forward_axis: tuple[float, float, float] = (0.0, -1.0, 0.0),
     up_axis: tuple[float, float, float] = (0.0, 0.0, 1.0),
     reference_spectrum: NDArray[np.complexfloating | np.floating] | None = None,
     p_ref: float = P_REF_PA,
+    sound_power_weights: NDArray[np.floating] | None = None,
 ) -> SpinoramaResult:
-    """Compute ANSI/CTA-2034-A Spinorama curves from a recorded :class:`NearFieldBox`.
+    """Compute ANSI/CTA-2034-A Spinorama curves from a recorded :class:`FarFieldSurface`.
 
     Args:
-        near_field_box: Populated :class:`NearFieldBox` after FDTD simulation.
+        surface: Populated :class:`FarFieldSurface` after the FDTD simulation.
         acoustic_center: 3D reference coordinate ``(x, y, z)`` of the speaker's
             acoustic center in meters.
-        freqs: Optional target frequencies in Hz (e.g. log-spaced bins).
-        n_fft: Optional FFT size when ``freqs`` is ``None``.
         distance_m: Far-field measurement radius in meters (default 2.0 m).
         forward_axis: Unit direction of ``0 deg`` on-axis radiation. Defaults to
             ``(0, -1, 0)``, matching ``LoudspeakerEnclosure`` ``"front"`` face.
         up_axis: Unit vertical upward vector (default ``(0, 0, 1)``).
-        reference_spectrum: Optional source excitation spectrum ``S(omega)`` to
-            normalize broadband pulse/chirp simulations to flat-input SPL.
+        reference_spectrum: Optional drive spectrum ``S(omega)`` of shape
+            ``(n_freqs,)`` in the convention of ``FarFieldSurface.pressure``,
+            e.g. ``driver.spectrum("voltage", surface.frequencies)`` or
+            ``surface.drive_spectrum(waveform)``, to normalize broadband
+            pulse/chirp simulations to flat-input SPL.
+            Without it the SPL curves are only relative levels (they scale with
+            the source, grid spacing and timestep), a :class:`UserWarning` is
+            raised and ``SpinoramaResult.absolute_spl`` is ``False``.
         p_ref: Reference sound pressure in Pa (default 20 uPa).
+        sound_power_weights: Optional per-orbit-angle weights of shape
+            ``(n_angles,)`` for Sound Power, applied to both orbits with the
+            same ``sum(w) = 0.5`` convention as
+            :func:`cta2034_sound_power_weights` (the default). Use this to
+            supply the rounded ANSI/CTA-2034-A Appendix A table if you need to
+            match published spinoramas.
 
     Returns:
         :class:`SpinoramaResult` with all CTA-2034 curves, DIs, and beamwidths.
     """
+    if reference_spectrum is None:
+        warnings.warn(
+            "compute_spinorama() got no reference_spectrum: the SPL curves are relative "
+            "levels that scale with the source amplitude, grid spacing and timestep, not "
+            "absolute dB re 20 uPa (SpinoramaResult.absolute_spl is False). Directivity "
+            "Indices, front_to_back_db and beamwidths are unaffected. Pass "
+            "reference_spectrum=surface.drive_spectrum(waveform) for flat-input levels.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     angles_deg, horiz_pts, vert_pts = cta2034_orbit_points(
         acoustic_center,
         distance_m=distance_m,
@@ -342,14 +392,21 @@ def compute_spinorama(
     )
     n_angles = angles_deg.size
 
-    # Project horizontal and vertical orbits in a single batched Kirchhoff-Helmholtz call
+    # Project horizontal and vertical orbits in a single Kirchhoff-Helmholtz call
     all_pts = np.vstack([horiz_pts, vert_pts])
-    freqs_out, all_pressure = near_field_box.project(
-        all_pts,
-        freqs=freqs,
-        n_fft=n_fft,
-        reference_spectrum=reference_spectrum,
-    )
+    freqs_out = surface.frequencies
+    all_pressure = surface.pressure(all_pts).T
+
+    if reference_spectrum is not None:
+        ref = np.asarray(reference_spectrum, dtype=np.complex128).ravel()
+        if ref.size != freqs_out.size:
+            raise ValueError(
+                f"reference_spectrum length {ref.size} does not match n_freqs {freqs_out.size}"
+            )
+        ref_mag = np.abs(ref)
+        floor = max(float(np.max(ref_mag)) * 1e-12, 1e-30)
+        safe_ref = np.where(ref_mag >= floor, ref, floor)
+        all_pressure = all_pressure / safe_ref[np.newaxis, :]
 
     p_h = all_pressure[:n_angles, :]
     p_v = all_pressure[n_angles:, :]
@@ -402,8 +459,17 @@ def compute_spinorama(
     er_sq = (floor_sq + ceil_sq + front_sq + side_sq + rear_sq) / 5.0
     early_reflections_db = _pressure_sq_to_spl_db(er_sq, p_ref=p_ref)
 
-    # Sound Power (CTA-2034 Appendix A solid-angle spherical ring weights)
-    sp_weights = cta2034_sound_power_weights(angles_deg)[:, np.newaxis]
+    # Sound Power: exact solid-angle weights (not the rounded CTA-2034-A Appendix A table), or a caller-supplied table
+    if sound_power_weights is None:
+        sp_w = cta2034_sound_power_weights(angles_deg)
+    else:
+        sp_w = np.asarray(sound_power_weights, dtype=np.float64).ravel()
+        if sp_w.shape != angles_deg.shape:
+            raise ValueError(
+                f"sound_power_weights must have shape {angles_deg.shape} (one weight "
+                f"per orbit angle), got {sp_w.shape}"
+            )
+    sp_weights = sp_w[:, np.newaxis]
     sp_sq = np.sum(sp_weights * p_h_sq, axis=0) + np.sum(sp_weights * p_v_sq, axis=0)
     sound_power_db = _pressure_sq_to_spl_db(sp_sq, p_ref=p_ref)
 
@@ -454,6 +520,7 @@ def compute_spinorama(
         front_to_back_db=front_to_back_db,
         horizontal_beamwidth_deg=h_bw,
         vertical_beamwidth_deg=v_bw,
+        absolute_spl=reference_spectrum is not None,
     )
 
 

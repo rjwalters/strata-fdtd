@@ -60,6 +60,8 @@ CMakeFiles/
 
 # Tauri
 strata-app/src-tauri/target/
+/target/
+/benchmarks/burn_spike/target/
 
 # Wrangler
 .wrangler/

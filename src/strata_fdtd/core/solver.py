@@ -69,9 +69,9 @@ from .dispersion import MaterialUpdater, check_passive, stable_timestep
 from .grid import NonuniformGrid, UniformGrid
 
 if TYPE_CHECKING:
+    from strata_fdtd.analysis.far_field import FarFieldSurface
     from strata_fdtd.analysis.weighting import WeightingType
     from strata_fdtd.drivers.driver import CoupledDriver, DriverParameters
-    from strata_fdtd.drivers.farfield import FarFieldSurface
     from strata_fdtd.geometry.material_assignment import MaterializedGeometry
     from strata_fdtd.geometry.sdf import SDFPrimitive
 
@@ -123,6 +123,22 @@ def get_native_info() -> dict:
         "has_openmp": _NATIVE_HAS_OPENMP,
         "num_threads": _kernels.get_num_threads() if _NATIVE_HAS_OPENMP else 1,
     }
+
+
+def set_native_num_threads(n: int) -> bool:
+    """Set the OpenMP thread count used by the native kernels.
+
+    Args:
+        n: Number of threads for subsequent native kernel calls
+
+    Returns:
+        True if the thread count was applied, False if native kernels with
+        OpenMP are not available
+    """
+    if not _HAS_NATIVE or not _NATIVE_HAS_OPENMP or _kernels is None:
+        return False
+    _kernels.set_num_threads(int(n))
+    return True
 
 
 # =============================================================================
@@ -1945,7 +1961,7 @@ class FDTDSolver:
 
         Call after ``set_geometry`` and ``add_driver``. See ``FarFieldSurface``.
         """
-        from strata_fdtd.drivers.farfield import FarFieldSurface
+        from strata_fdtd.analysis.far_field import FarFieldSurface
 
         if self._use_gpu:
             raise NotImplementedError("Far-field surfaces are not supported on the GPU backend yet")
@@ -2116,7 +2132,7 @@ class FDTDSolver:
         self._record_probes()
         self._record_microphones()
         for surface in self._far_fields:
-            surface.record(self, self._step_count, self._time + self.dt)
+            surface.record(self)
 
         # Save snapshot if enabled
         if self._snapshot_interval and self._step_count % self._snapshot_interval == 0:

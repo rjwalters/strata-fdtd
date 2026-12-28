@@ -6,10 +6,9 @@ _THIS_DIR = str(_Path(__file__).resolve().parent)
 if _THIS_DIR not in __path__:
     __path__.insert(0, _THIS_DIR)
 
-# Kirchhoff-Helmholtz near-to-far-field radiation projection
-from strata_fdtd.analysis.near_to_far import (  # noqa: E402
-    BoxBounds,
-    NearFieldBox,
+# Kirchhoff-Helmholtz far-field radiation projection
+from strata_fdtd.analysis.far_field import (  # noqa: E402
+    FarFieldSurface,
     compute_waveform_spectrum,
 )
 
@@ -50,9 +49,8 @@ __all__ = [
     "calculate_spl",
     "calculate_leq",
     "weighting_response",
-    # Near-to-far-field Kirchhoff-Helmholtz
-    "BoxBounds",
-    "NearFieldBox",
+    # Far-field Kirchhoff-Helmholtz
+    "FarFieldSurface",
     "compute_waveform_spectrum",
     # CTA-2034 Spinorama
     "SpinoramaResult",

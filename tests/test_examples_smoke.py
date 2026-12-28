@@ -22,6 +22,7 @@ from strata_fdtd import (
     NonuniformGrid,
     UniformGrid,
 )
+from strata_fdtd.em import EMFDTDSolver
 from strata_fdtd.io import HDF5ResultReader
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +49,12 @@ def _discover_example_scripts() -> list[Path]:
 
 
 # These print a table instead of writing an HDF5 results file.
-PRINTS_ONLY = {"two_way_monitor_spinorama.py", "loudspeaker_response.py"}
+PRINTS_ONLY = {
+    "two_way_monitor_spinorama.py",
+    "loudspeaker_response.py",
+    "em/plane_wave_1d.py",
+    "em/dielectric_slab.py",
+}
 
 EXAMPLE_SCRIPTS = _discover_example_scripts()
 EXAMPLE_IDS = [str(p.relative_to(EXAMPLES_DIR)) for p in EXAMPLE_SCRIPTS]
@@ -86,6 +92,8 @@ def test_examples_discovered() -> None:
         "sdf_csg/helmholtz_resonator.py",
         "sdf_csg/metamaterial_unit_cell.py",
         "sdf_csg/ported_enclosure.py",
+        "em/plane_wave_1d.py",
+        "em/dielectric_slab.py",
     }
     assert expected.issubset(rel_names)
 
@@ -151,6 +159,23 @@ def test_example_smoke_execution(
 
     monkeypatch.setattr(FDTDSolver, "run", _fast_run)
 
+    orig_em_run = EMFDTDSolver.run
+
+    def _fast_em_run(
+        self: EMFDTDSolver, duration: float | None = None, *args, steps: int | None = None, **kwargs
+    ):
+        if duration is not None:
+            return orig_em_run(self, min(duration, max_smoke_steps * self.dt), *args, **kwargs)
+        return orig_em_run(
+            self,
+            duration,
+            *args,
+            steps=min(steps, max_smoke_steps) if steps is not None else None,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(EMFDTDSolver, "run", _fast_em_run)
+
     # Coarsen 100+ cell CSG voxelization grids during smoke runs so pure-Python
     # CI runners stay well below the 15-second budget while still exercising
     # real 3D SDF evaluation and voxelization.
@@ -180,7 +205,10 @@ def test_example_smoke_execution(
 
     # Solver examples write an HDF5 results file; verify it is readable.
     h5_files = list(tmp_path.glob("*.h5"))
-    if script_path.parent.name != "sdf_csg" and script_path.name not in PRINTS_ONLY:
+    if (
+        script_path.parent.name != "sdf_csg"
+        and str(script_path.relative_to(EXAMPLES_DIR)) not in PRINTS_ONLY
+    ):
         assert h5_files, f"Expected HDF5 output from {script_path.name}"
         with HDF5ResultReader(h5_files[0]) as reader:
             meta = reader.get_metadata()

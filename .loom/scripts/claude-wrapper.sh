@@ -172,6 +172,10 @@ fi
 # Whether --dangerously-skip-permissions was passed (detected in main())
 SKIP_PERMISSIONS_MODE=false
 
+# Whether --strict-mcp-config was passed (detected in main()). Claude then
+# ignores every project .mcp.json, so check_mcp_server has nothing to check.
+STRICT_MCP_MODE=false
+
 # Global state for signal-handler log flush (issue #2586).
 # When tmux kill-session sends SIGHUP, the wrapper needs to append any
 # tee-captured output to the log file before dying.  These globals are set
@@ -677,7 +681,15 @@ for name, srv in json.load(open(sys.argv[1])).get('mcpServers', {}).items():
 # hard-fails when NO candidate config is healthy AND at least one candidate
 # was a real, parseable config (preserving the #4230 skip when every
 # candidate is unparseable or absent).
+#
+# Under --strict-mcp-config the session never loads a project .mcp.json, so a
+# broken server there cannot affect it and must not stop the launch.
 check_mcp_server() {
+    if [[ "${STRICT_MCP_MODE:-false}" == "true" ]]; then
+        log_info "Skipping project MCP pre-flight (--strict-mcp-config: .mcp.json is not loaded)"
+        return 0
+    fi
+
     local -a candidates=()
     local line
     while IFS= read -r line; do
@@ -3088,6 +3100,14 @@ main() {
             break
         fi
     done
+    # Exact match only: a prompt that merely mentions the flag is one argument.
+    for arg in "$@"; do
+        if [[ "$arg" == "--strict-mcp-config" ]]; then
+            STRICT_MCP_MODE=true
+            break
+        fi
+    done
+
     if [[ "${SKIP_PERMISSIONS_MODE}" == "true" ]]; then
         log_info "Skip-permissions mode: ON (--dangerously-skip-permissions detected)"
     fi

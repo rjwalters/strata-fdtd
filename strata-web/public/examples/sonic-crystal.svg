@@ -1,0 +1,32 @@
+<svg width="400" height="300" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gradCrystal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#7b1fa2;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#f3e5f5;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <rect width="400" height="300" fill="url(#gradCrystal)"/>
+  <!-- Plane wave before the crystal -->
+  <g stroke="#e1bee7" stroke-width="3" opacity="0.9">
+    <line x1="50" y1="60" x2="50" y2="240"/><line x1="80" y1="60" x2="80" y2="240"/><line x1="110" y1="60" x2="110" y2="240"/>
+  </g>
+  <path d="M 30 150 L 40 150" stroke="#fff" stroke-width="3"/>
+  <path d="M 36 144 L 44 150 L 36 156 Z" fill="#fff"/>
+  <!-- Crystal -->
+  <g fill="#4a148c" stroke="#ffffff" stroke-width="1.5">
+    <circle cx="170" cy="80" r="16"/><circle cx="210" cy="80" r="16"/><circle cx="250" cy="80" r="16"/>
+    <circle cx="170" cy="120" r="16"/><circle cx="210" cy="120" r="16"/><circle cx="250" cy="120" r="16"/>
+    <circle cx="170" cy="160" r="16"/><circle cx="210" cy="160" r="16"/><circle cx="250" cy="160" r="16"/>
+    <circle cx="170" cy="200" r="16"/><circle cx="210" cy="200" r="16"/><circle cx="250" cy="200" r="16"/>
+  </g>
+  <!-- Attenuated wave after -->
+  <g stroke="#e1bee7" stroke-width="1.5" opacity="0.35">
+    <line x1="300" y1="100" x2="300" y2="200"/><line x1="320" y1="110" x2="320" y2="190"/><line x1="340" y1="120" x2="340" y2="180"/>
+  </g>
+  <text x="80" y="50" font-family="monospace" font-size="13" text-anchor="middle" fill="#f3e5f5">a = 20 mm</text>
+  <line x1="170" y1="52" x2="210" y2="52" stroke="#f3e5f5" stroke-width="1.5"/>
+  <text x="320" y="50" font-family="monospace" font-size="13" text-anchor="middle" fill="#f3e5f5">-20 dB</text>
+  <!-- Title -->
+  <rect x="0" y="250" width="400" height="50" fill="rgba(0,0,0,0.5)"/>
+  <text x="200" y="283" font-family="Arial, sans-serif" font-size="24" font-weight="bold" text-anchor="middle" fill="white">Sonic Crystal</text>
+</svg>
