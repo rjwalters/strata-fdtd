@@ -42,6 +42,9 @@ source .venv/bin/activate  # On macOS/Linux
 .venv\Scripts\activate  # On Windows
 ```
 
+On **Apple Silicon**, the `gpu` and `all` extras require **macOS 14 (Sonoma) or later** when you install from `uv.lock`.
+Both extras include PyTorch 2.16.0, whose wheels target macOS 14. On macOS 13, use `uv sync --frozen --extra native` for the CPU solver.
+
 **Option B: Using pip**
 
 ```bash
