@@ -40,7 +40,7 @@ Strata FDTD is a comprehensive Python package for 3D acoustic simulation using t
 - **CAD export**: DXF (laser cutting), STL (3D printing), JSON (data interchange)
 
 ### Visualization
-- **Desktop app** (Tauri) with 3D pressure field rendering, spectrum plots, waterfall plots
+- **Desktop app** (Tauri) with 3D pressure field rendering, spectrum plots, waterfall plots, and a system tray menu for reopening recent simulations
 - **Real-time playback** controls for time-domain visualization
 - **Web viewer** for sharing results
 
