@@ -804,13 +804,19 @@ fi
 # ============================================================
 # Claude ignores .mcp.json under that flag, so a broken server there must not
 # stop the launch. Runs main() up to the pre-flight, with the real argument scan.
+#
+# A --mcp-config value naming that .mcp.json is the exception (#18019): the
+# flag only stops Claude from loading project .mcp.json files on its own, the
+# named file is still loaded, so a broken server in it still fails the launch.
+# Any other value (another file, an inline JSON string) keeps the skip.
 echo ""
 echo "Testing MCP pre-flight under --strict-mcp-config..."
 
 _s8h="$(mktemp -d)"
 echo '{ "mcpServers": { "squad": { "command": "node", "args": ["-e", "x", "stable"] } } }' >"$_s8h/.mcp.json"
+echo '{ "mcpServers": { "other": { "command": "node", "args": ["-e", "x", "stable"] } } }' >"$_s8h/other.json"
 _run_8h() {
-    LOOM_WORKSPACE="$_s8h" CLAUDE_WRAPPER_SOURCE_ONLY=1 bash -c '
+    LOOM_WORKSPACE="${_s8h_ws:-$_s8h}" CLAUDE_WRAPPER_SOURCE_ONLY=1 bash -c '
         source "$1"; shift
         _try_mcp_rebuild() { echo "REBUILD"; return 1; }
         run_preflight_checks() { local rc=0; check_mcp_server || rc=$?; echo "RC=$rc"; exit 0; }
@@ -824,7 +830,59 @@ _out8h="$(_run_8h -p "do work")"
 assert_contains "RC=1" "$_out8h" "8h: the same .mcp.json still fails a session that loads it"
 _out8h="$(_run_8h -p "explain --strict-mcp-config")"
 assert_contains "RC=1" "$_out8h" "8h: a prompt that mentions the flag does not skip the check"
+
+# 8h (#18019): --mcp-config names the project .mcp.json under --strict-mcp-config.
+_assert_8h_checked() {
+    # $1 = harness output, $2 = the argument form it came from.
+    assert_contains "RC=1" "$1" "8h: $2 fails pre-flight for a broken .mcp.json under --strict-mcp-config (#18019)"
+    assert_contains "REBUILD" "$1" "8h: $2 still attempts the rebuild (#18019)"
+    assert_not_contains "is not loaded" "$1" "8h: $2 does not log the skip (#18019)"
+}
+_assert_8h_checked "$(_run_8h -p "do work" --strict-mcp-config --mcp-config "$_s8h/.mcp.json")" "--mcp-config <path>"
+_assert_8h_checked "$(_run_8h -p "do work" --strict-mcp-config "--mcp-config=$_s8h/.mcp.json")" "--mcp-config=<path>"
+_assert_8h_checked "$(_run_8h -p "do work" --strict-mcp-config --mcp-config "$_s8h/other.json" "$_s8h/.mcp.json")" "a later multi-value"
+_assert_8h_checked "$(cd "$_s8h" && _run_8h -p "do work" --strict-mcp-config --mcp-config .mcp.json)" "a relative path"
+
+# 8h (#18019): any other --mcp-config value keeps the skip.
+_assert_8h_skipped() {
+    # $1 = harness output, $2 = the argument form it came from.
+    assert_contains "RC=0" "$1" "8h: $2 keeps the skip under --strict-mcp-config (#18019)"
+    assert_not_contains "REBUILD" "$1" "8h: $2 attempts no rebuild (#18019)"
+}
+_assert_8h_skipped "$(_run_8h -p "do work" --strict-mcp-config --mcp-config "$_s8h/other.json")" "--mcp-config naming another file"
+_assert_8h_skipped "$(_run_8h -p "do work" --strict-mcp-config --mcp-config '{"mcpServers":{"other":{"command":"node","args":["-e","x","stable"]}}}' "$_s8h/other.json")" "an inline JSON string"
+_assert_8h_skipped "$(_run_8h -p "use --mcp-config $_s8h/.mcp.json" --strict-mcp-config)" "a prompt that mentions --mcp-config"
 rm -rf "$_s8h"
+
+# 8h (#18019): a named config is checked on its own. The healthy git common dir
+# config a non-strict session falls back to (#4349) is not loaded here, so it
+# must not hide the broken named file -- and naming it instead passes.
+if $HAVE_NODE && $HAVE_GIT; then
+    _s8h_wt="$(mktemp -d)"
+    git init -q "$_s8h_wt/main"
+    git -C "$_s8h_wt/main" config user.email t@t.com
+    git -C "$_s8h_wt/main" config user.name t
+    echo x >"$_s8h_wt/main/README.md"
+    git -C "$_s8h_wt/main" add -A
+    git -C "$_s8h_wt/main" commit -qm init
+    _s8h_main_root="$(cd "$_s8h_wt/main" && pwd)"
+    _write_healthy_mcp_stub "$_s8h_main_root/mcp-loom"
+    cat >"$_s8h_main_root/.mcp.json" <<JSON
+{ "mcpServers": { "loom": { "command": "node", "args": ["$_s8h_main_root/mcp-loom/dist/index.js"] } } }
+JSON
+    git -C "$_s8h_main_root" worktree add -q -b feature/pf-strict "$_s8h_wt/wt"
+    echo '{ "mcpServers": { "squad": { "command": "node", "args": ["-e", "x", "stable"] } } }' >"$_s8h_wt/wt/.mcp.json"
+    _s8h_ws="$_s8h_wt/wt"
+    _out8h="$(_run_8h -p "do work" --strict-mcp-config --mcp-config "$_s8h_wt/wt/.mcp.json")"
+    assert_contains "RC=1" "$_out8h" "8h: naming a broken worktree .mcp.json fails even though the common dir config is healthy (#18019)"
+    assert_not_contains "falling back to" "$_out8h" "8h: a named config is never hidden by the fallback candidate (#18019)"
+    _out8h="$(_run_8h -p "do work" --strict-mcp-config --mcp-config "$_s8h_main_root/.mcp.json")"
+    assert_contains "RC=0" "$_out8h" "8h: naming the healthy common dir .mcp.json passes beside a broken worktree one (#18019)"
+    unset _s8h_ws
+    rm -rf "$_s8h_wt"
+else
+    echo -e "  ${YELLOW}SKIP${NC}: named-config worktree tests (node or git not installed)"
+fi
 
 # ============================================================
 # Section 9: node/npm resolution without a login PATH (#5032)

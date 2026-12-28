@@ -2437,7 +2437,11 @@ non-draft GitHub Release in `2AMLogic/loom` (a bare ref is not enough). Any
 other outcome keeps the `loom:review-requested` lane: a differing byte, a
 rename, a removal that is not a retirement (next paragraph), an unmapped file
 or one outside the install set, or a path pinned in `.loom/resync-ignore` at
-the PR head (or an unreadable pin file). The
+the PR head or at the target branch's live tip (or an unreadable pin file or
+tip, or a tip that moves during the proof, or a PR retargeted during it). The
+landing re-reads head, destination branch and tip immediately before the merge,
+which itself enforces only the head. A changed path holding a tab or newline
+also keeps the review lane. The
 Repo Skills kind still refuses gate paths. Since operator ruling 2026-11-17
 (#13982) Champion's non-strict `forge resync-waiver` proof applies the same
 gate rule as the strict proof: byte-identical merge-gate, role and skill files
@@ -2450,15 +2454,14 @@ the non-strict proof still byte-checks only the kept set. `forge resync-waiver
 the same fields and `retired_removed`.
 
 A **removal** lands on the strict proof only as a retirement the installer
-itself makes (#16535), and only for the Loom kind. Two installer mechanisms
+itself makes (#16535), and only for the Loom kind. Every "PR base" read below
+is of the target branch's live tip, not the base SHA the PR reports. Two installer mechanisms
 retire files: `resync-installed.sh`'s `remove_retired_files`, which deletes a
 path when `defaults/.loom-retired.list` names it, and `retire_agent_skills`
 (#12507), which derives retired `.agents/skills/loom-<name>/SKILL.md` mirrors
-from the `<!-- loom-managed-skill -->` ownership marker without listing them in
-`defaults/.loom-retired.list` (#16670). Since #17871 that pass also derives a
-retired `references/` page of a skill that still ships, by the same marker;
-the proof admits only the `SKILL.md` shape below, so a PR that removes such a
-page is handed to the ordinary lane. For a listed payload path, the proof
+— and, since #17871, the pages beside them — from the
+`<!-- loom-managed-skill -->` ownership marker without listing them in
+`defaults/.loom-retired.list` (#16670). For a listed payload path, the proof
 requires an entry in `defaults/.loom-retired.list` **at the tag** that resolves to
 the exact installed destination (for example,
 `commands/loom/<f>` maps to `.claude/commands/loom/<f>`), a complete Git tree
@@ -2474,6 +2477,24 @@ files refused). The installer retires nothing unless the release ships at least
 one readable `loom-*/SKILL.md` carrying that marker, so the proof also reads
 the tag's `defaults/.agents/skills/loom-*/SKILL.md` files (once per proof) and
 refuses when none carries it.
+
+Since #17871 the same pass also removes a **page** beside a `SKILL.md`
+(`.agents/skills/loom-<name>/<path>`, basename not `SKILL.md`) that the release
+no longer generates, whether or not the skill still ships, and the strict
+proof admits that removal as the installer's own (#17896) under the same
+marker and marker-bearing-release conditions, plus all of these: the tag's
+tree holds `defaults/.agents/skills` and nothing at the page's own path; the
+PR base held a regular file at the page, never a symlink, whose content
+carries the marker; the skill's `SKILL.md` in the PR base is a regular file
+or absent (both installers leave alone a skill whose `SKILL.md` path holds a
+directory, and the daemon's one a symlink); and
+`defaults/scripts/resync-installed.sh` **at
+the tag** defines `retire_agent_skill_file()`, the removal a page has only had
+since #17871 — a release whose installer predates it keeps the page, so the
+proof admits no page removal for one. A page whose path matches a
+merge-gate pattern is refused like any gate removal. The merge comment names
+an admitted page as a page of a generated skill `retire_agent_skills`
+removes.
 
 **Mode-only changes.** GitHub's `/pulls/{number}/files` omits `"sha"` (`null`)
 for an executable-bit-only update (`100644 -> 100755`). The proof then resolves
@@ -2497,7 +2518,8 @@ removal** (`*judge*`, `*champion*`, `merge-pr.sh`, …): a gate cannot vouch for
 its own deletion, so `scripts/experiments/judge-fanout-corpus-runner.sh`, which
 the list names, keeps the human hold, while `.loom/scripts/tests/` decides
 nothing at merge time and its retirements land like any other. A retired path
-pinned in `.loom/resync-ignore` (including `agents-skills/loom-<name>/SKILL.md`)
+pinned in `.loom/resync-ignore` (including `agents-skills/loom-<name>/SKILL.md`,
+or that spelling of a page)
 holds, as every pinned path does. A verified
 kept-set retirement can be the PR's only change. The merge comment lists
 each admitted removal as an exception to the byte-identical

@@ -204,10 +204,22 @@ contract's direction A against the release `SUPPORTS_INSTALLED` names, where
 `ci.yml` tests only the release just before the change
 ([`release-cadence.md`](release-cadence.md), "Compatibility contract").
 
-Since #10700 the OTLP exporter is compiled unconditionally, so there is one
-build configuration: `ci.yml`'s `Rust Unit Tests` legs and the nightly
-unpartitioned run test the same code (`--features loom-daemon/otlp` is a no-op
-alias where it still appears), and the former PR-gate step for
+Since #10700 the OTLP exporter has been compiled unconditionally, and there is
+one build configuration: `ci.yml`'s `Rust Unit Tests` legs (`--features
+loom-daemon/otlp`) and the nightly unpartitioned run (`--all-features`, the
+workspace's only feature) enable the same feature, so they test the same code.
+The feature is not quite a no-op alias, though: `#[cfg(feature = "otlp")]`
+still gates `mod role_tick` and
+`the_daemon_backfill_drains_and_retires_an_egress_journal`, so a run that
+leaves it off silently skips both. Until #17816 the nightly paid for that with
+two nextest steps, feature off then `--all-features`, which built every
+`loom-daemon` test binary twice into one `target/`. After the runner was shut
+down during that second build twice in one day, the nightly builds once, with
+the feature on (the feature-off test set is a subset). It prints free disk and
+available memory before, during and after the build, runs the gated tests by
+name with PASS lines so the log shows them, and keeps the full unpartitioned
+run last among the steps that call cargo, because the first cargo invocation
+after it recompiles `loom-daemon`. The former PR-gate step for
 `#[cfg(not(feature = "otlp"))]` tests is gone with the tests themselves.
 
 **A red daily run nobody reads is worse than none**, because it trains people

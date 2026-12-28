@@ -273,11 +273,16 @@ with one error that names nothing:
 - the failed clone is named by repository and clone path with its cause —
   `alice: clone <repository> at <path> could not be recovered: <error>` — and
   the command exits non-zero (`N clone(s) could not be recovered`). `--json`
-  prints the whole report with a `failed` array beside `clones` (except for
-  a refused `--discard --worktree` check, below);
+  prints the whole report with a `failed` array beside `clones` and the form
+  that ran as `request` (except for a refused `--discard --worktree` check,
+  below);
 - a failed clone is never taken for clean or done: a scoped action that acted
   nowhere in the clones that answered is reported as that failure, not as
-  "no clone has unpublished commits on the named branches".
+  "no clone has unpublished commits on the named branches";
+- the closing line's retry advice names the form that ran (#17918). A listing
+  asks to inspect each failed clone and retry the listing; a publish or a
+  branch-scoped discard asks to list again and retry that action, naming any
+  withheld branch action. Only `--discard --worktree` advises naming paths.
 
 `--discard --worktree <path>` keeps its guarantee: when any clone cannot say
 what it owns, nothing is removed. Every clone is still asked, so one run names
@@ -540,6 +545,15 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   `reaper.removal` span (`kind = "target"`, path `<checkout>/target`) and is
   counted with scratch. Other target names, `target/<triple>/`, and the shared
   `/workspace/cache/target` are left alone.
+- **Unrecorded checkouts** (#17848). A checkout a session left under `work/`
+  with no identity record, or under a name that cannot have one, is left in
+  place with every worktree it registers, and the rest of the seat is still
+  reclaimed. It is reported with the kept checkouts as `clone identity record
+  missing; left in place, and no clone is removed whole`. It may borrow a
+  recorded clone's object store, so while one exists the pass removes no clone
+  whole and sweeps no abandoned removal. Working trees are still evicted: `.git`
+  stays. One that Git cannot list completely, that Git resolves to another
+  directory, or whose path is not UTF-8, still stops the pass.
 - **Whole idle clone removal** (#16145). An additional clone whose tree an
   earlier pass evicted (`.git/info/loom-tree-evicted` still present) and whose
   last preparation is older still — at least

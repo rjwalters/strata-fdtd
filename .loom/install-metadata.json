@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.196",
-  "loom_commit": "4cc1e3610a1b199ec1a01d97df1ab1bcb5782350",
+  "loom_version": "0.20.199",
+  "loom_commit": "56392910a1779be8c439bbf777d414e9805ac046",
   "requires_daemon": "0.20.189",
   "install_date": "2026-12-27",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
@@ -968,7 +968,9 @@
     ".agents/skills/loom-sweep/references/sweep-arguments.md",
     ".loom/hooks/guard-destructive-generic.sh",
     ".loom/hooks/guard-destructive.sh",
-    ".loom/hooks/tests/test-guard-agy-bridge.sh"
+    ".loom/hooks/tests/test-guard-agy-bridge.sh",
+    ".agents/skills/loom-doctor/references/resync-pr-upstream-defects-part2.md",
+    ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md"
   ],
   "last_resync": "2026-12-28"
 }
