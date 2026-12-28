@@ -34,7 +34,6 @@ Read the references reached by this invocation. Keep details with the phase that
 | File | Load when |
 |------|-----------|
 | [`sweep-arguments.md`](./references/sweep-arguments.md) | **Always, first.** Mode A / Mode B / Mode C classification, the `all` build-everything sentinel, every flag (`--builders-per-wave`, `--dry-run`, `--prs`, `--no-daemon`, `--yes`, `--claim-owned`, `--depends-on`, `--auto-stack`), edge cases, and validation rules. |
-| [`sweep-examples.md`](./references/sweep-examples.md) | Optional. Worked invocation examples per mode. Never required to execute a run. |
 | [`sweep-execution-model.md`](./references/sweep-execution-model.md) | **Always, before dispatching any subagent.** The three CRITICAL dispatch invariants, model selection + escalation ladder, credit/spend-limit fallbacks, the Doctor-cycle cap, experiment mode, the `gh-cached` wrapper. |
 | [`sweep-backend-detection.md`](./references/sweep-backend-detection.md) | **Always, at sweep start.** Step 0a (stable run id), Step 0b (peer-`/loom-sweep` detection), and Stage -1 (daemon-vs-subagent decision tree, the three probes, auto wave-size resolution, the daemon-dispatch path, smoke tests). |
 | [`sweep-scheduling-signals.md`](./references/sweep-scheduling-signals.md) | Before the confirmation gate / first wave. Overlap-aware wave partitioning (#4161), the capability-aware lane (#6893 — **also needed in Mode C**, C0 references it), and the operator-gate advisory scan (#5137/#6391). |
@@ -72,7 +71,7 @@ over from here.
 
 `sweep-reference.md` is loaded on demand: whenever the daemon is reachable (the
 event-bus publish contract) or whenever you need the deferred-feature status
-table. `sweep-examples.md` is loaded only to disambiguate an invocation.
+table.
 
 ### Section lookup — where a cited `sweep.md` section now lives
 
@@ -83,7 +82,6 @@ the siblings below. Resolve a citation here, in one hop:
 | Cited section | Now in |
 |---|---|
 | "Arguments", "Mode A/B/C", "Optional flags", "Validation rules", "Build-everything sentinel (`all`)", "Aggressive candidate taxonomy", "GraphQL-exhaustion fallback", "Resolve the repository locally", "Forge write failure diagnosis" | `sweep-arguments.md` |
-| "Examples" | `sweep-examples.md` |
 | "Execution Model", "Only Builders parallelize", "Subagent dispatch is async-only", "ending your turn IS the kill signal", "One level deep", "Model selection for subagent dispatch", "Model escalation on Judge rejection", "Credit-exhaustion fallback", "Spend-limit fallback", "Doctor-cycle cap" (incl. "Distinct-defect exception"), "Model-cost experiment mode", "Cached forge reads (`gh-cached`)" | `sweep-execution-model.md` |
 | "Sweep Run Identity + Peer-`/loom-sweep` Detection", "Step 0a", "Step 0b", "Stage -1: Backend detection", "Resolve auto wave size", "The daemon-dispatch path" | `sweep-backend-detection.md` |
 | "Overlap-aware wave partitioning", "Capability-aware lane", "Operator-gate advisory scan" | `sweep-scheduling-signals.md` |

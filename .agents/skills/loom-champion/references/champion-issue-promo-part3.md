@@ -93,17 +93,11 @@ Only on `TRUSTED` continue below. The same gate guards every other automatic
 `loom:issue` write (`check-promotion-landed.sh --apply`). A trusted human applying
 `loom:issue` is the adoption and never passes through this prompt.
 
-**Label write FIRST, verified, THEN the comment (#6862).** The label edit and
-the verdict comment used to be two independent, unchecked `gh` calls — on
-issue #6464 the comment posted while the label edit silently did not, and the
-issue sat "approved" in its own comment thread for 6 days, invisible to
-Builder (which filters on `loom:issue`), until a later pass noticed by
-reading the label timeline by hand. Do the label write first, confirm it
-landed with a read-back (never trust the edit's exit code alone — the same
-lesson `push-lease-verify.sh` and `verdict-staleness-guard.sh` already encode
-for their own writes), and post the comment **only** once `loom:issue` is
-confirmed present — so a failed label edit can never leave behind an
-"already approved" comment that contradicts the issue's real state:
+**Label write FIRST, verified, THEN the comment (#6862).** Do the label write
+first, confirm it landed with a read-back (never trust the edit's exit code
+alone), and post the comment **only** once `loom:issue` is confirmed present,
+so a failed label edit can never leave behind an "already approved" comment
+that contradicts the issue's real state:
 
 ```bash
 ISSUE_NUMBER=<number>
@@ -180,7 +174,7 @@ If any criteria fail, first check whether this rejection has reached **the bound
 
 #### Dependency-timing gate — do NOT escalate a finding that clears itself (#5664)
 
-An open dependency is a **timing** finding, not a **merits** finding. "This proposal has been rejected twice and never revised" justifies a human decision; "this proposal is waiting on #3, which is still open" does not — it resolves itself when #3 closes, and re-evaluation is cheap. Escalating on it converts a transient state into a permanent one, because `loom:operator` removes the issue from every future pass: the only actor that could notice the blocker had cleared is the one told to ignore it. That is exactly what happened in #5664 — three proposals escalated for a dependency that merged minutes later.
+An open dependency is a **timing** finding, not a **merits** finding. "This proposal has been rejected twice and never revised" justifies a human decision; "this proposal is waiting on #3, which is still open" does not — it resolves itself when #3 closes, and re-evaluation is cheap. Escalating on it converts a transient state into a permanent one, because `loom:operator` removes the issue from every future pass: the only actor that could notice the blocker had cleared is the one told to ignore it (#5664: three proposals escalated for a dependency that merged minutes later).
 
 ```bash
 DEP_RC=0
@@ -197,7 +191,7 @@ DEP_RC=0
 
 The gate is deliberately conservative in one direction: a finding counts as dependency-attributable only if it *both* names a dependency (`blocked by` / `depends on` / `requires` / `waiting on` / …) *and* cites an issue or PR reference, and **one merits finding** in the set disqualifies the whole set. "Requires a migration plan" cites nothing and still escalates. A genuine dependency **cycle** still escalates too — a cycle cannot self-clear, so `detect-dependency-cycle.sh` correctly owns it.
 
-**A `[premise-false]`-tagged bullet is excluded from that "every finding must be dependency-attributable" test, not treated as a disqualifying merits finding (#7904).** That finding kind self-clears through its own separate mechanism — the premise-false close gate below re-verifies the cited mechanical check against current `main` — never by waiting on a blocker, so a premise-false bullet mixed with a genuine open-dependency bullet must still `DEFER` (`REASON: premise-false-only` is reported only when *every* finding was premise-false, leaving nothing to classify; it is a distinct reason from `merits-finding` precisely so the caller can route it to the close gate below instead of escalating). An ordinary merits finding mixed with a premise-false one still escalates exactly as before — the exclusion applies only to the premise-false tag itself.
+**A `[premise-false]`-tagged bullet is excluded from that "every finding must be dependency-attributable" test, not treated as a disqualifying merits finding (#7904).** That finding kind self-clears through the premise-false close gate below, never by waiting on a blocker, so a premise-false bullet mixed with a genuine open-dependency bullet must still `DEFER`. `REASON: premise-false-only` is reported only when *every* finding was premise-false; it is distinct from `merits-finding` so the caller can route it to the close gate instead of escalating. An ordinary merits finding mixed with a premise-false one still escalates as before.
 
 **A block is not bounded by a streak cap**, on purpose: it ends when the blocker closes and a role or a human lifts `loom:blocked` (the changed body brings a fresh evaluation; nothing lifts it automatically since #11301), an event this pass cannot manufacture. A "block N times then escalate" cap would re-create #5664. A blocker that never closes is `detect-dependency-cycle.sh`'s (a deadlock) or a human's.
 
@@ -368,16 +362,16 @@ Continue evaluating issues until all have been processed. This prevents issues f
 ### When NOT to Promote
 
 Regardless of quality, do NOT promote an issue if any of the following holds. The holds are already terminal; the rest get a Step 4 verdict, never a skip (#11860):
-- Issue has `loom:blocked` label. A block is re-evaluated once its blocker closes and it is lifted: by a targeted step that finds every park-record blocker closed (`champion-targeted.md`; the work finder draws a curated, dependency-parked issue for that step each time it comes up, #12078), or by a human (nothing lifts it automatically since #11301). Departs from `champion.md` Priority 2's "outside Champion's promotion authority" (#11860)
-- Issue body carries `<!-- loom:tracker -->` alone on a line, outside a code fence (#10886): a living tracker or hub, never a finite Builder deliverable. It is `ALREADY_ROUTED`: no claim, no comment, no rejection counted, so it never reaches `UNREVISED_EVALS` or Step 4. Removing the marker restores normal evaluation; a human-filed `loom:operator` decision is unaffected
-- Issue has `loom:operator` label (a human must act or decide — credentials, infra rotations, manual deploys, hardware access, a ruling; sweep will skip these in pre-flight, so promoting to `loom:issue` would only stall the queue). This is also the terminal state the N=2 escalation in Step 4 routes to, so an escalated proposal is automatically excluded from every future pass. No exception (#11861): only a human removes it; while it is present, nothing here acts on it.
+- Issue has `loom:blocked` label. A block is re-evaluated once its blocker closes and it is lifted: by a targeted step that finds every park-record blocker closed (`champion-targeted.md`, #12078), or by a human (nothing lifts it automatically since #11301)
+- Issue body carries `<!-- loom:tracker -->` alone on a line, outside a code fence (#10886): a living tracker or hub, never a finite Builder deliverable. It is `ALREADY_ROUTED`: no claim, no comment, no rejection counted, so it never reaches Step 4. Removing the marker restores normal evaluation; a human-filed `loom:operator` decision is unaffected
+- Issue has `loom:operator` label (a human must act or decide — credentials, infra rotations, manual deploys, hardware access, a ruling — and sweep skips these in pre-flight, so `loom:issue` would only stall the queue). This is also the terminal state the N=2 escalation in Step 4 routes to. No exception (#11861): only a human removes it; while it is present, nothing here acts on it.
 - Issue title contains "DISCUSSION" or "RFC" (requires human input: escalate)
 - Issue mentions breaking changes without migration plan (revise)
 - Issue references external dependencies that need coordination (block, or escalate if a human must coordinate)
 
 ### When NOT to Even Claim (fresh `loom:evaluating`)
 
-Do not claim or evaluate an issue that already carries a fresh `loom:evaluating` label — a concurrent Champion pass (this process's own batch loop, a cron tick, or a role-runner tick on another host) is actively evaluating it. See "Claim (staleness-aware...)" above for the exact age check; skip and continue the batch rather than waiting. **The one exception (#6828)**: "Pass 0b: Stale `loom:evaluating` Claim Re-Scan" may *remove* the label first, when — and only when — the claim itself (not the proposal's content) has gone stale, per the same age check. Once the label is gone the issue is an ordinary candidate again for the normal Priority 2/3 discovery query; while a fresh claim is present, nothing here claims or evaluates it.
+Do not claim or evaluate an issue that already carries a fresh `loom:evaluating` label — a concurrent Champion pass is actively evaluating it. See "Claim (staleness-aware...)" above for the exact age check; skip and continue the batch rather than waiting. **The one exception (#6828)**: "Pass 0b: Stale `loom:evaluating` Claim Re-Scan" may *remove* the label first, when — and only when — the claim itself (not the proposal's content) has gone stale, per the same age check.
 
 ---
 

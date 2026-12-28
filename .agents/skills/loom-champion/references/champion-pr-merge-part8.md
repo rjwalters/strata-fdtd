@@ -6,7 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 8 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
+> **Part 8 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ## Held-PR Census (report every pass, #6720)
 
@@ -29,7 +29,7 @@ whose `loom:blocked` a human removed is released (precheck (e)) and merges
 next tick unless the `critical-files`, `mergeable`, `recency` and `ci-green` criteria block it; a critical-file one waits for the
 protected-merge safeguards, or for the operator when `forge grant-widening` finds a grant widening
 (`champion-critical-file-hold.md`, #9016, #16712); a ratification
-one is released when both trusted reviewer keys approve the current head, or when a trusted person posts the `clear the hold —` instruction
+one is released when the trusted keys pass the gate at the current head, or when a trusted person posts the `clear the hold —` instruction
 (`champion-ratification-hold.md`, #12992) — the label's absence never releases
 it, so `RELEASED` keys on its latest marker being
 `champion:ratification-release-respected` (a still-standing marker gets the
@@ -187,33 +187,21 @@ is that a *growing* pile shows up in the ordinary summary. Never state these
 numbers from memory or a previous pass — run the query in the pass you report
 it in.
 
-**This pile can masquerade as work starvation to the daemon's work finder
-(#4123 open-PR guard, distinct from #5715's CPU/load starvation brake).** Each
-held PR is still an *open* linked PR, so the guard correctly declines to
-re-dispatch its issue every tick — a growing `HELD_COUNT` is the
-operator-facing symptom of the backlog that shows up daemon-side as a run of
-`pr-open-skip` counts with little else moving. The fix in both views is the
-same: clear the operator holds (merge or close), not tune a dispatch knob. See
-daemon-reference.md's "`pr-open-skip` (open-PR dispatch guard, #4123)".
-
 ### Per-PR Digest (durable across passes, #6851)
 
 The aggregate line answers "how big is the pile", not "which PRs, and why"
-(#6848: a human found 19 held PRs by hand despite a growing count in every
-transcript). Extend the *same* pass (reusing `$HELD_JSON` from
-above — no second `gh pr list` call) into a **per-PR digest** (PR number, hold
-reason, `mergeable` status, base-staleness), persisted **durably across
-passes** under the same idempotency-marker convention already used for
-`champion:merge-risk-hold` / `champion:held-pr-conflict-notice` /
-`champion:stale-pr-notice` above: a single pinned tracking issue this pass
-**edits in place**, never a fresh comment or issue every tick. That tracking
-issue is **singleton state** — exactly one open digest per install, and the
-only actor that reads it is the one that can create a second one (#13876) —
-so Step 0 reconciles duplicates and Step 2 re-checks before creating; the
-Step 0 reconcile (closing Champion's own duplicate digest losers, nothing
-else) is the narrow, bookkeeping-only exception to Champion's close authority
-and does not widen `champion-issue-promo.md` Step 4's premise-false close
-gate.
+(#6848). Extend the *same* pass (reusing `$HELD_JSON` from above — no second
+`gh pr list` call) into a **per-PR digest** (PR number, hold reason,
+`mergeable` status, base-staleness), persisted **durably across passes** under
+the idempotency-marker convention already used for the hold, conflict and
+stale-PR notices above: a single pinned tracking issue this pass **edits in
+place**, never a fresh comment or issue every tick. That tracking issue is
+**singleton state** — exactly one open digest per install, and the only actor
+that reads it is the one that can create a second one (#13876) — so Step 0
+reconciles duplicates and Step 2 re-checks before creating; the Step 0
+reconcile (closing Champion's own duplicate digest losers, nothing else) is
+the narrow, bookkeeping-only exception to Champion's close authority and does
+not widen `champion-issue-promo.md` Step 4's premise-false close gate.
 
 **Step 0 — locate the existing digest issue and read its current body
 (#7020).** Step 1 below needs the *previous* pass's digest body to carry a

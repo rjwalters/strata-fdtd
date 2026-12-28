@@ -268,7 +268,7 @@ else
             "$2" "$TMP" > "$1/.claude/skills/repo/hooks/guard-destructive.sh"
         chmod +x "$1/.claude/skills/repo/hooks/guard-destructive.sh"
     }
-    run_dispatcher() { (cd "$CONSUMER/sub" && "${CLEAN_ENV[@]}" "$@" bash "$DISPATCHER" < "$TMP/bash.json" >/dev/null); }
+    run_dispatcher() { (cd "$CONSUMER/sub" && "${CLEAN_ENV[@]}" LOOM_GUARD_ENGINE=bash "$@" bash "$DISPATCHER" < "$TMP/bash.json" >/dev/null); }
     DISPATCHER="$CONSUMER/.loom/hooks/guard-destructive.sh"
 
     fake_canonical "$INSTALL" payload
@@ -349,7 +349,7 @@ if command -v jq >/dev/null 2>&1; then
     jq -n --arg c "$TMP/wt" '{tool_name:"Bash",tool_input:{command:"echo hi"},cwd:$c}' > "$TMP/wt-bash.json"
 
     : > "$TMP/canonical-calls"
-    (cd "$TMP/wt" && "${CLEAN_ENV[@]}" bash "$CONSUMER/.loom/hooks/guard-destructive.sh" < "$TMP/wt-bash.json" >/dev/null)
+    (cd "$TMP/wt" && "${CLEAN_ENV[@]}" LOOM_GUARD_ENGINE=bash bash "$CONSUMER/.loom/hooks/guard-destructive.sh" < "$TMP/wt-bash.json" >/dev/null)
     [[ "$(cat "$TMP/canonical-calls")" == consumer ]] \
         && pass "guard-destructive.sh in a linked worktree execs the main checkout's guard, not the planted one" \
         || fail "guard-destructive.sh used a planted worktree guard: '$(cat "$TMP/canonical-calls")'"

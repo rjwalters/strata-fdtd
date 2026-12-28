@@ -28,6 +28,9 @@
 #   bash defaults/scripts/tests/test-guard-hook-schema.sh
 
 set -uo pipefail
+# These cases test the bash guards; the Rust guard (#17242) would answer first.
+export LOOM_GUARD_ENGINE=bash
+unset REPO_GUARD_ENGINE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULTS_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"

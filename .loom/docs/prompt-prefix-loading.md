@@ -100,15 +100,14 @@ file's own "Load when" annotation:
 | `sweep-mode-c-lifecycle` | **Mode C only** | **0** | 2 |
 | `sweep-summary-output` | The run is settling | 12 | 0 |
 | `sweep-dry-run` | `--dry-run` present | 0 | 0 |
-| `sweep-examples` | Optional, never required | 0 | 0 |
 | `sweep-reference` | Look-up only | 0 | 0 |
 
 The two mutually-exclusive lifecycle files are the load-bearing rows: each is
 loaded in its own mode and **never** in the other. `sweep-dry-run` is 0
-because no sampled run passed `--dry-run`; `sweep-examples` and
-`sweep-reference` are 0 because nothing reached their trigger. Those three are
-consistent-but-weaker evidence (absence of a trigger, not a demonstrated
-gate); the mode-C/wave pair is the demonstrated one, in both directions.
+because no sampled run passed `--dry-run`, and `sweep-reference` is 0 because
+nothing reached its trigger. Those two are consistent-but-weaker evidence
+(absence of a trigger, not a demonstrated gate); the mode-C/wave pair is the
+demonstrated one, in both directions.
 
 ## 4. Where #8053's 201k came from
 

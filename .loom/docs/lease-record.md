@@ -876,6 +876,11 @@ only when an App-authored record like this names its session and runtime.
   `branch_creation` activity record, so a rebase or amend counts. An attended
   Doctor that pushes under a person's login (not the writer App) sees its own
   pushes as foreign; it runs with `LOOM_DOCTOR_PUSH_WINDOW_MINUTES=0`.
+  In a private-clone seat the guard uses the writer slug the host proved
+  against the exact token passed to the job (`LOOM_DISPATCHED_WRITER_SLUG`,
+  #17921). This identifies pushes only in the dispatched clone and its linked
+  worktrees. Without that proof the guard stands down on every recent push,
+  including one attributed to a locally configured writer.
   These are evidence beyond the PR's own lease list,
   so an unreadable closing-issue list or activity read proceeds. A fork head
   is not checked. A re-attach to the claimant's own live lease skips the

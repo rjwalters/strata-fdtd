@@ -376,6 +376,19 @@ cached on disk (`0600`, keyed by installation) and re-minted whenever fewer
 than 10 minutes of its lifetime remain, so a live daemon never has to wait on
 a fresh mint mid-tick.
 
+The writer token the daemon *publishes* is renewed earlier, once it has less
+than 52 minutes left (#17932). A private-clone seat job starts with the published
+token, so this gives a new job at least 45 minutes: 45, plus the 5-minute tick,
+plus 2 minutes of slack. That is about 6 mints an hour per owner
+and host: the daemon and `forge token --access write` mint under one lock, so
+they never each mint for the same owner. If renewal fails, the valid published
+token stays in use. When one owner has two published writer copies and the
+first is not known to have 45 minutes left, a job takes the other if its token
+can be read and does have 45. Each job logs what it started with:
+`GitHub token for <owner> at job start: <n> min left` (a token forwarded from
+the environment has an unknown life). While the job runs, the host renews it: see
+[private-session-dispatch.md](private-session-dispatch.md#renewing-a-jobs-github-token-17933).
+
 **Delivery mechanism (#4458).** Earlier releases exported the minted token as
 this process's own `GH_TOKEN` on every refresh — a `std::env::set_var` from a
 background task that recurred roughly every 5 minutes for the life of the

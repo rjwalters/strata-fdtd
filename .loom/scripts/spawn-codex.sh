@@ -1358,13 +1358,35 @@ fi
 if [[ "$HAS_PROMPT" == "true" && "${LOOM_2AM_REPLAY:-}" != "admit-v1" && -f "${_SCRIPT_DIR}/lib/expand-role-prompt.sh" ]]; then
     # shellcheck source=lib/expand-role-prompt.sh
     source "${_SCRIPT_DIR}/lib/expand-role-prompt.sh"
-    _codex_prof_role="$(loom_extract_prompt_role "$PROMPT")"
+    # A resume continues the role's session, so it resolves as that role does.
+    _codex_prof_prompt="$PROMPT"
+    [[ -z "${LOOM_RESUME_SESSION_ID:-}" || -z "${LOOM_ROLE:-}" ]] || _codex_prof_prompt="/loom:$LOOM_ROLE"
+    _codex_prof_role="$(loom_extract_prompt_role "$_codex_prof_prompt")"
     _codex_prof_req="$(loom_read_configured_prompt_profile "${WORKSPACE:-$(pwd)}" "$_codex_prof_role")"
-    _codex_prof_eff="$(loom_resolve_effective_prompt_profile "$_codex_prof_req" "codex" "${EFFECTIVE_MODEL:-${EXPLICIT_MODEL:-${LOOM_MODEL:-}}}" "$PROMPT" "${WORKSPACE:-$(pwd)}")"
+    _codex_prof_eff="$(loom_resolve_effective_prompt_profile "$_codex_prof_req" "codex" "${EFFECTIVE_MODEL:-${EXPLICIT_MODEL:-${LOOM_MODEL:-}}}" "$_codex_prof_prompt" "${WORKSPACE:-$(pwd)}")"
     if [[ "$_codex_prof_eff" == "minimal" ]]; then
-        PROMPT="$(loom_expand_role_prompt "$PROMPT" "${WORKSPACE:-$(pwd)}" "minimal")"
+        _codex_prof_text="$(loom_expand_role_prompt "$_codex_prof_prompt" "${WORKSPACE:-$(pwd)}" "minimal")"
+        # The short contract replaces the role's skill, so Codex is not offered
+        # the loom-* skills (#17934): `skills.config`, the counterpart of
+        # spawn-claude.sh's --disable-slash-commands.
+        if [[ "$_codex_prof_text" != "$_codex_prof_prompt" ]] && loom_prompt_has_minimal_contract "${WORKSPACE:-$(pwd)}" "$_codex_prof_prompt"; then
+            if [[ -n "${LOOM_PRIVATE_LEASE_FD:-}" || "${_posture_mode:-}" == "mode=private-clone" ]]; then
+                # The clone's own worker adds the option; an older image ignores this.
+                SESSION_EXTRA_ENV+=(--env LOOM_CODEX_ROLE_SKILLS=off)
+            else
+                # Merged with the caller's own skill rules, which Codex would
+                # otherwise lose. A daemon without the action keeps the skills.
+                # requires-daemon: expand-prompt optional   #17934 — see above.
+                _codex_skills=""
+                if _codex_skills_bin="$(_loom_expand_prompt_bin "${WORKSPACE:-$(pwd)}")"; then
+                    _codex_skills="$("$_codex_skills_bin" expand-prompt --workspace="${WORKSPACE:-$(pwd)}" codex-skills -- ${PASSTHROUGH_ARGS[@]+"${PASSTHROUGH_ARGS[@]}"} 2>/dev/null)" || _codex_skills=""
+                fi
+                [[ -z "$_codex_skills" ]] || CODEX_ARGS+=(-c "$_codex_skills")
+            fi
+        fi
+        [[ -n "${LOOM_RESUME_SESSION_ID:-}" ]] || PROMPT="$_codex_prof_text"
     fi
-    unset _codex_prof_role _codex_prof_req _codex_prof_eff
+    unset _codex_prof_prompt _codex_prof_role _codex_prof_req _codex_prof_eff _codex_prof_text _codex_skills _codex_skills_bin
 fi
 if [[ "$HAS_PROMPT" == "true" ]]; then
     # The replay selector admits one literal prompt, including strings that

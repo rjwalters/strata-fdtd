@@ -6,38 +6,7 @@
      and re-run the generator; CI (`loom-daemon generate-agent-skills
      --check`) fails if this file is stale. -->
 
-> **Part 4 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
-
-The Repo Skills reference guides (#17467) map through the same installer's own lines, which
-name no other `.agents/skills/repo*` destination:
-
-```text
-.claude/skills/repo/SKILL.md       <- skills/repo/SKILL.md
-.claude/skills/repo/references/X   <- skills/repo/references/X
-.agents/skills/repo/references/X   <- skills/repo/references/X
-```
-
-The lines are fenced rather than backticked in prose because a fresh Loom install ships none
-of these paths. Upstream has no `.agents/` tree: `install.sh` renders that one directory from
-the source of its `.claude` twin. Everything else it writes there it generates — the Codex
-entry points `.agents/skills/repo/SKILL.md` and `.agents/skills/repo-<verb>/SKILL.md`, and that
-surface's `install-metadata.json` — so no upstream blob can vouch for it: it holds as
-generated, not as a missing counterpart. A legacy `.agents/` mirror of the `.claude/` tree has
-no copy line and holds as unmapped. A guide is compared like any kept-set file, so one that
-differs from the tag holds on its bytes; one that is byte-identical holds as well, by the
-operator ruling on #17479 (2026-12-18): a new reference mapping may be waived only through a
-merge that enforces the base as well as the head, and until a merge does, such a bump keeps the
-protected review. The reason names the tag path the guide matched; cite it as is.
-
-A differing byte, a local-only file, a missing or unparsable tag, or any failed read gives
-`NOT ELIGIBLE` and the kept-set hold applies exactly as before. A non-resync PR never matches.
-
-Champion reports `tag vX.Y.Z not found upstream` when the release source returns a complete
-list of matching refs that omits the exact tag (#17470). This includes an empty list and a list
-containing only longer tag names with the same prefix. A shed reader (`loom-shed`), a refused
-credential, a transport failure, or an incomplete or malformed listing produces
-`tag vX.Y.Z lookup unresolved upstream` with a sanitized failure summary,
-such as `HTTP 503` or `incomplete response (more pages)`. Both outcomes hold the PR.
+> **Part 4 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
 ```bash
 # resync_waiver_eval: sets RESYNC_WAIVER_RESULT (ELIGIBLE|NOT ELIGIBLE), RESYNC_WAIVER_TAG,
@@ -86,34 +55,27 @@ quote raw stderr, response details or local diagnostics in the consumer PR.
 
 **Vetted CI-workflow change (#12677, operator ruling 2026-10-17).** A change
 to a CI workflow is not red on blast radius *because it is a workflow* when
-`ci_workflow_blast_eval` returns `WF_BLAST=green`:
+`ci_workflow_blast_eval` returns `WF_BLAST=green`. The check is mechanical and
+fails closed; it requires all of:
 
 - no changed or renamed workflow file is in the kept set;
 - every changed workflow file, read in full at the PR head SHA with whole-line
   YAML comments dropped, matches none of `PRIVILEGED_CONTENT_PATTERNS` (#12988):
   classification is by capability, never by file name, so `ci.yml` with a
   `secrets.CLOUDFLARE_API_TOKEN` deploy step is red for any edit and an offline
-  `claude-bot-deploy-plan.yml` is not. This check uses the list below.
-  Each standing-authorization class reads its regexes from its own
-  `privilegedContentPatterns` configuration (#12954).
-  Secret use is classified structurally (#14915), not by line regex: a
-  `secrets` context inside an evaluated `${{ … }}` expression other than
-  `secrets.GITHUB_TOKEN`, or a `secrets: inherit` key, holds — while an
-  existing `deploy_secrets.py` path filter, a `secrets.sh tests` step name or
-  a comment naming either is literal text and clears;
-- every workflow file has a non-empty patch, and no added or removed workflow
-  line matches, case-insensitively, the words `secrets`, `id-token`,
-  `pull_request_target`, `workflow_run`, `github.token`, `GITHUB_TOKEN`; and
-  `permissions` is judged by direction (#13291): an *added* bare `permissions:`
-  or `permissions: {}` header reads green (its children are checked against
-  `PRIVILEGED_CONTENT_PATTERNS`, so `contents: read` passes while any `write`,
-  `write-all` or `id-token` child is red), but any *removed* line naming
-  `permissions`, and any other added shape (`read-all`, a flow map, a quoted
-  key, a comment) stays red; and no *added* `run:` or `uses:` line (YAML comments ignored)
-  names publish, release, deploy or merge, which is a new release step;
-- the PR carries `loom:pr` (the `judge-approval` criterion has already checked that the approval
-  is for this head) and CI is green right now, with at least one passing
-  check and none pending, failing or cancelled.
+  `claude-bot-deploy-plan.yml` is not. Secret use is classified structurally
+  (#14915), not by line regex: a `secrets` context inside an evaluated
+  `${{ … }}` expression other than `secrets.GITHUB_TOKEN`, or a `secrets:
+  inherit` key, holds, while literal text clears;
+- every workflow file has a non-empty patch; no added or removed workflow
+  line names, case-insensitively, `secrets`, `id-token`, `pull_request_target`,
+  `workflow_run`, `github.token` or `GITHUB_TOKEN`; `permissions` is judged by
+  direction (#13291: an added bare `permissions:` or `permissions: {}` header
+  is green, anything else is red); and no added `run:` or `uses:` line names
+  publish, release, deploy or merge;
+- the PR carries `loom:pr` (the `judge-approval` criterion has already checked
+  that the approval is for this head) and CI is green right now, with at least
+  one passing check and none pending, failing or cancelled.
 
 The rest of the PR is still judged on all four axes as usual. `WF_BLAST=red`
 keeps the "CI workflows" entry red, and the rationale names `WF_BLAST_REASON`;
@@ -423,13 +385,10 @@ fi
 
 Axis scoring is a judgment call, so it is **not deterministic across ticks**: the
 same diff read by a later Champion pass can score green where an earlier pass
-scored red. Before this rule existed, that alone was enough to merge — the hold
-carried no state, so the later pass never knew a hold existed, and the
-idempotency guard (which correctly suppresses *repeat hold* comments) meant the
-reversal produced no comment either. On PR #4700 (2026-07-31) a documented hold
-on two red axes was followed ~7h later by a merge with **no** `loom:auto-merge-ok`
-label and **no** comment of any kind: the last comment on the PR is still the
-hold notice. A hold that can silently evaporate is not a hold.
+scored red. A later pass that carries no state does not even know a hold
+exists, and the idempotency guard (which correctly suppresses *repeat hold*
+comments) leaves the reversal with no comment either. A hold that can silently
+evaporate is not a hold.
 
 **The rule**: once `<!-- champion:merge-risk-hold -->` is on a PR, that hold
 **binds every later tick** until a *durable, externally-observable* release

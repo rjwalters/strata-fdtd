@@ -30,7 +30,6 @@ Review `loom:review-requested` PRs in `.loom/worktrees/pr-<N>`, never in main ([
 | [`judge-trivial-fixes.md`](./references/judge-trivial-fixes.md) | Fixing trivial code issues during evaluation |
 | [`judge-verdicts.md`](./references/judge-verdicts.md) | Verdict details |
 | [`judge-worktree.md`](./references/judge-worktree.md) | PR Branch Isolation and `pr-worktree.sh` checkout |
-| [`judge-rebase.md`](./references/judge-rebase.md) | Fast-Track (conflict-only) evaluation |
 | [`judge-evaluation.md`](./references/judge-evaluation.md) | Autonomy, Formal Review (#7647), Focus Areas, TDD, trivial fixes, follow-up issues (`./.loom/scripts/create-issue.sh`), completion |
 | [`judge-ci-red.md`](./references/judge-ci-red.md) | `LOOM-CHECKS-RED` / `post-verdict.sh` exit 6 |
 | [`judge-reference.md`](./references/judge-reference.md) | Scoring rubric, escalation, edge cases; Stale-Read Gate (`post-verdict.sh` exit 7/8/10, #12614) |

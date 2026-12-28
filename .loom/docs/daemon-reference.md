@@ -2455,7 +2455,10 @@ retire files: `resync-installed.sh`'s `remove_retired_files`, which deletes a
 path when `defaults/.loom-retired.list` names it, and `retire_agent_skills`
 (#12507), which derives retired `.agents/skills/loom-<name>/SKILL.md` mirrors
 from the `<!-- loom-managed-skill -->` ownership marker without listing them in
-`defaults/.loom-retired.list` (#16670). For a listed payload path, the proof
+`defaults/.loom-retired.list` (#16670). Since #17871 that pass also derives a
+retired `references/` page of a skill that still ships, by the same marker;
+the proof admits only the `SKILL.md` shape below, so a PR that removes such a
+page is handed to the ordinary lane. For a listed payload path, the proof
 requires an entry in `defaults/.loom-retired.list` **at the tag** that resolves to
 the exact installed destination (for example,
 `commands/loom/<f>` maps to `.claude/commands/loom/<f>`), a complete Git tree
@@ -5377,8 +5380,8 @@ Two same-repo issues that edit the same files and build in parallel cost a
 Doctor rebase cycle as soon as the first PR merges. The step tick (#17750) therefore
 defers a **Builder step** whose Curator `## Affected Files` paths intersect the
 surface already **occupied** in its repo: Builders the tick started earlier, plus
-items already in flight — `loom:building` issues and this host's and the peers'
-live claims — whose listing row carries a body. It is checked once the step is
+the items this host holds a live claim on (a running step or sweep) whose
+listing row carries a body. It is checked once the step is
 drawn, before its spawn, so a deferral only ever names a candidate the tick would
 have started, and it is work-conserving: it is no pass and none of the slot's
 draws, so the slot draws the next candidate. A Builder that started (it runs, or
@@ -5395,10 +5398,10 @@ config.
 - **Scheduling signal only**: no label, hold, stacking edge or extra forge read.
   No priority is exempt (#11508); a verified red-main fix is never deferred
   but still occupies.
-- **v1 limitation**: an in-flight issue absent from the `loom:issue` listing
-  (the usual case once it flips to `loom:building`) is not seen, so the gate
-  mainly separates same-tick admissions; the reactive Doctor rebase stays the
-  backstop.
+- **The `loom:building` label alone does not occupy** (#17938): an issue keeps
+  it for as long as its PR is open, so an idle PR would hold its files for
+  weeks. An open PR with no live claim, and a Builder running on another host,
+  are not seen; the reactive Doctor rebase stays the backstop.
 
 #### Why there is no CPU term in admission (#4512)
 
@@ -16019,6 +16022,23 @@ ID. The reaper releases the lock when a child dies; `cancel_sweep`
 releases it explicitly. On daemon startup, `SweepRegistry::reconstruct`
 admits live-lock owners back into the registry and drops stale locks
 whose owner PID is dead.
+
+### Per-PR verdict lock (`forge verdict-lock`, #10581, #17921)
+
+`post-verdict.sh` and `forge doctor-handback` serialize on one directory per
+PR, `mkdir`-acquired and reaped 300 s after a holder that never released.
+The root is `LOOM_VERDICT_LOCK_DIR`, else `~/.loom/locks/post-verdict`, and
+the lock's domain is wherever that path is writable: a host, or one session
+container (each has its own home or volume). A root that cannot be created at
+all — a read-only home — is refused at once as `lock unavailable`, never
+reported as contention and never relocated, because a private fallback would
+let two verdict writers run at once on one PR (#14617). A private-clone seat
+runs `--read-only`, so its launcher sets
+`LOOM_VERDICT_LOCK_DIR=/workspace/cache/verdict-locks` at container create:
+on the seat's cache volume, so the seat is the lock domain and every process
+of its one admitted job — a Judge's `post-verdict.sh`, a Doctor's hand-back —
+resolves the same path. A seat created before that pin keeps the refusal
+until it is recreated.
 
 ### Live-claim guard (#4556)
 
