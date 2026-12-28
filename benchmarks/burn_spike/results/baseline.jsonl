@@ -1,0 +1,9 @@
+{"impl": "numpy", "grid": "50", "variant": "-", "ms_per_step": 3.342108, "mcells_per_s": 37.402}
+{"impl": "torch-cpu", "grid": "50", "variant": "-", "ms_per_step": 2.862391, "mcells_per_s": 43.67}
+{"impl": "native", "grid": "50", "variant": "-", "ms_per_step": 0.19306, "mcells_per_s": 647.466}
+{"impl": "numpy", "grid": "100", "variant": "-", "ms_per_step": 24.463536, "mcells_per_s": 40.877}
+{"impl": "torch-cpu", "grid": "100", "variant": "-", "ms_per_step": 17.662007, "mcells_per_s": 56.619}
+{"impl": "native", "grid": "100", "variant": "-", "ms_per_step": 1.485588, "mcells_per_s": 673.134}
+{"impl": "numpy", "grid": "200", "variant": "-", "ms_per_step": 151.390338, "mcells_per_s": 52.844}
+{"impl": "torch-cpu", "grid": "200", "variant": "-", "ms_per_step": 157.744464, "mcells_per_s": 50.715}
+{"impl": "native", "grid": "200", "variant": "-", "ms_per_step": 15.630176, "mcells_per_s": 511.83}

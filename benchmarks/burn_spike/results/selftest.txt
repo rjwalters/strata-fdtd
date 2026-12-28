@@ -1,0 +1,63 @@
+# burn-spike selftest (ndarray): Burn vs scalar reference
+reference | 13x7x9 | steps 10 | sum(p)=-3.722726466e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+burn mirror | 13x7x9 | steps 10 | sum(p)=-3.722726411e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+PASS | 13x7x9 | mirror | steps 10 | max rel err 4.207e-7 (field scale 7.889e-1)
+burn minimal | 13x7x9 | steps 10 | sum(p)=-3.722726411e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+PASS | 13x7x9 | minimal | steps 10 | max rel err 4.207e-7 (field scale 7.889e-1)
+burn padded | 13x7x9 | steps 10 | sum(p)=-3.722726466e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+PASS | 13x7x9 | padded | steps 10 | max rel err 0.000e0 (field scale 7.889e-1)
+reference | 8 | steps 10 | sum(p)=-2.309090348e1 | max|p|=5.564163923e-1 | max|vx|=1.210252289e-3
+burn mirror | 8 | steps 10 | sum(p)=-2.309090440e1 | max|p|=5.564164519e-1 | max|vx|=1.210252289e-3
+PASS | 8 | mirror | steps 10 | max rel err 3.959e-7 (field scale 5.564e-1)
+burn minimal | 8 | steps 10 | sum(p)=-2.309090440e1 | max|p|=5.564164519e-1 | max|vx|=1.210252289e-3
+PASS | 8 | minimal | steps 10 | max rel err 3.959e-7 (field scale 5.564e-1)
+burn padded | 8 | steps 10 | sum(p)=-2.309090348e1 | max|p|=5.564163923e-1 | max|vx|=1.210252289e-3
+PASS | 8 | padded | steps 10 | max rel err 0.000e0 (field scale 5.564e-1)
+reference | 32 | steps 10 | sum(p)=-1.489908834e3 | max|p|=6.306444407e-1 | max|vx|=8.834213950e-4
+burn mirror | 32 | steps 10 | sum(p)=-1.489908983e3 | max|p|=6.306443810e-1 | max|vx|=8.834213368e-4
+PASS | 32 | mirror | steps 10 | max rel err 4.190e-7 (field scale 6.306e-1)
+burn minimal | 32 | steps 10 | sum(p)=-1.489908983e3 | max|p|=6.306443810e-1 | max|vx|=8.834213368e-4
+PASS | 32 | minimal | steps 10 | max rel err 4.190e-7 (field scale 6.306e-1)
+burn padded | 32 | steps 10 | sum(p)=-1.489908834e3 | max|p|=6.306444407e-1 | max|vx|=8.834213950e-4
+PASS | 32 | padded | steps 10 | max rel err 0.000e0 (field scale 6.306e-1)
+reference | 48 | steps 10 | sum(p)=-5.027271977e3 | max|p|=6.306443214e-1 | max|vx|=9.086085483e-4
+burn mirror | 48 | steps 10 | sum(p)=-5.027272718e3 | max|p|=6.306442618e-1 | max|vx|=9.086084901e-4
+PASS | 48 | mirror | steps 10 | max rel err 4.500e-7 (field scale 6.306e-1)
+burn minimal | 48 | steps 10 | sum(p)=-5.027272718e3 | max|p|=6.306442618e-1 | max|vx|=9.086084901e-4
+PASS | 48 | minimal | steps 10 | max rel err 4.500e-7 (field scale 6.306e-1)
+burn padded | 48 | steps 10 | sum(p)=-5.027271977e3 | max|p|=6.306443214e-1 | max|vx|=9.086085483e-4
+PASS | 48 | padded | steps 10 | max rel err 0.000e0 (field scale 6.306e-1)
+
+# burn-spike selftest (wgpu, lavapipe): Burn vs scalar reference
+reference | 13x7x9 | steps 10 | sum(p)=-3.722726466e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+burn mirror | 13x7x9 | steps 10 | sum(p)=-3.722726411e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+PASS | 13x7x9 | mirror | steps 10 | max rel err 4.207e-7 (field scale 7.889e-1)
+burn minimal | 13x7x9 | steps 10 | sum(p)=-3.722726411e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+PASS | 13x7x9 | minimal | steps 10 | max rel err 4.207e-7 (field scale 7.889e-1)
+burn padded | 13x7x9 | steps 10 | sum(p)=-3.722726466e1 | max|p|=7.888967991e-1 | max|vx|=8.022098336e-4
+PASS | 13x7x9 | padded | steps 10 | max rel err 0.000e0 (field scale 7.889e-1)
+reference | 8 | steps 10 | sum(p)=-2.309090348e1 | max|p|=5.564163923e-1 | max|vx|=1.210252289e-3
+burn mirror | 8 | steps 10 | sum(p)=-2.309090440e1 | max|p|=5.564164519e-1 | max|vx|=1.210252289e-3
+PASS | 8 | mirror | steps 10 | max rel err 3.959e-7 (field scale 5.564e-1)
+burn minimal | 8 | steps 10 | sum(p)=-2.309090440e1 | max|p|=5.564164519e-1 | max|vx|=1.210252289e-3
+PASS | 8 | minimal | steps 10 | max rel err 3.959e-7 (field scale 5.564e-1)
+burn padded | 8 | steps 10 | sum(p)=-2.309090348e1 | max|p|=5.564163923e-1 | max|vx|=1.210252289e-3
+PASS | 8 | padded | steps 10 | max rel err 0.000e0 (field scale 5.564e-1)
+reference | 32 | steps 10 | sum(p)=-1.489908834e3 | max|p|=6.306444407e-1 | max|vx|=8.834213950e-4
+burn mirror | 32 | steps 10 | sum(p)=-1.489908983e3 | max|p|=6.306443810e-1 | max|vx|=8.834213368e-4
+PASS | 32 | mirror | steps 10 | max rel err 4.190e-7 (field scale 6.306e-1)
+burn minimal | 32 | steps 10 | sum(p)=-1.489908983e3 | max|p|=6.306443810e-1 | max|vx|=8.834213368e-4
+PASS | 32 | minimal | steps 10 | max rel err 4.190e-7 (field scale 6.306e-1)
+burn padded | 32 | steps 10 | sum(p)=-1.489908834e3 | max|p|=6.306444407e-1 | max|vx|=8.834213950e-4
+PASS | 32 | padded | steps 10 | max rel err 0.000e0 (field scale 6.306e-1)
+reference | 48 | steps 10 | sum(p)=-5.027271977e3 | max|p|=6.306443214e-1 | max|vx|=9.086085483e-4
+burn mirror | 48 | steps 10 | sum(p)=-5.027272718e3 | max|p|=6.306442618e-1 | max|vx|=9.086084901e-4
+PASS | 48 | mirror | steps 10 | max rel err 4.500e-7 (field scale 6.306e-1)
+burn minimal | 48 | steps 10 | sum(p)=-5.027272718e3 | max|p|=6.306442618e-1 | max|vx|=9.086084901e-4
+PASS | 48 | minimal | steps 10 | max rel err 4.500e-7 (field scale 6.306e-1)
+burn padded | 48 | steps 10 | sum(p)=-5.027271977e3 | max|p|=6.306443214e-1 | max|vx|=9.086085483e-4
+PASS | 48 | padded | steps 10 | max rel err 0.000e0 (field scale 6.306e-1)
+
+# baseline.py --checksum: native C++ kernels on the same field
+native | 32 | steps 10 | sum(p)=-1.489908697e+03 | max|p|=6.306444407e-01 | max|vx|=8.834213950e-04
+native | 48 | steps 10 | sum(p)=-5.027271422e+03 | max|p|=6.306443214e-01 | max|vx|=9.086084901e-04

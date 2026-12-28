@@ -1,0 +1,37 @@
+# Thread scaling at 100^3 (10 steps, best of 5): does the backend use more cores?
+## threads=1
+| backend | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| ndarray | 100 | padded | 55.356 | 18.1 |
+| impl | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| torch-cpu | 100 | - | 18.301 | 54.6 |
+| native | 100 | - | 2.362 | 423.3 |
+## threads=2
+| backend | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| ndarray | 100 | padded | 49.715 | 20.1 |
+| impl | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| torch-cpu | 100 | - | 13.754 | 72.7 |
+| native | 100 | - | 1.304 | 767.0 |
+## threads=4
+| backend | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| ndarray | 100 | padded | 47.729 | 21.0 |
+| impl | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| torch-cpu | 100 | - | 11.514 | 86.8 |
+| native | 100 | - | 1.085 | 922.0 |
+
+# Fixed per-step overhead at 8^3 (200 steps): dispatch cost with the grid out of the picture
+| backend | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| ndarray | 8 | mirror | 0.052 | 9.9 |
+| ndarray | 8 | minimal | 0.046 | 11.1 |
+| ndarray | 8 | padded | 0.028 | 18.0 |
+| impl | grid | variant | ms/step | Mcells/s |
+|---|---|---|---:|---:|
+| numpy | 8 | - | 0.044 | 11.6 |
+| torch-cpu | 8 | - | 0.154 | 3.3 |
+| native | 8 | - | 0.021 | 24.6 |
