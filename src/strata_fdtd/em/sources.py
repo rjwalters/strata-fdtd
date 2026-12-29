@@ -333,7 +333,10 @@ class PlaneWave:
         low, high = self._faces[self._axis]
         depth = _INCIDENT_PML["depth"]
         grid = type(solver)(
-            (2 * depth + high - low + 4, 1, 1), solver.dx, background=solver.background
+            (2 * depth + high - low + 4, 1, 1),
+            solver.dx,
+            background=solver.background,
+            backend="native" if solver.using_native else "python",
         )
         grid._dt = solver.dt  # no larger than the 1D limit
         grid._set_coefficients()

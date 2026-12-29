@@ -101,6 +101,7 @@ S
 cat >"$WORK/bin/git" <<S
 #!/usr/bin/env bash
 [ "\$*" = "rev-parse --git-common-dir" ] && echo "$WORK/gitdir"
+[ "\$*" = "rev-parse --path-format=absolute --git-common-dir" ] && echo "$WORK/gitdir"
 exit 0
 S
 cat >"$WORK/bin/gh_read" <<'S'

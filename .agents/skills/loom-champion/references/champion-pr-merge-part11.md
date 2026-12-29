@@ -535,6 +535,10 @@ Evaluate `loom-daemon pr-queue --role champion` rows in order (`.loom/docs/pr-pl
 
 After each completed/skipped PR, refresh the queue and take the next unvisited row; keep a per-pass visited set. Continue past individual merge failures.
 
+If "0. PR facts" returns nonzero, record the skip and visit the next row.
+In a shell loop, call it with `read_pr_facts || continue` after marking the
+current PR visited.
+
 **Congestion signal, report-only.** At the start of the pass, run
 `loom-daemon forge pr-congestion` from the repo root and copy its verdict
 line into the pass summary — measurement only, never a merge-order input.

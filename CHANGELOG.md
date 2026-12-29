@@ -11,8 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `strata_fdtd.em`: a Yee-grid solver for Maxwell's equations in 1D, 2D and 3D (`EMFDTDSolver`) with a convolutional PML for EM,
   current sheet and dipole sources, and dielectric, conducting, Debye and Lorentz media built from the acoustic pole expansion;
   `examples/em/plane_wave_1d.py` and `examples/em/dielectric_slab.py` check it against the analytic plane wave and Fresnel's formulas
-- `strata_fdtd.em.PlaneWave`: a total-field/scattered-field plane wave along a grid axis in 1D, 2D and 3D, and
-  `cylinder_scattering`, the analytic series `examples/em/cylinder_scattering.py` compares it with
+- Compiled C++ curl updates for `EMFDTDSolver`, selected with `backend="auto"` (default), `"native"` or `"python"`;
+  the absorbing layer and pole updates remain NumPy. `benchmarks/em_throughput.py` measures both
+- `strata_fdtd.em.PlaneWave` launches a total-field/scattered-field plane wave along a grid axis in 1D, 2D and 3D.
+  `examples/em/cylinder_scattering.py` compares the simulated scattering with the analytic series from `cylinder_scattering`.
 - `TriangleMesh` (STL files and `manifold3d` solids) and `voxelize_solids`
 - `FDTDSolver.run(steps=...)` as an alternative to `duration`
 - CUDA as well as Apple GPU support in `GPUFDTDSolver`

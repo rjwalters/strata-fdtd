@@ -38,6 +38,57 @@ cell's permittivity with its neighbour's permeability. A grid that is a single
 cell on every axis is refused. Set material regions before stepping (or after
 `reset()`).
 
+## Backends
+
+```python
+solver = EMFDTDSolver(shape=(200, 200, 200), resolution=1e-3, backend="native")
+```
+
+`backend` takes the names the acoustic solver uses: `"native"` for the compiled
+C++ kernels (`ImportError` if they are not installed), `"python"` for NumPy, and
+`"auto"` (the default) for the kernels when installed and NumPy otherwise. There
+is no GPU backend. `solver.using_native` says which one is in use.
+
+The kernels do the curl updates of both fields, with per-cell permittivity and
+permeability. The absorbing layer and the pole updates (dispersion and
+conductivity) are NumPy on both backends. `OMP_NUM_THREADS` or
+`strata_fdtd.core.solver.set_native_num_threads` sets the thread count; grids of
+up to 32768 cells, and the curl of any 1D grid, stay on one thread.
+
+`tests/test_em_backends.py` asserts that the two backends agree to within 1e-12
+of the largest value of each of `E`, `H` and `D` after 60 steps, in 1D, both 2D
+polarisations and 3D, with dielectric, magnetic, conducting and dispersive
+media, with and without the absorbing layer. The x86-64 build gives identical
+results; a compiler that fuses multiplications with additions may differ in the
+last bits.
+
+### Throughput
+
+Million cell updates per second on cubic grids, with the conducting walls alone
+and with a 10-cell absorbing layer on every face:
+
+| Cells per side | Boundaries | NumPy | Native, 1 thread | Native, 2 threads |
+|---|---|---|---|---|
+| 50 | walls | 17 | 114 | 222 |
+| 50 | layer | 10 | 21 | 23 |
+| 100 | walls | 12 | 58 | 129 |
+| 100 | layer | 10 | 18 | 28 |
+| 200 | walls | 10 | 43 | 84 |
+| 200 | layer | 9 | 21 | 33 |
+
+Measured on an Intel Xeon Platinum 8488C virtual machine (16 vCPUs on 8 cores)
+with g++ 13.3 and NumPy 2.6, using
+
+```bash
+OMP_NUM_THREADS=1 python benchmarks/em_throughput.py --sizes 50 100 200
+OMP_NUM_THREADS=2 python benchmarks/em_throughput.py --sizes 50 100 200
+```
+
+The machine was shared with other jobs (one-minute load average about 2 to 8 at
+the start and end of the runs), so take the figures as rough; more than two
+threads were not measured. The NumPy column is
+from the one-thread run.
+
 ## Sources
 
 A current source adds an electric current density `J` to the displacement
@@ -86,7 +137,7 @@ solver.add_source(PlaneWave("z", "+x", box, GaussianPulse(10e9, bandwidth=10e9))
   scatterers, substrates and layers that cross the surface are refused. Any
   background works, dispersive and conducting ones included.
 
-The incident field comes from a private 1D grid with the same cell size,
+The incident field comes from a private 1D grid with the same backend, cell size,
 timestep and background, so it has exactly the numerical dispersion of the main
 grid: in an empty grid the field outside the box is rounding error (about 300
 dB below the incident peak with float64). That 1D grid ends in its own 40-cell
@@ -142,7 +193,7 @@ indices or wavenumbers and hold only between media of equal permeability.
 
 ## Checks in the test suite
 
-`tests/test_em.py` verifies: the CFL timestep for 1D, 2D and 3D; a plane wave
+`tests/test_em.py` runs on both backends and verifies: the CFL timestep for 1D, 2D and 3D; a plane wave
 as the source waveform at `c` with `E / H = 377 ohm`; PML absorption below
 -60 dB in 1D and 2D; Fresnel coefficients of a dielectric half-space against
 both Fresnel's formula and the exact scheme; the Airy formula for slabs in 1D
@@ -162,8 +213,8 @@ at twelve points and three frequencies; it falls from about 14% to 4% (TM) and
 ## Limits
 
 - Uniform grids and SI units; float64 arrays, about twelve of grid size.
-- Pure NumPy, so 3D grids of a few tens of cells per side run in seconds per
-  thousand steps; 1D and 2D problems are fast.
+- The absorbing layer and the poles are not compiled yet. With the layer the
+  kernels are only about two to three times as fast as NumPy (table above).
 - `PlaneWave` travels along a grid axis only; oblique incidence is not
   supported.
 - The scattering check is the 2D cylinder. There is no 3D sphere (Mie)

@@ -2654,8 +2654,9 @@ RETIRED_AGENT_SKILL_PATHS=()
 #                          <reason>
 #   The one removal retire_agent_skills() makes, shared by a retired SKILL.md
 #   and a retired file beside it: the caller has already proven the three
-#   ownership facts (under `loom-*/`, no shipped counterpart, marker in the
-#   installed file). Here the .loom/resync-ignore pin is honored, then the file
+#   ownership facts (under `loom-*/`, no shipped counterpart, and the marker
+#   as a whole line where the generator writes it in the installed file).
+#   Here the .loom/resync-ignore pin is honored, then the file
 #   is removed -- or, under --dry-run, only reported. Either way its path is
 #   recorded for the manifest prune (#15475, #15478) and, on a real removal, for
 #   the dirt classifier (#15519). Returns 0 when the file is gone or its removal
@@ -2693,19 +2694,55 @@ retire_agent_skill_file() {
     return 1
 }
 
+# agent_skill_is_generated <path within its skill dir>  (stdin: a file's bytes)
+#   Succeed only when the bytes have the shape the generator writes, which is
+#   what proves an installed file Loom's before it is removed (#17962): the
+#   marker is a WHOLE LINE where the generator puts it -- line 1 of a page
+#   (any file under a skill dir that is not the dir's own SKILL.md), and the first line
+#   after the closed frontmatter of a SKILL.md (`---` on line 1, closing on
+#   the next `---` line). A file that only quotes the marker, in a fence or
+#   mid-line, is the consumer's. One trailing CR ends a line, so a CRLF
+#   checkout of a generated file still qualifies; nothing else is trimmed,
+#   and a SKILL.md with a bare marker on line 1 or an unclosed `---` is not
+#   generated: the generator writes neither. A final line needs no LF. NUL,
+#   which awk may treat as the end of a line (turning UTF-16 text into the
+#   marker), is mapped to a byte that matches nothing. awk, not `read`, so a
+#   very long line costs linear time; it consumes all of stdin, so a
+#   `git cat-file` producer never dies of SIGPIPE, and its comparisons ignore
+#   the caller's `nocasematch`. Read from stdin, so a Git blob can be judged
+#   without a checkout; a caller redirects the file in with stderr silenced
+#   first, which makes an unreadable file a quiet failure.
+#   land-resync-commit.sh and the Doctor/Judge resync classifier carry this
+#   rule too: none of them may retire on less.
+agent_skill_is_generated() {
+    local page=1
+    [ "$1" = SKILL.md ] && page=0
+    LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v page="$page" -v marker="$AGENT_SKILL_MARKER" '
+        done { next }
+        { sub(/\r$/, "") }
+        page { found = ($0 == marker); done = 1; next }
+        NR == 1 { done = ($0 != "---"); next }
+        closed { found = ($0 == marker); done = 1; next }
+        $0 == "---" { closed = 1 }
+        END { exit !found }
+    '
+}
+
 # retire_agent_skills: delete-side counterpart of resync_agent_skills() (#12507),
 # matching native stage_skills() (loom-daemon/src/init/payload/surfaces.rs).
 # The walk above only visits skills defaults/ ships today, so an installed
 # `loom-<name>/SKILL.md` whose source was removed would stay discoverable
 # forever. The retired set is derived (installed minus shipped), not listed in
-# .loom-retired.list, because ownership has to be proven by the marker.
+# .loom-retired.list, because ownership has to be proven: by the marker as a
+# whole line where the generator writes it (agent_skill_is_generated, #17962),
+# never by its mere presence.
 #
 # Two removals, one rule -- a generated file Loom no longer ships:
 #
-#   * a regular-file (non-symlink) SKILL.md that carries $AGENT_SKILL_MARKER,
+#   * a regular-file (non-symlink) SKILL.md proven generated,
 #     in a `loom-*` dir with no source counterpart (#12507); the dir is then
 #     `rmdir`ed if now empty (never rm -r);
-#   * any OTHER regular file under a `loom-*` dir that carries the marker and
+#   * any OTHER regular file under a `loom-*` dir that is proven generated and
 #     has no shipped or tracked counterpart at the same relative path (#17871)
 #     -- a `references/` page whose source sub-document left the command tree while
 #     the skill itself still ships. A skill dir that still ships is not skipped
@@ -2713,7 +2750,7 @@ retire_agent_skill_file() {
 #     go with the file.
 #
 # Either way a .loom/resync-ignore pin keeps the file. Nothing happens unless
-# the shipped set includes at least one marker-carrying loom-*/SKILL.md. For
+# the shipped set includes at least one generated `loom-*/SKILL.md`. For
 # Git sources only the tracked set establishes absence, including when a
 # current skill or page is missing from a sparse working tree. Every path removed is
 # recorded in RETIRED_AGENT_SKILL_PATHS (#15475) so the manifest prune can drop
@@ -2728,9 +2765,9 @@ retire_agent_skills() {
 
     local s rel valid=0
     for rel in ${SHIPPED_AGENT_SKILL_PATHS[@]+"${SHIPPED_AGENT_SKILL_PATHS[@]}"}; do
-        [[ "$rel" == loom-*/* && "${rel#*/}" == SKILL.md ]] || continue
+        [ "${rel#loom-}" != "$rel" ] && [ "${rel#*/}" = SKILL.md ] || continue
         s="$src_dir/$rel"
-        if [[ -f "$s" && -r "$s" ]] && grep -qF "$AGENT_SKILL_MARKER" "$s" 2>/dev/null; then
+        if [[ -f "$s" && -r "$s" ]] && agent_skill_is_generated SKILL.md < "$s"; then
             valid=1
             break
         fi
@@ -2751,12 +2788,22 @@ retire_agent_skills() {
         # so neither a linked file nor a file under a linked directory is ever
         # a candidate. Before the SKILL.md pass, so a retired skill's last
         # reference goes before the `rmdir` of its dir.
+        dst=
         while IFS= read -r -d '' f; do
             rel="${f#"$dst_dir/"}"
+            # Use the name from the directory walk. A lookup of "$d/SKILL.md"
+            # can also resolve "skill.md" on a case-insensitive filesystem.
+            if [ "$rel" = "$name/SKILL.md" ]; then
+                dst="$f"
+                continue
+            fi
+            # A nested file of that name is kept: land-resync-commit.sh and
+            # the resync waiver and classifier vouch for no such removal.
+            [ "${f##*/}" = SKILL.md ] && continue
             agent_skill_is_shipped "$rel" && continue
             # Tracked but not on disk (sparse checkout) is not absent.
             agent_skill_is_tracked "$rel" && continue
-            grep -qF "$AGENT_SKILL_MARKER" "$f" 2>/dev/null || continue
+            agent_skill_is_generated "${rel#*/}" 2>/dev/null < "$f" || continue
             retire_agent_skill_file "$f" "$rel" "retired generated skill file, #17871" || continue
             # Up to, never including, the skill dir: a skill that still ships
             # keeps its directory.
@@ -2766,12 +2813,11 @@ retire_agent_skills() {
                 rmdir "$p" 2>/dev/null || break
                 p="$(dirname "$p")"
             done
-        done < <(find "$d" -type f ! -name SKILL.md -print0 2>/dev/null | sort -z)
+        done < <(find "$d" -type f -print0 2>/dev/null | sort -z)
 
         agent_skill_source_contains "$src_dir" "$name" && continue
-        dst="$d/SKILL.md"
-        [[ -f "$dst" && ! -L "$dst" ]] || continue
-        grep -qF "$AGENT_SKILL_MARKER" "$dst" 2>/dev/null || continue
+        [[ -n "$dst" && -f "$dst" && ! -L "$dst" ]] || continue
+        agent_skill_is_generated SKILL.md 2>/dev/null < "$dst" || continue
         if retire_agent_skill_file "$dst" "$name/SKILL.md" "retired generated skill, #12507"; then
             [[ "$DRY_RUN" -eq 1 ]] || rmdir "$d" 2>/dev/null || true
         fi

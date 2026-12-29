@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.200",
-  "loom_commit": "5baab504f21d7f6b0845468c59f570203315a277",
+  "loom_version": "0.20.203",
+  "loom_commit": "49c70eba4c5082d3985a4b9aeacdd39afbb038fc",
   "requires_daemon": "0.20.189",
   "install_date": "2026-12-27",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
@@ -970,7 +970,17 @@
     ".loom/hooks/guard-destructive.sh",
     ".loom/hooks/tests/test-guard-agy-bridge.sh",
     ".agents/skills/loom-doctor/references/resync-pr-upstream-defects-part2.md",
-    ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md"
+    ".agents/skills/loom-judge/references/resync-pr-upstream-defects-part2.md",
+    ".loom/docs/champion-reference-rationale.md",
+    ".loom/docs/kept-set-gate.md",
+    ".agents/skills/loom-builder/SKILL.md",
+    ".agents/skills/loom-builder/references/builder-pr-checks.md",
+    ".agents/skills/loom-champion/references/champion-protected-merge.md",
+    ".agents/skills/loom-champion/references/champion-reference-part2.md",
+    ".agents/skills/loom-champion/references/champion-reference.md",
+    ".agents/skills/loom-champion/references/champion-targeted.md",
+    ".agents/skills/loom-curator/references/curator-finding-work.md",
+    ".loom/hooks/guard-loom-workflow.sh"
   ],
   "last_resync": "2026-12-29"
 }

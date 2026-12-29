@@ -649,6 +649,19 @@ else
     fail "champion-issue-promo.md not found at $PROMO"
 fi
 
+# Edge Case 5c summarizes the outcome table above; it must not send an
+# operator-released body to Step 4, nor restate the threshold (PR #18003).
+REF="$(dirname "$PROMO")/champion-reference.md"
+ROW_5C="$(grep -F '| **Unrevised since last review** |' "$REF")"
+ROW_MATRIX="$(grep -E '^\| Unrevised proposal re-entering' "$REF")"
+if grep -qF '`OPERATOR_RULED=yes`' <<<"$ROW_5C" && grep -qF 'fresh evaluation' <<<"$ROW_5C" \
+    && grep -qF 'operator release' <<<"$ROW_MATRIX" && grep -qF 'fresh evaluation' <<<"$ROW_MATRIX" \
+    && ! grep -qF 'prior rejections reach the bound' "$REF"; then
+    pass "Edge Case 5c and its matrix row give an operator-released body a fresh evaluation"
+else
+    fail "champion-reference.md 5c/matrix does not follow the owning idempotency outcome"
+fi
+
 # ---------------------------------------------------------------------------
 echo ""
 echo "================================"

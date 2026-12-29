@@ -7,6 +7,7 @@ the scattered field outside is compared with the analytic series.
 import numpy as np
 import pytest
 
+from strata_fdtd.core.solver import has_native_kernels
 from strata_fdtd.em import (
     C_0,
     EMPML,
@@ -131,9 +132,13 @@ def test_wave_travels_the_requested_way_with_the_requested_polarisation(componen
 
 
 @pytest.mark.parametrize("direction,face", [("+x", 20), ("-x", 60)])
-def test_waveform_is_the_field_one_cell_upstream_of_the_entry_face(direction, face):
+@pytest.mark.parametrize("pml", [0, 6], ids=["walls", "pml"])
+@pytest.mark.parametrize("backend", ["python", "native"])
+def test_waveform_is_the_field_one_cell_upstream_of_the_entry_face(direction, face, pml, backend):
     """At courant = 1 the 1D scheme is exact: one cell takes one step."""
-    solver = grid(pml=0, courant=1.0)
+    if backend == "native" and not has_native_kernels():
+        pytest.skip("Native kernels not available")
+    solver = grid(pml=pml, courant=1.0, backend=backend)
     solver.add_source(wave(direction=direction))
     probe = solver.add_probe("face", (face * DX,))
     solver.run(steps=60)

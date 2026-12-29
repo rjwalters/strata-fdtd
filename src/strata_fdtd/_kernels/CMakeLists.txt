@@ -76,6 +76,7 @@ set(FDTD_SOURCES
     src/pml.cpp
     src/microphones.cpp
     src/material.cpp
+    src/em.cpp
 )
 
 # Create the pybind11 module

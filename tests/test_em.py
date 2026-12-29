@@ -5,11 +5,14 @@ the ratio of the two spectra is the reflection, and the ratio at a probe beyond
 the slab is the transmission. These are compared with Fresnel's formulas, and
 with the exact solution of the difference scheme, which is known for two
 non-dispersive media.
+
+Every test runs once on each backend.
 """
 
 import numpy as np
 import pytest
 
+from strata_fdtd.core.solver import has_native_kernels
 from strata_fdtd.em import (
     C_0,
     EMPML,
@@ -34,6 +37,22 @@ from strata_fdtd.em.analytic import (
 )
 
 F0 = 10e9
+
+
+@pytest.fixture(autouse=True, params=["python", "native"])
+def backend(request, monkeypatch):
+    """Make the backend the default of every solver built in the test."""
+    if request.param == "native" and not has_native_kernels():
+        pytest.skip("Native kernels not available")
+    init = EMFDTDSolver.__init__
+
+    def init_with_backend(self, *args, **kwargs):
+        init(self, *args, backend=request.param, **kwargs)
+        assert self.using_native == (request.param == "native")
+
+    monkeypatch.setattr(EMFDTDSolver, "__init__", init_with_backend)
+    return request.param
+
 
 
 def pulse_grid(cells_per_wavelength=40, courant=0.95):

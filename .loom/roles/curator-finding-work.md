@@ -21,6 +21,14 @@ priority label). The work finder ranks `loom:triage` above all of them
 so an issue you leave in this state is drawn by Curator after Curator and
 built by nobody.
 
+**An unmet out-of-band criterion (#18044).** A comment that also carries
+`<!-- loom:ac-route ... -->` is not a question of whether the PR finished the
+work: a criterion is unmet. Ordinary prose that only matched the vocabulary →
+reword it so it no longer reads as a live, scheduled or over-time step. A step a
+person must do → `loom:operator`. A step a worker can run → **Keep**. Never
+close while `classify-ac-verification.sh --issue <N> --pr <PR>` exits `12` or
+`13`.
+
 Read the merged PR named by the **newest** marker, compare it with the issue's
 acceptance criteria, and end in exactly one of two ways:
 

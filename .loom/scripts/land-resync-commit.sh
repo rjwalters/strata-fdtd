@@ -461,7 +461,8 @@ materialize_checkout_defaults() (
     # falls back to .gitattributes in the source's current working tree.
     export GIT_DIR="$git_dir" GIT_INDEX_FILE="$PWD/release-index" GIT_WORK_TREE="$PWD"
     git read-tree "$object" || return 1
-    git ls-files -z -- defaults/.agents/skills/ defaults/.loom/AGENTS.md |
+    git ls-files -z -- defaults/.agents/skills/ defaults/.loom/AGENTS.md \
+        defaults/scripts/resync-installed.sh |
         git checkout-index --ignore-skip-worktree-bits -z --stdin || return 1
     [[ -d defaults/.agents/skills || -f defaults/.loom/AGENTS.md ]]
 )
@@ -504,9 +505,81 @@ is_guide_backfill() {
     GUIDE_VERIFIED_OID="$(git -C "$REPO_ROOT" hash-object -w --path="$path" -- "$template")" || return 1
 }
 
+# The ownership marker of a generated skill file, the line
+# resync-installed.sh names as AGENT_SKILL_MARKER.
+AGENT_SKILL_MARKER='<!-- loom-managed-skill -->'
+
+# generated_skill_md [1]  (stdin: a file's bytes) -- succeed only when the
+# bytes have the shape the generator writes. For a SKILL.md: `---` on line 1,
+# the frontmatter closed by the next `---` line, and the marker as the WHOLE
+# line right after it. With argument 1, for a page beside a SKILL.md: the
+# marker as the whole line 1. This is resync-installed.sh's
+# agent_skill_is_generated and no looser (#17962): a file that merely quotes
+# the marker, in a fence or mid-line, is the consumer's. One trailing CR ends
+# a line, so a CRLF copy still qualifies. As there, a final line needs no LF,
+# NUL is mapped to a byte that matches nothing, a long line costs linear time,
+# and all of stdin is read, so the producer of a large blob is not killed by
+# SIGPIPE under pipefail. Read from stdin, so the HEAD blob needs no checkout.
+generated_skill_md() {
+    LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v page="${1:-0}" -v marker="$AGENT_SKILL_MARKER" '
+        done { next }
+        { sub(/\r$/, "") }
+        page { found = ($0 == marker); done = 1; next }
+        NR == 1 { done = ($0 != "---"); next }
+        closed { found = ($0 == marker); done = 1; next }
+        $0 == "---" { closed = 1 }
+        END { exit !found }
+    '
+}
+
+# The installer reads the checkout, the proof reads HEAD. Check the attributes
+# alongside the blob and in the current checkout, where local rules can also
+# apply. Line endings need no rule: a CR is tolerated.
+checkout_keeps_bytes() {
+    local root="$1" commit="$2" attrs scratch
+    local -a query=(working-tree-encoding filter -- "$3")
+    attrs="$(
+        git -C "$root" check-attr "${query[@]}" || exit 1
+        git -C "$root" check-attr --source="$commit" "${query[@]}" 2>/dev/null && exit 0
+        [[ $? -eq 129 ]] || exit 1
+        # Git before 2.40 lacks --source. Read the commit's attributes from
+        # a private index, without running hooks or sharing index state.
+        scratch="$(mktemp -d)" || exit 1
+        [[ "$scratch" == /* ]] || scratch="$PWD/$scratch"
+        trap 'rm -rf -- "$scratch"' EXIT
+        export GIT_INDEX_FILE="$scratch/index"
+        git -C "$root" -c core.hooksPath=/dev/null -c core.splitIndex=false -c core.fsmonitor=false \
+            read-tree "$commit" || exit 1
+        git -C "$root" check-attr --cached "${query[@]}"
+    )" || return 1
+    # Each lookup must report both attributes as unset or unspecified.
+    LC_ALL=C awk '/: (unspecified|unset)$/ { ok++ } END { exit !(NR == 4 && ok == 4) }' <<<"$attrs"
+}
+
+# An unstamped --source is read from its working tree, which can lack files
+# the release tracks (sparse checkout, skip-worktree). As in the installer, a
+# Git source's index decides absence: succeed when it names <path below
+# defaults/> (itself or, for a directory, anything under it) or an ancestor of
+# it below .agents/skills, or cannot be read. A materialized release is
+# complete on disk, so this never matches one.
+source_index_names() {
+    local path="defaults/$1" entries
+    [[ -n "$SOURCE_OVERRIDE" && "$RELEASE_DEFAULTS" == "$SOURCE_OVERRIDE/defaults" ]] || return 1
+    git -C "$SOURCE_OVERRIDE" rev-parse --git-dir >/dev/null 2>&1 || return 1
+    entries="$(git -C "$SOURCE_OVERRIDE" --literal-pathspecs ls-files -- "$path")" || return 0
+    [[ -z "$entries" ]] || return 0
+    while path="${path%/*}" && [[ "$path" == defaults/.agents/skills/* ]]; do
+        entries="$(git -C "$SOURCE_OVERRIDE" --literal-pathspecs ls-files -- "$path")" || return 0
+        # Only an entry for the ancestor itself (a file or link), not the
+        # files tracked under it.
+        ! grep -qxF -- "$path" <<<"$entries" || return 0
+    done
+    return 1
+}
+
 is_agent_skill_resync() {
-    local path="$1" code="$2" marker='<!-- loom-managed-skill -->'
-    local file="$REPO_ROOT/$path" skill
+    local path="$1" code="$2"
+    local file="$REPO_ROOT/$path" skill name dir parent page entry
     if [[ -z "$RELEASE_DEFAULTS" || ! -d "$RELEASE_DEFAULTS/.agents/skills" ]]; then
         err "Cannot verify $(printf '%q' "$path") against the release. Use the daemon release or --source checkout that performed the resync."
         return 1
@@ -516,18 +589,66 @@ is_agent_skill_resync() {
             [[ -f "$file" && ! -L "$file" && -f "$RELEASE_DEFAULTS/$path" ]] || return 1
             if [[ "$code" == ' M' || "$code" == M* ]]; then
                 # An installed skill without the marker was detached by its owner.
-                git --literal-pathspecs -C "$REPO_ROOT" grep -Fq "$marker" HEAD -- "$path" || return 1
+                git --literal-pathspecs -C "$REPO_ROOT" grep -Fq "$AGENT_SKILL_MARKER" HEAD -- "$path" || return 1
             fi
             matches_resync_file "$path" "$code" "$RELEASE_DEFAULTS/$path"
             ;;
         ' D'|'D ')
-            # The writer retires only top-level loom-*/SKILL.md entries with
-            # a marker, with no source directory, in a populated skill release.
-            [[ "$path" == .agents/skills/loom-*/SKILL.md && "${path#.agents/skills/}" != */*/SKILL.md \
-                && ! -e "$file" && ! -L "$file" && ! -e "$RELEASE_DEFAULTS/${path%/*}" && ! -L "$RELEASE_DEFAULTS/${path%/*}" ]] || return 1
-            git --literal-pathspecs -C "$REPO_ROOT" grep -Fq "$marker" HEAD -- "$path" || return 1
+            # retire_agent_skills removes two kinds of file under loom-*/, each
+            # with a HEAD copy proven generated, in a skill release that itself
+            # ships a generated skill: the skill's SKILL.md once the release has
+            # no directory for it, and a page the release has no file for,
+            # whether or not the skill still ships (#17871, #18031). It keeps a
+            # nested SKILL.md. A page needs a release whose writer retires
+            # pages: an older one kept them.
+            name="${path#.agents/skills/}"
+            name="${name%%/*}"
+            dir=".agents/skills/$name"
+            # `[`, not `[[`: exact comparisons even under Bash's nocasematch.
+            [ "${name#loom-}" != "$name" ] || return 1
+            if [ "$path" = "$dir/SKILL.md" ]; then
+                page=0
+                [[ ! -e "$RELEASE_DEFAULTS/$dir" && ! -L "$RELEASE_DEFAULTS/$dir" ]] || return 1
+                ! source_index_names "$dir" || return 1
+            else
+                page=1
+                # The installer walks only skill directories: a file sitting
+                # directly in .agents/skills is not a page.
+                [ "${path#"$dir/"}" != "$path" ] || return 1
+                [ "${path##*/}" != SKILL.md ] || return 1
+                [[ ! -e "$RELEASE_DEFAULTS/$path" && ! -L "$RELEASE_DEFAULTS/$path" ]] || return 1
+                ! source_index_names "$path" || return 1
+                # A checkout keeps the writer under scripts/, the embedded
+                # payload under .loom/scripts/.
+                grep -qsx 'retire_agent_skill_file() {' \
+                    "$RELEASE_DEFAULTS/scripts/resync-installed.sh" \
+                    "$RELEASE_DEFAULTS/.loom/scripts/resync-installed.sh" || return 1
+                # The installer leaves alone a skill whose SKILL.md path holds
+                # something other than a file.
+                [[ ! -e "$REPO_ROOT/$dir/SKILL.md" || -f "$REPO_ROOT/$dir/SKILL.md" ]] || return 1
+                # HEAD too: removing such a directory's last tracked file
+                # removes the directory, and with it the sign of the skip.
+                entry="$(git -C "$REPO_ROOT" --literal-pathspecs ls-tree HEAD -- "$dir/SKILL.md")" || return 1
+                case "$entry" in '' | '100644 blob '* | '100755 blob '*) ;; *) return 1 ;; esac
+                # It walks no linked directory, and keeps a page whose
+                # directory the release replaced with a file or a link.
+                parent="${path%/*}"
+                while [[ "$parent" == */*/* ]]; do
+                    [[ ! -L "$REPO_ROOT/$parent" && ! -L "$RELEASE_DEFAULTS/$parent" && ! -f "$RELEASE_DEFAULTS/$parent" ]] || return 1
+                    parent="${parent%/*}"
+                done
+            fi
+            [[ ! -e "$file" && ! -L "$file" ]] || return 1
+            checkout_keeps_bytes "$REPO_ROOT" HEAD "$path" || return 1
+            # A regular file only: the installer walks no symlink, and a
+            # link's blob is its target text, which could pass the proof.
+            case "$(git -C "$REPO_ROOT" --literal-pathspecs ls-tree HEAD -- "$path" 2>/dev/null)" in
+                '100644 blob '* | '100755 blob '*) ;;
+                *) return 1 ;;
+            esac
+            git -C "$REPO_ROOT" cat-file blob "HEAD:$path" 2>/dev/null | generated_skill_md "$page" || return 1
             for skill in "$RELEASE_DEFAULTS"/.agents/skills/loom-*/SKILL.md; do
-                [[ -f "$skill" ]] && grep -Fq "$marker" "$skill" && return 0
+                [[ -f "$skill" ]] && generated_skill_md < "$skill" && return 0
             done
             return 1
             ;;

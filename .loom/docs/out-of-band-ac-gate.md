@@ -190,11 +190,62 @@ the out-of-band step actually performed, and against which tree"**.
   marker at all — evidence about another tree is not evidence about this one,
   the same fail-safe the verdict-SHA convention applies.
 
-**4. Hold behavior when a criterion is unverified.** On exit `12` or `13` —
-and only on those two — the issue must **not** be left closed. The PR stays
-merged — this gate is about the issue's state, never about reversing a merge.
-Since #14905 the **daemon** performs the hold (`hold_for_unverified_ac` in
-`merge_observation.rs`); Champion does not. The hold is, in order (#17154):
+**4. Routing an unmet criterion (#18044).** On exit `12` or `13` — and only on
+those two — the issue must **not** be left closed. The PR stays merged: this
+gate is about the issue's state, never about reversing a merge. The **daemon**
+(`merge_observation.rs` and `merge_observation/ac_route.rs`) picks who can meet
+the criterion. Champion does not. The issue stays open on every route.
+
+| Route | When | Labels |
+|---|---|---|
+| **queue** | every unmet criterion names a batch or simulation job, and none needs a person | `loom:issue`; `loom:operator` and `loom:building` taken off |
+| **triage** | no criterion needs a person, and at least one match is doubtful (it names neither a job nor a person step) | `loom:triage`, for the Curator |
+| **operator** | any criterion needs a person, or the route cannot be established | `loom:operator` (the hold below) |
+
+**The rule** is a fixed vocabulary, matched per criterion on the same
+classifier report, case-insensitive, whole words, ignoring `` ` `` / `*` / `_`.
+The most cautious route of all the criteria wins (operator, then triage, then
+queue). Person words are tested first:
+
+| Needs a person | Words (with their ordinary inflections) |
+|---|---|
+| bench hardware | bench, hardware, oscilloscope, multimeter, silicon, physical, real device, solder |
+| a login | log in, login, sign in, credential, password, 2FA, MFA, API key, access token |
+| a deploy | deploy, redeploy, prod, production, live site, roll out |
+| a purchase | purchase, buy, bought, pay, payment, paid, billing, invoice, costs money, spend, procure, subscription, tape-out |
+| days, or a schedule | over the next, observed / observe over, over a period, in the wild, day, week, month, fortnight, overnight, soak, daily, weekly, nightly, cron, scheduled, next run, next real run |
+| a hand step | manual, manually, by hand, operator, human, maintainer, in person, approve, approval, sign-off |
+
+A **worker job** is named by: batch fleet / job / run / submit / submission /
+backend, spot batch, simulate, simulation, `klt sim`, Monte Carlo, ngspice,
+spice, corner sweep, PVT corner / sweep / grid. `testbench` (or "test bench") is
+a file, not a bench.
+
+**Cannot be established → operator, never the queue or a close**: an empty or
+unreadable report; a `loom:frozen` issue; a `loom:operator` hold this gate did
+not apply; an unreadable timeline (the pass count); a routing notice no trusted
+author posted; and, for the queue, an author who does not pass
+`loom-daemon forge promotion-author` (#10827).
+
+**Return and triage.** One notice per `(PR, head)`, marked
+`<!-- loom:ac-route route=<queue|triage> pr=<N> sha=<head> -->`, quotes the
+criteria; a queue notice says the pass is for that step only. It also carries
+`<!-- loom:landed-route pr=<N> -->` so the landed pre-filter (#11853) does not
+bounce the issue for having a merged PR. The notice comes first (no notice, no
+label change), then reopen, then the labels, the new lane's label last. A write
+that fails is retried; an applied route is never applied again, so another
+host replaying the merge does not undo a claim, a Curator decision or a hold.
+
+**The pass limit.** A returned or triaged issue gets **two** worker passes. A
+pass is a `loom:building` claim on the issue timeline since the merge; one still
+held is not finished. After two with no current-head evidence marker the daemon
+holds it (`loom:operator`, `loom:issue` taken off). The count is read from the
+forge, so it survives a daemon restart and re-processing a merge record cannot
+raise it; taking `loom:operator` off restarts it.
+`.loom/state/merge-bookkeeping/ac-step-<issue>.json` only lists which issues to
+check, and is dropped when the issue closes or the gate clears.
+
+**5. Hold behavior (the operator route).** The hold is, in order (#17154):
 
 1. post one notice per `(PR, head SHA)` hold episode, idempotent on the marker
    `<!-- champion:ac-hold pr=<N> sha=<head> -->`. It names the unmet criteria
@@ -215,12 +266,15 @@ labeled: the issue stays exactly as found, the close check is left unmarked, and
 a later pass retries (#17154 — the order used to be reopen → notice → label, and
 240 of the 336 issues one host held carried no notice at all).
 
-**To clear a hold**: perform the step, comment what you ran and observed, end
+**To clear a hold or finish a returned step**: perform the step, comment what you ran and observed, end
 with `<!-- loom:ac-verified sha=<head> -->` (full 40-char SHA or a 7+-char
 abbreviation of the merged head), and close the issue. If the criterion was never
 actually out-of-band, reword it so it no longer reads as live/scheduled/over-time.
+No new PR is needed. A Builder on a returned step confirms the classifier exits
+`11` (`classify-ac-verification.sh --issue <N> --pr <PR>`) before it closes the
+issue.
 
-**5. Exit `1` (ERROR) is no verdict — leave the issue as found and retry.**
+**6. Exit `1` (ERROR) is no verdict — leave the issue as found and retry.**
 A missing classifier script, one that could not spawn, or a usage,
 precondition, or processing failure indicates a host fault, so the
 daemon neither holds nor closes on it: the issue stays exactly as found (not
@@ -246,7 +300,7 @@ on `1`, and should: it only declines to unblock dependents and never reopens
 or labels anything, so being conservative there costs a delayed unblock and
 nothing more. Leave that `case` as it is, and do not copy it into the hold.
 
-**6. What this gate does NOT catch — a clear result is not an all-clear.** The
+**7. What this gate does NOT catch — a clear result is not an all-clear.** The
 signal is a fixed phrase vocabulary over an AC checklist, so it cannot see: an
 out-of-band requirement stated only in the issue's **prose** rather than as a
 checklist item; one phrased in vocabulary nobody anticipated ("watch it for a

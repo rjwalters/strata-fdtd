@@ -8,6 +8,49 @@
 
 > **Part 2 of 12** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
+```json
+{
+  "champion": {
+    "standingAuthorizations": [
+      {
+        "id": "guard-hooks",
+        "description": "Guard hook script changes, given Judge approval and green CI",
+        "filePatterns": [
+          ".loom/hooks/guard-*.sh",
+          "defaults/hooks/guard-*.sh"
+        ],
+        "conditions": ["judgeApproval", "greenCi"]
+      }
+    ]
+  }
+}
+```
+
+**No `champion.standingAuthorizations` key, an empty array, or a missing
+`.loom/config.json`** — this whole section is a no-op.
+
+- `id` — a short slug. Name it in the rationale when a class is used
+  (`STANDING_AUTH_ID` below) — never invoke a standing authorization
+  silently.
+- `filePatterns` — shell glob patterns matched with bash's `[[ "$file" ==
+  $pattern ]]`. A PR qualifies for a class **only if every file in its full
+  changed-file list matches at least one pattern in that class**. One file
+  outside every pattern in a class disqualifies the whole PR from that class
+  (it may still qualify for a different class, or fall through to the four
+  axes).
+- `conditions` — a **closed vocabulary** of mechanically-checkable gates,
+  ALL of which must hold for this PR, right now, in this pass: `judgeApproval`
+  (re-verifies the `judge-approval` criterion's `loom:pr` check), `greenCi`
+  (re-verifies the `ci-green` criterion's all-green CI check), and, for
+  Dependabot PRs (#12948), `authorIsDependabot` and `noMajorBump`. An
+  unrecognized condition string, an empty/missing `conditions` array, or a
+  class entry missing `id`/`filePatterns` **invalidates that class entry
+  only** — fail safe, fall through to the four axes for this PR; never treat
+  an unrecognized condition as satisfied, and never let one malformed entry
+  disable the other, still-valid entries in the array. A config error costs
+  one PR falling through to the (always safe) four-axis judgment, never a
+  silent widening of what auto-merges.
+
 - `coversCriticalFiles` (#12528, optional, default `false`) — only a literal
   boolean `true` opts the class in to **the `critical-files` criterion** as
   well as `merge-risk`: a PR whose every changed file matches the class and

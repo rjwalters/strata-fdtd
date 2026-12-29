@@ -153,6 +153,13 @@ make_fixture() {
 #   (*) Nothing proves a pre-absent skill entry was Loom's: the marker lived
 #       in the file, so only a removal this run is evidence.
 SKILL_MARK="<!-- loom-managed-skill -->"
+# marked_skill <name> [body] -- a SKILL.md in the generator's shape: a closed
+# frontmatter, then the marker as the next whole line. Only that shape proves a
+# skill Loom's (#17962); the old `---` + marker fixture is unclosed, which the
+# generator never writes.
+marked_skill() {
+    printf -- '---\nname: loom-%s\n---\n%s\n%s\n' "$1" "$SKILL_MARK" "${2:-SHIPPED}"
+}
 EXTRA_ENTRIES=(
     ".claude/commands/loom/loom-iteration.md"
     ".claude/commands/loom/loom-parent.md"
@@ -225,7 +232,7 @@ add_extra_surfaces() {
     printf 'SHIPPED\n' > "$src/defaults/.claude/commands/loom/shipped.md"
     printf 'SHIPPED\n' > "$src/defaults/.claude/agents/shipped-agent.md"
     printf 'SHIPPED\n' > "$src/defaults/.claude/agents/shipped-missing.md"
-    printf -- '---\n%s\nSHIPPED\n' "$SKILL_MARK" > "$src/defaults/.agents/skills/loom-foo/SKILL.md"
+    marked_skill foo > "$src/defaults/.agents/skills/loom-foo/SKILL.md"
     printf '%s\n' commands/loom/loom-iteration.md commands/loom/loom-parent.md \
         commands/loom/pinned.md commands/loom/linked.md > "$src/defaults/.loom-retired.list"
     git -C "$src" add -A >/dev/null 2>&1
@@ -238,11 +245,11 @@ add_extra_surfaces() {
     ln -s ../../.claude/agents/shipped-agent.md "$cmd/linked.md"
     printf 'SHIPPED\n' > "$ag/shipped-agent.md"
     cp "$src/defaults/.agents/skills/loom-foo/SKILL.md" "$sk/loom-foo/SKILL.md"
-    printf -- '---\n%s\n' "$SKILL_MARK" > "$sk/loom-retired/SKILL.md"
+    marked_skill retired > "$sk/loom-retired/SKILL.md"
     printf 'mine\n' > "$sk/loom-detached/SKILL.md"
-    printf -- '---\n%s\n' "$SKILL_MARK" > "$sk/loom-pinned/SKILL.md"
+    marked_skill pinned > "$sk/loom-pinned/SKILL.md"
     ln -s "$sk/loom-retired/SKILL.md" "$sk/loom-linkfile/SKILL.md"
-    printf -- '---\n%s\n' "$SKILL_MARK" > "$sk/custom/SKILL.md"
+    marked_skill custom > "$sk/custom/SKILL.md"
     printf '%s\n' commands/loom/pinned.md agents-skills/loom-pinned/SKILL.md >> "$consumer/.loom/resync-ignore"
     jq --argjson extra "$(printf '%s\n' "${EXTRA_ENTRIES[@]}" | jq -R . | jq -s .)" \
         '.installed_files += $extra' "$consumer/$META_REL" > "$consumer/$META_REL.extra"
