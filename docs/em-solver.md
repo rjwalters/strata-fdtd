@@ -58,6 +58,14 @@ holds, and that probes and snapshots record, are the **total** field inside the
 box and on its faces and the **scattered** field (total minus incident) outside
 it. `compute_energy()` sums whichever each cell holds.
 
+Total or scattered is decided by where each component physically sits, not by
+the cell index. `E_x` is half a cell along x from the node and `H_x` half a cell
+along y and z, and likewise for the others. A probe on a high face therefore
+returns both kinds in one record: at `x = high` in 1D, `E_z` is total (it is on
+the face) while `H_y`, half a cell further out, is scattered. Do not combine
+them into a power flux there; probe at least one cell inside the box, or in the
+scattered region outside it.
+
 ```python
 from strata_fdtd.em import PlaneWave
 

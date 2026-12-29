@@ -47,16 +47,27 @@ def grid(shape=SHAPE_1D, pml=6, **kwargs):
     return solver
 
 
-def interior(shape, box):
-    """Cells well away from the surface, and cells well outside it."""
+def interior(box):
+    """Cells well away from the surface, inside it."""
     inner = [slice(None)] * 3
-    around = [slice(None)] * 3
     for axis, (low, high) in enumerate(box):
         inner[axis] = slice(low + 1, high)
-        around[axis] = slice(low - 1, high + 1)
-    outer = np.ones(shape, bool)
-    outer[tuple(around)] = False
-    return tuple(inner), outer
+    return tuple(inner)
+
+
+def exterior(shape, box, electric):
+    """Every E (or H) sample outside the box, shaped like the field.
+
+    Component c of E sits half a cell beyond its index along axis c, and of H
+    along the two other axes. The faces themselves belong to the box.
+    """
+    outer = np.zeros((3, *shape), bool)
+    index = np.indices(shape)
+    for c in range(3):
+        for axis, (low, high) in enumerate(box):
+            at = index[axis] + (0.5 if (axis == c) == electric else 0.0)
+            outer[c] |= (at < low) | (at > high)
+    return outer
 
 
 # =============================================================================
@@ -86,13 +97,14 @@ def interior(shape, box):
 def test_nothing_leaves_the_box_of_an_empty_grid(shape, box, component, direction, background):
     solver = grid(shape, background=background)
     solver.add_source(wave(component, direction, box))
-    inner, outer = interior(shape, box)
+    inner = interior(box)
+    outer_e, outer_h = (exterior(shape, box, electric) for electric in (True, False))
     peak = leak_e = leak_h = 0.0
     for _ in range(250):
         solver.step()
         peak = max(peak, np.abs(solver.E[(slice(None), *inner)]).max())
-        leak_e = max(leak_e, np.abs(solver.E[:, outer]).max())
-        leak_h = max(leak_h, np.abs(solver.H[:, outer]).max() * background.impedance)
+        leak_e = max(leak_e, np.abs(solver.E[outer_e]).max())
+        leak_h = max(leak_h, np.abs(solver.H[outer_h]).max() * background.impedance)
     assert peak > 0.1  # the wave was in the box
     assert max(leak_e, leak_h) < 1e-5 * peak  # 100 dB
 
@@ -178,10 +190,10 @@ def test_box_one_cell_clear_of_the_layer_is_accepted():
     box = ((7, 43), (7, 37))
     solver = grid(SHAPE_2D, pml=6)
     solver.add_source(wave(box=box))
-    _, outer = interior(SHAPE_2D, box)
+    outer = exterior(SHAPE_2D, box, True)
     solver.run(steps=100)
     assert np.abs(solver.E[2, 7:43, 7:37]).max() > 0.2
-    assert np.abs(solver.E[:, outer]).max() < 1e-5
+    assert np.abs(solver.E[outer]).max() < 1e-5
 
 
 @pytest.mark.parametrize("cell", [(12, 20), (36, 20), (20, 10), (20, 30), (3, 3), (40, 20)])
@@ -292,6 +304,22 @@ def test_cylinder_series_satisfies_the_boundary_conditions():
         inside = (total(a - h) - total(a - 2 * h)) / h
         outside = (total(a + 2 * h) - total(a + h)) / h
         np.testing.assert_allclose(inside, jump * outside, atol=1e-2 * np.abs(inside).max())
+
+
+@pytest.mark.parametrize(
+    "polarization,expected",
+    [("TM", 0.13451542 + 0.76375808j), ("TE", -0.06618786 + 0.78158882j)],
+)
+def test_cylinder_series_is_finite_for_a_large_dense_cylinder(polarization, expected):
+    value = cylinder_scattering(30.0, 1.0, 10.0, 1.5, 0.5, polarization)
+    assert value == pytest.approx(expected, abs=1e-8)
+    # Inside too, and the two sides still meet at the surface.
+    theta = np.linspace(0, np.pi, 7)
+    inside, outside = (
+        cylinder_scattering(30.0, 1.0, 10.0, r, theta, polarization)
+        for r in (1 - 1e-12, 1.0)
+    )
+    np.testing.assert_allclose(inside, outside, atol=1e-8)
 
 
 def cylinder_error(polarization, cells_per_wavelength):

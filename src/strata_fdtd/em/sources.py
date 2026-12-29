@@ -164,7 +164,9 @@ class PlaneWave:
     A total-field/scattered-field source. The fields the solver holds (and that
     probes and snapshots record) are the total field inside the box and on its
     faces, and the scattered field, total minus incident, outside it. In an
-    empty grid nothing leaves the box beyond rounding error.
+    empty grid nothing leaves the box beyond rounding error. Which of the two a
+    sample holds depends on the component's own Yee position, so a probe on a
+    high face mixes both (see ``docs/em-solver.md``).
 
     The incident wave is computed on a private 1D grid with the same cell size,
     timestep and background medium, so it has the dispersion of the main grid.

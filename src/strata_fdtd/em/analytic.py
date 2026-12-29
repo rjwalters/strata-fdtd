@@ -98,8 +98,10 @@ def cylinder_scattering(k, radius: float, index, r, theta, polarization: str):
         raise ValueError(f"polarization must be 'TM' or 'TE', got {polarization!r}")
     r, theta = np.broadcast_arrays(np.asarray(r, dtype=float), np.asarray(theta, dtype=float))
     x = k * radius
-    largest = max(abs(x), abs(index * x))
-    n = np.arange(int(np.ceil(largest + 4 * largest ** (1 / 3))) + 10)
+    # The orders that matter are set by the size outside, k radius, whatever the
+    # index (Wiscombe's rule with some margin). Going further only overflows
+    # the Hankel functions.
+    n = np.arange(int(np.ceil(abs(x) + 4 * abs(x) ** (1 / 3))) + 10)
     J, dJ, H, dH = jv(n, x), jvp(n, x), hankel2(n, x), h2vp(n, x)
     Jm, dJm = jv(n, index * x), jvp(n, index * x)
     # Continuity of the axial field and of its radial derivative, the latter
