@@ -1,7 +1,18 @@
 # Work Log
 
+### 2026-12-29
+
+- **PR #165**: chore(loom): resync installed Loom to v0.20.203
+- **PR #163**: feat(em): compiled kernels for the electromagnetic solver
+- **PR #132**: chore: refresh lockfiles and require Python 3.11
+- **PR #159**: chore(loom): resync installed Loom to v0.20.200
+- **Issue #161** (closed): Add compiled kernels for the electromagnetic solver
+- **Issue #118** (closed): Refresh dependencies
+- **Issue #13** (closed): Create video tutorials for FDTD workflow (optional enhancement)
+
 ### 2026-12-28
 
+- **PR #157**: chore(loom): resync installed Loom to v0.20.199
 - **PR #154**: chore(loom): resync installed Loom to v0.20.196
 - **PR #138**: bench(burn-spike): evaluate Burn as a Yee-step backend
 - **Issue #109** (closed): Spike: evaluate Burn (Rust) as alternative GPU backend
