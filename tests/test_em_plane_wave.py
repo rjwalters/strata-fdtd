@@ -102,11 +102,13 @@ def test_nothing_leaves_the_box_of_an_empty_grid(shape, box, component, directio
     peak = leak_e = leak_h = 0.0
     for _ in range(250):
         solver.step()
-        peak = max(peak, np.abs(solver.E[(slice(None), *inner)]).max())
-        leak_e = max(leak_e, np.abs(solver.E[outer_e]).max())
-        leak_h = max(leak_h, np.abs(solver.H[outer_h]).max() * background.impedance)
-    assert peak > 0.1  # the wave was in the box
-    assert max(leak_e, leak_h) < 1e-5 * peak  # 100 dB
+        # np.maximum, unlike max, keeps a NaN, so a blown-up field fails below.
+        peak = np.maximum(peak, np.abs(solver.E[(slice(None), *inner)]).max())
+        leak_e = np.maximum(leak_e, np.abs(solver.E[outer_e]).max())
+        leak_h = np.maximum(leak_h, np.abs(solver.H[outer_h]).max() * background.impedance)
+    assert np.isfinite(peak) and peak > 0.1  # the wave was in the box
+    assert leak_e < 1e-5 * peak  # 100 dB
+    assert leak_h < 1e-5 * peak
 
 
 @pytest.mark.parametrize(
@@ -307,16 +309,23 @@ def test_cylinder_series_satisfies_the_boundary_conditions():
 
 
 @pytest.mark.parametrize(
-    "polarization,expected",
-    [("TM", 0.13451542 + 0.76375808j), ("TE", -0.06618786 + 0.78158882j)],
+    "polarization,index,expected",
+    [
+        ("TM", 10.0, 0.13451542 + 0.76375808j),
+        ("TE", 10.0, -0.06618786 + 0.78158882j),
+        ("TM", 30 - 29j, 0.1371310333 + 1.0007063422j),
+        ("TE", 30 - 29j, -0.1614897739 + 1.0503748283j),
+    ],
 )
-def test_cylinder_series_is_finite_for_a_large_dense_cylinder(polarization, expected):
-    value = cylinder_scattering(30.0, 1.0, 10.0, 1.5, 0.5, polarization)
+def test_cylinder_series_is_finite_for_a_large_dense_cylinder(polarization, index, expected):
+    value = cylinder_scattering(30.0, 1.0, index, 1.5, 0.5, polarization)
     assert value == pytest.approx(expected, abs=1e-8)
     # Inside too, and the two sides still meet at the surface.
     theta = np.linspace(0, np.pi, 7)
+    deep = cylinder_scattering(30.0, 1.0, index, np.array([[0.0], [0.5], [0.999]]), theta, polarization)
+    assert np.isfinite(deep).all()
     inside, outside = (
-        cylinder_scattering(30.0, 1.0, 10.0, r, theta, polarization)
+        cylinder_scattering(30.0, 1.0, index, r, theta, polarization)
         for r in (1 - 1e-12, 1.0)
     )
     np.testing.assert_allclose(inside, outside, atol=1e-8)

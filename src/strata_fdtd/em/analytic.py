@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.special import h2vp, hankel2, jv, jvp
+from scipy.special import h2vp, hankel2, jv, jve, jvp
 
 from .materials import C_0
 
@@ -103,7 +103,10 @@ def cylinder_scattering(k, radius: float, index, r, theta, polarization: str):
     # the Hankel functions.
     n = np.arange(int(np.ceil(abs(x) + 4 * abs(x) ** (1 / 3))) + 10)
     J, dJ, H, dH = jv(n, x), jvp(n, x), hankel2(n, x), h2vp(n, x)
-    Jm, dJm = jv(n, index * x), jvp(n, index * x)
+    # Inside, J_n grows as exp(|Im z|) and overflows in a very lossy cylinder, so
+    # take it exponentially scaled. The scale cancels in ``scattered``.
+    z = index * x
+    Jm, dJm = jve(n, z), (jve(n - 1, z) - jve(n + 1, z)) / 2
     # Continuity of the axial field and of its radial derivative, the latter
     # divided by mu (TM) or by epsilon (TE).
     ratio = index if polarization == "TM" else 1.0 / index
@@ -117,7 +120,10 @@ def cylinder_scattering(k, radius: float, index, r, theta, polarization: str):
     far = np.where(outside, r, radius)
     near = np.where(outside, 0.0, r)
     exterior = (weight * scattered * hankel2(n, k * far[..., None]) * angular).sum(axis=-1)
-    transmitted = (weight * interior * jv(n, index * k * near[..., None]) * angular).sum(axis=-1)
+    z_near = index * k * near[..., None]
+    # What is left of the two scales, at most 1 inside the cylinder.
+    growth = np.exp(np.abs(np.imag(z_near)) - np.abs(np.imag(z)))
+    transmitted = (weight * interior * jve(n, z_near) * growth * angular).sum(axis=-1)
     incident = np.exp(-1j * k * near * np.cos(theta))
     return np.where(outside, exterior, transmitted - incident)[()]
 
