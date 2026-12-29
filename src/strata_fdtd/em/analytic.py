@@ -1,4 +1,4 @@
-"""Plane-wave solutions and measurement helpers for checking the electromagnetic solver.
+"""Plane-wave and cylinder-scattering solutions, and measurement helpers for checking the electromagnetic solver.
 
 All functions use the engineering time convention ``exp(+i w t)``, with a
 wave travelling towards +x written ``exp(i (w t - k x))``, so a lossy medium
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.special import h2vp, hankel2, jv, jvp
 
 from .materials import C_0
 
@@ -75,6 +76,48 @@ def slab_coefficients(n0, n1, n2, phase):
     r = (r01 + r12 * p) / (1.0 + r01 * r12 * p)
     t = t01 * t12 * np.asarray(phase, dtype=complex) / (1.0 + r01 * r12 * p)
     return r, t
+
+
+def cylinder_scattering(k, radius: float, index, r, theta, polarization: str):
+    """Field scattered by an infinite circular cylinder hit broadside by a plane wave.
+
+    The wave has wavenumber ``k`` in the surrounding medium and travels towards
+    ``theta = 0``; ``index`` is the cylinder's refractive index relative to
+    that medium (complex with ``Im <= 0`` for loss), and both are non-magnetic.
+    ``polarization`` names the field along the cylinder's axis: ``"TM"`` for E
+    (the returned field is E_z) or ``"TE"`` for H (it is H_z).
+
+    Returns the complex total minus incident field at the points ``(r, theta)``,
+    inside or outside, as a multiple of the incident field on the axis. The
+    incident field there is ``exp(-i k r cos(theta))``.
+
+    Example:
+        >>> ratio = cylinder_scattering(209.6, 10e-3, 2.0, 30e-3, np.pi, "TM")
+    """
+    if polarization not in ("TM", "TE"):
+        raise ValueError(f"polarization must be 'TM' or 'TE', got {polarization!r}")
+    r, theta = np.broadcast_arrays(np.asarray(r, dtype=float), np.asarray(theta, dtype=float))
+    x = k * radius
+    largest = max(abs(x), abs(index * x))
+    n = np.arange(int(np.ceil(largest + 4 * largest ** (1 / 3))) + 10)
+    J, dJ, H, dH = jv(n, x), jvp(n, x), hankel2(n, x), h2vp(n, x)
+    Jm, dJm = jv(n, index * x), jvp(n, index * x)
+    # Continuity of the axial field and of its radial derivative, the latter
+    # divided by mu (TM) or by epsilon (TE).
+    ratio = index if polarization == "TM" else 1.0 / index
+    denominator = dH * Jm - ratio * H * dJm
+    scattered = -(dJ * Jm - ratio * J * dJm) / denominator
+    interior = (J * dH - dJ * H) / denominator
+
+    weight = np.where(n == 0, 1, 2) * (-1j) ** n
+    angular = np.cos(np.multiply.outer(theta, n))
+    outside = r >= radius
+    far = np.where(outside, r, radius)
+    near = np.where(outside, 0.0, r)
+    exterior = (weight * scattered * hankel2(n, k * far[..., None]) * angular).sum(axis=-1)
+    transmitted = (weight * interior * jv(n, index * k * near[..., None]) * angular).sum(axis=-1)
+    incident = np.exp(-1j * k * near * np.cos(theta))
+    return np.where(outside, exterior, transmitted - incident)[()]
 
 
 def spectrum(samples: NDArray[np.floating], dt: float):

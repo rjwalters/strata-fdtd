@@ -45,7 +45,14 @@ from numpy.typing import NDArray
 
 from .boundaries import EMPML
 from .materials import VACUUM, Dielectric, ade_system
-from .sources import CurrentSheet, ElectricDipole, GaussianPulse, RampedSine
+from .sources import (
+    CurrentSheet,
+    ElectricDipole,
+    GaussianPulse,
+    PlaneWave,
+    RampedSine,
+    _is_background,
+)
 
 __all__ = [
     "EMFDTDSolver",
@@ -53,6 +60,7 @@ __all__ = [
     "Probe",
     "ElectricDipole",
     "CurrentSheet",
+    "PlaneWave",
     "GaussianPulse",
     "RampedSine",
     "Dielectric",
@@ -206,6 +214,7 @@ class EMFDTDSolver:
         self._tmp = np.zeros((3, *self.shape))
 
         self._sources: list = []
+        self._waves: list[PlaneWave] = []
         self._probes: dict[str, Probe] = {}
         self._boundaries: list[EMPML] = []
         self._ade: list[_ADEGroup] | None = None
@@ -293,8 +302,9 @@ class EMFDTDSolver:
 
         Set material regions before stepping (or after ``reset()``): the fields
         and pole states belong to the media they were computed in. Materials
-        that need a smaller timestep must also come before any boundary. A
-        refused call leaves the solver unchanged.
+        that need a smaller timestep must also come before any boundary. With a
+        ``PlaneWave``, media other than the background go strictly inside its
+        box. A refused call leaves the solver unchanged.
         """
         mask = np.asarray(mask, dtype=bool)
         if mask.shape != self.shape:
@@ -313,6 +323,9 @@ class EMFDTDSolver:
                 "This material needs a smaller timestep. Set material regions before "
                 "adding boundaries."
             )
+        if not _is_background(material, self.background):
+            for wave in self._waves:
+                wave.check_cells(mask)
 
         self._materials[material_id] = material
         self._ids[material] = material_id
@@ -322,15 +335,15 @@ class EMFDTDSolver:
         self._dt = min(self._dt, limit)
         self._set_coefficients()
 
-    def add_source(self, source: ElectricDipole | CurrentSheet) -> None:
-        """Add an electric current density source.
+    def add_source(self, source: ElectricDipole | CurrentSheet | PlaneWave) -> None:
+        """Add an electric current density source or a plane wave.
 
         The solver keeps its own bound copy, so one source may drive several
         solvers. Current impressed on the conducting outer faces is shorted out.
         """
         bound = copy.copy(source)
         bound.bind(self)
-        self._sources.append(bound)
+        (self._waves if isinstance(bound, PlaneWave) else self._sources).append(bound)
 
     def add_probe(self, name: str, position: tuple[float, ...]) -> Probe:
         """Record E and H in the cell at ``position`` (metres); returns the ``Probe``."""
@@ -344,6 +357,8 @@ class EMFDTDSolver:
         with its own memory variables."""
         layer = copy.copy(boundary)
         layer.initialize(self)
+        for wave in self._waves:
+            wave.check_layer(self, layer)
         self._boundaries.append(layer)
 
     def enable_snapshots(self, interval: int) -> None:
@@ -395,6 +410,8 @@ class EMFDTDSolver:
             self._difference(self.E, self._diffs[a], a, forward=True)
         for boundary in self._boundaries:
             boundary.h_step(self._diffs)
+        for wave in self._waves:
+            wave.h_step(self, self._diffs)
         self._curl(self._diffs, self._curl_field)
         for c in range(3):
             np.multiply(self._curl_field[c], self._dt_over_mu, out=self._tmp[c])
@@ -404,6 +421,8 @@ class EMFDTDSolver:
             self._difference(self.H, self._diffs[a], a, forward=False)
         for boundary in self._boundaries:
             boundary.e_step(self._diffs)
+        for wave in self._waves:
+            wave.e_step(self._diffs)
         self._curl(self._diffs, self._curl_field)
         for c in range(3):
             np.multiply(self._curl_field[c], dt, out=self._tmp[c])
@@ -472,6 +491,8 @@ class EMFDTDSolver:
             g.old.fill(0)
         for boundary in self._boundaries:
             boundary.reset()
+        for wave in self._waves:
+            wave.reset()
         for probe in self._probes.values():
             probe.clear()
         self._snapshots.clear()
