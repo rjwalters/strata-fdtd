@@ -5675,6 +5675,29 @@ repository is now the parallelism boundary:
   With event triggers enabled, Guide's existing backlog-change trigger and
   quiet ceiling decide its full passes. Hermit and Architect keep their idle
   trigger.
+- **One Champion and Guide pass per fleet for an unchanged queue (#18026).**
+  On a host with `fleetDispatch.enabled`, each pass (interval, full and
+  idle-edge) first asks the captain, with a fingerprint of the rows that open
+  the role's gate: number, `updated_at` (which a new head, comment or label
+  moves) and labels, plus Guide's `loom:curated` numbers. The captain refuses
+  it when a successful pass on any host saw the same fingerprint less than
+  **6 hours** ago, or another host is making one now (an unreported pass
+  expires after 35 minutes). A changed row is granted at once, and only a
+  successful pass counts, and a pass that ends late does not replace a later
+  one's. A live grant also holds against its own host, and repo names compare
+  without case. With Guide's event trigger on, the captain's answer replaces
+  the local ready/backlog gate; that gate decides when the captain cannot be
+  asked. The skip ends `QueueUnchanged`
+  (`skipped_queue_unchanged`, detail `queue-unchanged` or
+  `queue-pass-in-flight`): no agent is spent, the slot goes to a deferred
+  root, and Champion's ratification scan still runs. The 6-hour rerun covers
+  work the rows do not show (rollout checks, batch-wide repairs, a moved
+  `main`). **It fails open** to one pass per host: fleet dispatch off, the
+  host in fallback, a failed listing, an unreachable captain, or a captain
+  without `/v1/role-pass` (an older version), or a refusal with no known
+  reason. These calls never count toward
+  claim fallback. The ledger is in the captain's memory, so its restart costs
+  one more pass per queue.
 
 **Observability.** `loom-daemon status` prints the live count and its ceiling
 immediately under the in-flight sweep table, plus the total:
@@ -5836,6 +5859,9 @@ Curator had a third trigger (open `loom:triage` issues, trigger
   so a primary clone nobody fetches still gets a daily pass.
 - **A failed run advances nothing.** The SHA / set is recorded only after a
   run ends in success, so a failed audit retries on the next tick.
+- **Another host's pass counts.** A launch skipped because the fleet already
+  passed over the same queue (above, #18026) records the SHA / set and resets
+  the quiet clock; one skipped because a pass is still in flight does not.
 - **Skips are not failures.** A skipped tick ends `QueueEmpty` (no agent spent,
   `skipped_queue_empty` telemetry), never feeds the failure sentinel, and lets
   the dispatcher hand its slot to a deferred root, like the judge/doctor queue
