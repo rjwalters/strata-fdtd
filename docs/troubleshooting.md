@@ -635,7 +635,7 @@ if fdtd.has_native_kernels():
 ## Quick Diagnostic Checklist
 
 **Installation:**
-- [ ] Python 3.10+ installed?
+- [ ] Python 3.11+ installed?
 - [ ] Virtual environment activated?
 - [ ] Package installed (`pip list | grep ml-audio-codecs`)?
 - [ ] Native backend available (`has_native_kernels()`)?

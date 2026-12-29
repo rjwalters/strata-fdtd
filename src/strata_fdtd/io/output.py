@@ -51,7 +51,7 @@ from __future__ import annotations
 
 import hashlib
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as get_package_version
 from typing import TYPE_CHECKING
@@ -139,7 +139,7 @@ class HDF5ResultWriter:
 
         self.file.attrs['script_hash'] = script_hash
         self.file.attrs['script_content'] = script_content
-        self.file.attrs['created_at'] = datetime.now(timezone.utc).isoformat()
+        self.file.attrs['created_at'] = datetime.now(UTC).isoformat()
         self.file.attrs['solver_version'] = solver_version
         self.file.attrs['backend'] = backend
         self.file.attrs['num_threads'] = num_threads

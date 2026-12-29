@@ -2,3 +2,6 @@ packages:
   - 'strata-ui'
   - 'strata-app'
   - 'strata-web'
+
+overrides:
+  dompurify: ^3.5.2

@@ -25,6 +25,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the native kernels and PyTorch can load together
 - Material poles that would amplify sound raise `ValueError` (density needs `delta_chi >= 0`, modulus `<= 0`)
 - A material faster than air reduces the timestep; set its region before adding boundaries, drivers or far-field surfaces
+- Python 3.11 or later is required (was 3.10), so the lockfile can take current Pillow, filelock and torch
+- On Apple Silicon, frozen installs of the `gpu` and `all` extras now require macOS 14 or later because `uv.lock` selects PyTorch 2.16.0
+- The lockfiles are refreshed within their existing ranges, `happy-dom` is 21, and `dompurify` is overridden to 3.5.2 because
+  `monaco-editor` pins an older one. The desktop release workflow moves to Node 22 and pnpm 10.29.3, as CI already uses
+- The workspace pins pnpm 10.29.3 in `package.json`. Other pnpm releases either switch to it or refuse to install,
+  because pnpm 9 ignores the `dompurify` override and would rewrite the lockfile without it
+- Building the desktop app requires Rust 1.97 or later (the crate declared 1.77.2, which its locked dependencies no longer supported)
 - `compute_spinorama` warns, and sets `SpinoramaResult.absolute_spl` to `False`, when called without `reference_spectrum`:
   those levels scale with the source, grid spacing and timestep. A new `sound_power_weights` argument accepts another
   weight table

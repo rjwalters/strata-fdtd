@@ -6,11 +6,11 @@ This guide walks you through your first FDTD (Finite-Difference Time-Domain) aco
 
 Before you begin, ensure you have:
 
-- **Python 3.10 or later** installed
+- **Python 3.11 or later** installed
 - **pip** or **[uv](https://docs.astral.sh/uv/)** package manager
 - **8GB+ RAM** for running simulations
 - **Modern web browser** with WebGL 2.0 support (for visualization)
-- **Node.js 18+** and **pnpm** (for web visualizer)
+- **Node.js 22.19 or later** and **pnpm 10.29.3** (for web visualizer)
 
 Optional but recommended:
 - **C++ compiler** and **CMake** (for 10-20x performance boost with native backend)
@@ -42,6 +42,9 @@ source .venv/bin/activate  # On macOS/Linux
 .venv\Scripts\activate  # On Windows
 ```
 
+On **Apple Silicon**, the `gpu` and `all` extras require **macOS 14 (Sonoma) or later** when you install from `uv.lock`.
+Both extras include PyTorch 2.16.0, whose wheels target macOS 14. On macOS 13, use `uv sync --frozen --extra native` for the CPU solver.
+
 **Option B: Using pip**
 
 ```bash
@@ -70,8 +73,8 @@ If native kernels are available, you should see information about OpenMP threads
 To visualize simulation results, install the web-based viewer. It is the `strata-web` package of the repository's pnpm workspace, so run these from the repository root:
 
 ```bash
-# Install pnpm if not already installed
-npm install -g pnpm
+# Install pnpm if not already installed (the version pinned in package.json)
+npm install -g pnpm@10.29.3
 
 # Install workspace dependencies (approve the esbuild build script if pnpm asks)
 pnpm install

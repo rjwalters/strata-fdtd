@@ -146,6 +146,8 @@ python benchmarks/benchmark_ade.py --quick
 
 ### 5. Desktop Visualization App
 
+Needs pnpm 10.29.3 (pinned in the root `package.json`) and Rust 1.97 or later.
+
 ```bash
 cd viz
 pnpm install

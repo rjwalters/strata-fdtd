@@ -2,6 +2,10 @@
   "name": "loom-workspace",
   "description": "Loom-managed workspace with AI development orchestration",
   "private": true,
+  "packageManager": "pnpm@10.29.3",
+  "engines": {
+    "pnpm": "^10.29.3"
+  },
   "scripts": {
     "worktree:return": "./.loom/scripts/worktree-return.sh",
     "check:ci": "echo 'No CI checks configured. Customize this script for your project.' && exit 0",
