@@ -410,6 +410,8 @@ class EMFDTDSolver:
 
     def _update_h(self) -> None:
         """H -= (dt / mu) curl E, with the difference arrays stretched by any boundary."""
+        # The shortcut builds no difference arrays, here and in _update_d: anything
+        # that edits them must rule it out, as a boundary does.
         if self._use_native and not self._boundaries:
             _kernels.em_update_h(self.E, self.H, self._dt_over_mu, self._inv_dx)
             return
