@@ -2,14 +2,16 @@
 
 The same Yee-grid machinery the acoustic solver uses (staggered fields, CPML
 absorbing layers, pole-based materials) also solves Maxwell's equations. The
-`strata_fdtd.em` package runs it in 1D, 2D and 3D; these two examples are the
-1D acceptance checks against analytic plane-wave solutions.
+`strata_fdtd.em` package runs it in 1D, 2D and 3D; these examples are checks
+against analytic solutions: two in 1D against plane waves and one in 2D against
+scattering from a cylinder.
 
 Run them from the repository root:
 
 ```bash
 python examples/em/plane_wave_1d.py
 python examples/em/dielectric_slab.py
+python examples/em/cylinder_scattering.py
 ```
 
 ## `plane_wave_1d.py` - Free-space propagation
@@ -34,6 +36,18 @@ coefficients and the Airy formula for the slab.
 
 Typical output (40 cells per wavelength, 5 to 10 GHz): `|r|` within 0.014 and
 `|t|` within 0.003 of the Airy formula, with `|r|^2 + |t|^2 = 1`.
+
+## `cylinder_scattering.py` - Scattering from a dielectric cylinder
+
+A `PlaneWave` (total-field/scattered-field) source surrounds a cylinder of
+`eps_r = 4` and diameter `0.64` wavelengths in 2D, so the probes outside its box
+record the scattered field alone. The run is repeated for both polarisations
+(TM: `E` along the axis; TE: `H` along the axis) at 16 and 32 cells per
+wavelength, and the scattered field on a circle is printed against the series of
+`cylinder_scattering`.
+
+Typical output (at 10 GHz): the relative L2 error over twelve points falls from
+7% to 1.9% (TM) and from 16% to 4.1% (TE) as the spacing is halved.
 
 ## Going further
 

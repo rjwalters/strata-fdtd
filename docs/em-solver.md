@@ -91,8 +91,8 @@ from the one-thread run.
 
 ## Sources
 
-A source adds an electric current density `J` to the displacement update, so
-it radiates into whatever else is in the grid and never reflects what reaches
+A current source adds an electric current density `J` to the displacement
+update, so it radiates into whatever else is in the grid and never reflects what reaches
 it. `CurrentSheet(component, axis, position, waveform)` covers the plane
 `axis = position` (uniform, or a Gaussian beam of a given `width`);
 `ElectricDipole(component, position, waveform)` sits in one Yee cell and is a
@@ -100,6 +100,60 @@ point dipole in 3D, a line current in 2D and a sheet in 1D. The waveform is
 any callable of time: `GaussianPulse(frequency, bandwidth)` or
 `RampedSine(frequency, ramp)`. Current impressed on the conducting outer faces,
 tangential to them, is shorted out.
+
+## Plane wave (total field / scattered field)
+
+`PlaneWave(component, direction, box, waveform)` launches a plane wave that
+exists only inside a box around the object under test. The fields the solver
+holds, and that probes and snapshots record, are the **total** field inside the
+box and on its faces and the **scattered** field (total minus incident) outside
+it. `compute_energy()` sums whichever each cell holds.
+
+Total or scattered is decided by where each component physically sits, not by
+the cell index. `E_x` is half a cell along x from the node and `H_x` half a cell
+along y and z, and likewise for the others. A probe on a high face therefore
+returns both kinds in one record: at `x = high` in 1D, `E_z` is total (it is on
+the face) while `H_y`, half a cell further out, is scattered. Do not combine
+them into a power flux there; probe at least one cell inside the box, or in the
+scattered region outside it.
+
+```python
+from strata_fdtd.em import PlaneWave
+
+solver = EMFDTDSolver(shape=(96, 96, 1), resolution=dx)
+solver.add_boundary(EMPML(depth=16))
+box = ((32 * dx, 64 * dx), (32 * dx, 64 * dx))
+solver.add_source(PlaneWave("z", "+x", box, GaussianPulse(10e9, bandwidth=10e9)))
+```
+
+- `direction` is `+x`, `-x`, `+y`, `-y`, `+z` or `-z`, along an axis wider
+  than one cell; `component` is a transverse axis, the direction of `E`.
+- `box` has one `(low, high)` pair in metres for each axis wider than one cell:
+  an interval in 1D. Faces snap to multiples of the resolution and must be at
+  least one cell clear of the outer faces and of the absorbing layer.
+- The waveform is the incident `E` in V/m on the plane one cell upstream of the
+  face where the wave enters.
+- Every cell on or outside the box faces must be the background medium, so
+  scatterers, substrates and layers that cross the surface are refused. Any
+  background works, dispersive and conducting ones included.
+
+The incident field comes from a private 1D grid with the same backend, cell size,
+timestep and background, so it has exactly the numerical dispersion of the main
+grid: in an empty grid the field outside the box is rounding error (about 300
+dB below the incident peak with float64). That 1D grid ends in its own 40-cell
+absorbing layer. The refusals apply whichever comes first, the wave or the
+boundary or material, and a refused call leaves the solver unchanged.
+
+`cylinder_scattering(k, radius, index, r, theta, polarization)` gives the
+analytic scattered field of an infinite circular cylinder for `"TM"` (E along
+the axis) and `"TE"` (H along the axis), as a multiple of the incident field on
+the axis; `examples/em/cylinder_scattering.py` compares the two.
+
+A material mask holds one medium per cell index, shared by the three `E`
+components although they sit half a cell apart. For a curved object, sample the
+mask at the mean position of the components the problem uses: `(i, j)` for TM,
+`(i + 1/4, j + 1/4)` for TE. The staircased surface then converges at about
+first order in TE.
 
 ## Materials
 
@@ -148,10 +202,20 @@ against their complex indices; half-wave resonances of conducting boxes in 1D
 and 3D; cylindrical spreading of a line source; and that lossless boxes keep
 their energy while dispersive ones only lose it.
 
+`tests/test_em_plane_wave.py` verifies the plane wave: nothing leaves the box
+of an empty grid (below -100 dB) in 1D, both 2D polarisations and 3D; travel
+direction and polarisation; the refusals; identical reruns after `reset()`; and
+scattering from a dielectric cylinder (`eps_r = 4`, `ka = 2`) against the
+series. The error there is the relative L2 norm of the complex scattered field
+at twelve points and three frequencies; it falls from about 14% to 4% (TM) and
+19% to 4.5% (TE) between 16 and 32 cells per wavelength.
+
 ## Limits
 
 - Uniform grids and SI units; float64 arrays, about twelve of grid size.
 - The absorbing layer and the poles are not compiled yet. With the layer the
   kernels are only about two to three times as fast as NumPy (table above).
-- No total-field/scattered-field plane-wave source yet, so 3D scattering
-  benchmarks (Mie) are future work.
+- `PlaneWave` travels along a grid axis only; oblique incidence is not
+  supported.
+- The scattering check is the 2D cylinder. There is no 3D sphere (Mie)
+  benchmark yet, and no near-to-far-field transform.

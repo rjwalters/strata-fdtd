@@ -5,6 +5,7 @@ Main exports:
 - EMPML: Convolutional perfectly matched layer
 - Dielectric and the pole classes: lossless, conducting and dispersive media
 - ElectricDipole, CurrentSheet: electric current density sources
+- PlaneWave: total-field/scattered-field plane wave
 - GaussianPulse, RampedSine: source waveforms
 
 Example:
@@ -14,7 +15,12 @@ Example:
     >>> solver.add_source(CurrentSheet("z", "x", 100e-3, GaussianPulse(10e9)))
 """
 
-from strata_fdtd.em.analytic import fresnel_coefficients, numerical_wavenumber, slab_coefficients
+from strata_fdtd.em.analytic import (
+    cylinder_scattering,
+    fresnel_coefficients,
+    numerical_wavenumber,
+    slab_coefficients,
+)
 from strata_fdtd.em.boundaries import EMPML
 from strata_fdtd.em.materials import (
     C_0,
@@ -31,7 +37,13 @@ from strata_fdtd.em.materials import (
     LorentzPole,
 )
 from strata_fdtd.em.solver import EMFDTDSolver, Probe
-from strata_fdtd.em.sources import CurrentSheet, ElectricDipole, GaussianPulse, RampedSine
+from strata_fdtd.em.sources import (
+    CurrentSheet,
+    ElectricDipole,
+    GaussianPulse,
+    PlaneWave,
+    RampedSine,
+)
 
 __all__ = [
     "EMFDTDSolver",
@@ -47,8 +59,10 @@ __all__ = [
     "WATER",
     "ElectricDipole",
     "CurrentSheet",
+    "PlaneWave",
     "GaussianPulse",
     "RampedSine",
+    "cylinder_scattering",
     "fresnel_coefficients",
     "slab_coefficients",
     "numerical_wavenumber",

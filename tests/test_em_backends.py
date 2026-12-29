@@ -20,6 +20,7 @@ from strata_fdtd.em import (
     EMFDTDSolver,
     GaussianPulse,
     LorentzPole,
+    PlaneWave,
 )
 from strata_fdtd.em import solver as solver_module
 
@@ -152,7 +153,9 @@ def test_python_backend_leaves_the_kernels_alone(monkeypatch):
     recorder = Recorder(solver_module._kernels)
     monkeypatch.setattr(solver_module, "_kernels", recorder)
     solver = EMFDTDSolver(shape=(12, 10, 8), resolution=1e-3, backend="python")
-    solver.add_boundary(EMPML(depth=3))
+    solver.add_boundary(EMPML(depth=2))
+    # The wave steps its own incident grid, which must also honor backend="python".
+    solver.add_source(PlaneWave("z", "+x", ((3e-3, 5e-3),) * 3, GaussianPulse(10e9)))
     solver.step()
     assert not solver.using_native
     assert recorder.calls == []

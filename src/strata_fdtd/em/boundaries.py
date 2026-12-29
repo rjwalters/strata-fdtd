@@ -122,6 +122,10 @@ class EMPML:
                 }
             self._layers.append(layer)
 
+    def depths(self) -> list[tuple[int, int]]:
+        """``(axis, cells)`` of the layer on each side, once initialized."""
+        return [(layer["axis"], layer["e"]["shape"][layer["axis"]]) for layer in self._layers]
+
     def _stretch(self, diffs: list, kind: str) -> None:
         for layer in self._layers:
             a = layer["axis"]

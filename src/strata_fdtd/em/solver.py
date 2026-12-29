@@ -51,7 +51,14 @@ except ImportError:
 
 from .boundaries import EMPML
 from .materials import VACUUM, Dielectric, ade_system
-from .sources import CurrentSheet, ElectricDipole, GaussianPulse, RampedSine
+from .sources import (
+    CurrentSheet,
+    ElectricDipole,
+    GaussianPulse,
+    PlaneWave,
+    RampedSine,
+    _is_background,
+)
 
 __all__ = [
     "EMFDTDSolver",
@@ -59,6 +66,7 @@ __all__ = [
     "Probe",
     "ElectricDipole",
     "CurrentSheet",
+    "PlaneWave",
     "GaussianPulse",
     "RampedSine",
     "Dielectric",
@@ -225,6 +233,7 @@ class EMFDTDSolver:
         self._tmp = np.zeros((3, *self.shape))
 
         self._sources: list = []
+        self._waves: list[PlaneWave] = []
         self._probes: dict[str, Probe] = {}
         self._boundaries: list[EMPML] = []
         self._ade: list[_ADEGroup] | None = None
@@ -317,8 +326,9 @@ class EMFDTDSolver:
 
         Set material regions before stepping (or after ``reset()``): the fields
         and pole states belong to the media they were computed in. Materials
-        that need a smaller timestep must also come before any boundary. A
-        refused call leaves the solver unchanged.
+        that need a smaller timestep must also come before any boundary. With a
+        ``PlaneWave``, media other than the background go strictly inside its
+        box. A refused call leaves the solver unchanged.
         """
         mask = np.asarray(mask, dtype=bool)
         if mask.shape != self.shape:
@@ -337,6 +347,9 @@ class EMFDTDSolver:
                 "This material needs a smaller timestep. Set material regions before "
                 "adding boundaries."
             )
+        if not _is_background(material, self.background):
+            for wave in self._waves:
+                wave.check_cells(mask)
 
         self._materials[material_id] = material
         self._ids[material] = material_id
@@ -346,15 +359,15 @@ class EMFDTDSolver:
         self._dt = min(self._dt, limit)
         self._set_coefficients()
 
-    def add_source(self, source: ElectricDipole | CurrentSheet) -> None:
-        """Add an electric current density source.
+    def add_source(self, source: ElectricDipole | CurrentSheet | PlaneWave) -> None:
+        """Add an electric current density source or a plane wave.
 
         The solver keeps its own bound copy, so one source may drive several
         solvers. Current impressed on the conducting outer faces is shorted out.
         """
         bound = copy.copy(source)
         bound.bind(self)
-        self._sources.append(bound)
+        (self._waves if isinstance(bound, PlaneWave) else self._sources).append(bound)
 
     def add_probe(self, name: str, position: tuple[float, ...]) -> Probe:
         """Record E and H in the cell at ``position`` (metres); returns the ``Probe``."""
@@ -368,6 +381,8 @@ class EMFDTDSolver:
         with its own memory variables."""
         layer = copy.copy(boundary)
         layer.initialize(self)
+        for wave in self._waves:
+            wave.check_layer(self, layer)
         self._boundaries.append(layer)
 
     def enable_snapshots(self, interval: int) -> None:
@@ -410,9 +425,8 @@ class EMFDTDSolver:
 
     def _update_h(self) -> None:
         """H -= (dt / mu) curl E, with the difference arrays stretched by any boundary."""
-        # The shortcut builds no difference arrays, here and in _update_d: anything
-        # that edits them must rule it out, as a boundary does.
-        if self._use_native and not self._boundaries:
+        # Boundaries and plane waves both edit the differences before the curl.
+        if self._use_native and not (self._boundaries or self._waves):
             _kernels.em_update_h(self.E, self.H, self._dt_over_mu, self._inv_dx)
             return
         for a in range(3):
@@ -422,6 +436,8 @@ class EMFDTDSolver:
                 self._difference(self.E, self._diffs[a], a, forward=True)
         for boundary in self._boundaries:
             boundary.h_step(self._diffs)
+        for wave in self._waves:
+            wave.h_step(self, self._diffs)
         if self._use_native:
             _kernels.em_curl_h(*self._diffs, self.H, self._dt_over_mu)
             return
@@ -433,7 +449,7 @@ class EMFDTDSolver:
     def _update_d(self) -> None:
         """D += dt curl H, likewise."""
         dt = self._dt
-        if self._use_native and not self._boundaries:
+        if self._use_native and not (self._boundaries or self._waves):
             _kernels.em_update_d(self.H, self.D, dt, self._inv_dx)
             return
         for a in range(3):
@@ -443,6 +459,8 @@ class EMFDTDSolver:
                 self._difference(self.H, self._diffs[a], a, forward=False)
         for boundary in self._boundaries:
             boundary.e_step(self._diffs)
+        for wave in self._waves:
+            wave.e_step(self._diffs)
         if self._use_native:
             _kernels.em_curl_d(*self._diffs, self.D, dt)
             return
@@ -527,6 +545,8 @@ class EMFDTDSolver:
             g.old.fill(0)
         for boundary in self._boundaries:
             boundary.reset()
+        for wave in self._waves:
+            wave.reset()
         for probe in self._probes.values():
             probe.clear()
         self._snapshots.clear()

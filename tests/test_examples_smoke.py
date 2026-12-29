@@ -54,6 +54,7 @@ PRINTS_ONLY = {
     "loudspeaker_response.py",
     "em/plane_wave_1d.py",
     "em/dielectric_slab.py",
+    "em/cylinder_scattering.py",
 }
 
 EXAMPLE_SCRIPTS = _discover_example_scripts()
@@ -94,6 +95,7 @@ def test_examples_discovered() -> None:
         "sdf_csg/ported_enclosure.py",
         "em/plane_wave_1d.py",
         "em/dielectric_slab.py",
+        "em/cylinder_scattering.py",
     }
     assert expected.issubset(rel_names)
 
