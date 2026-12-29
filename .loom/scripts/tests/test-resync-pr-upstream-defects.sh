@@ -1054,7 +1054,7 @@ printf -- '---\nname: loom-judge\n---\n%s\njudge skill\n' "$MARKER" > "$REL7/def
 mkdir -p "$REL7/defaults/.agents/skills/loom-dir" "$REL7/defaults/.agents/skills/loom-judge/references" \
          "$REL7/defaults/scripts"
 printf 'readme\n' > "$REL7/defaults/.agents/skills/loom-dir/README.md"
-printf -- '---\n%s\nshipped page\n' "$MARKER" > "$REL7/defaults/.agents/skills/loom-judge/references/shipped.md"
+printf -- '%s\nshipped page\n' "$MARKER" > "$REL7/defaults/.agents/skills/loom-judge/references/shipped.md"
 cp "$RESYNC" "$REL7/defaults/scripts/resync-installed.sh"
 assert_eq yes "$(grep -qx 'retire_agent_skill_file() {' "$REL7/defaults/scripts/resync-installed.sh" && echo yes)" "fixture: this release's installer defines the page removal (#17871)"
 assert_eq "" "$(grep -n 'skills' "$REL7/defaults/.loom-retired.list")" "fixture: the retired list names no skill (#16670)"
@@ -1077,20 +1077,23 @@ mkdir -p "$CS/.agents/skills/loom-old/references" "$CS/.agents/skills/loom-judge
 for n in loom-old loom-judge loom-dir; do
     printf -- '---\nname: %s\n---\n%s\nskill\n' "$n" "$MARKER" > "$CS/.agents/skills/$n/SKILL.md"
 done
+LOWER='.agents/skills/loom-lower/skill.md'
+mkdir -p "$CS/${LOWER%/*}"
+cp "$CS/.agents/skills/loom-old/SKILL.md" "$CS/$LOWER"
 printf -- '---\nname: elsewhere\n---\n%s\nskill\n' "$MARKER" > "$CS/.agents/skills/elsewhere/SKILL.md"
 printf 'mine\n' > "$CS/.agents/skills/loom-mine/SKILL.md"
 printf 'detached\n' > "$CS/.agents/skills/loom-detached/SKILL.md"
 ln -s elsewhere "$CS/.agents/skills/loom-linked"
-printf -- '---\n%s\njudge reference\n' "$MARKER" > "$CS/.agents/skills/loom-judge/references/judge-reference.md"
-printf -- '---\n%s\nold reference\n' "$MARKER" > "$CS/.agents/skills/loom-old/references/old-reference.md"
+printf -- '%s\njudge reference\n' "$MARKER" > "$CS/.agents/skills/loom-judge/references/judge-reference.md"
+printf -- '%s\nold reference\n' "$MARKER" > "$CS/.agents/skills/loom-old/references/old-reference.md"
 printf 'no marker here\n' > "$CS/.agents/skills/loom-judge/references/detached.md"
 ln -s ../SKILL.md "$CS/.agents/skills/loom-judge/references/linked-page.md"
 printf 'a directory where the SKILL.md should be\n' > "$CS/.agents/skills/loom-odd/SKILL.md/README.md"
-printf -- '---\n%s\nodd reference\n' "$MARKER" > "$CS/.agents/skills/loom-odd/references/odd-reference.md"
+printf -- '%s\nodd reference\n' "$MARKER" > "$CS/.agents/skills/loom-odd/references/odd-reference.md"
 ln -s ../elsewhere/SKILL.md "$CS/.agents/skills/loom-weird/SKILL.md"
-printf -- '---\n%s\nweird reference\n' "$MARKER" > "$CS/.agents/skills/loom-weird/references/weird-reference.md"
+printf -- '%s\nweird reference\n' "$MARKER" > "$CS/.agents/skills/loom-weird/references/weird-reference.md"
 mkdir -p "$CS/.agents/skills/loom-bare/references"
-printf -- '---\n%s\nbare reference\n' "$MARKER" > "$CS/.agents/skills/loom-bare/references/bare-reference.md"
+printf -- '%s\nbare reference\n' "$MARKER" > "$CS/.agents/skills/loom-bare/references/bare-reference.md"
 # Names holding pathspec characters, each beside a marked sibling the name
 # matches as a pattern; and a name git would display quoted.
 for n in 'pg[1].md' 'st*.md' 'own[1].md'; do
@@ -1104,7 +1107,7 @@ git -C "$CS" init -q -b main
 git -C "$CS" add -A >/dev/null 2>&1
 git -C "$CS" commit -qm "chore: install Loom v0.0.0" >/dev/null 2>&1
 git -C "$CS" worktree add -q --detach "$HS" main
-git -C "$HS" rm -rq .agents/skills/loom-old
+git -C "$HS" rm -rq .agents/skills/loom-old "$LOWER"
 git -C "$HS" commit -qm "$T_VERSIONLESS" >/dev/null 2>&1
 SBASE="$(git -C "$HS" rev-parse main)"
 # sk <tsv> [<base> [<release>]] -- the shipped classifier over <tsv>, read from
@@ -1138,6 +1141,189 @@ for tsv in "${NOT_RETIRE[@]}"; do
     assert_eq OFF_SURFACE "$(cls_of "$OUT" "$p")" "$(printf '%s' "$tsv" | tr '\t' ' ') -> OFF_SURFACE"
     assert_eq dirty "$(last "$OUT")" "and it makes the diff dirty"
 done
+
+# Ownership is the marker's POSITION (#17962). The installer retires a SKILL.md
+# only when the marker is the whole line right after its closed frontmatter,
+# so a base copy that merely quotes it -- in a fence, mid-line, bare on line 1,
+# after an unclosed `---`, or inside the frontmatter -- is the consumer's, and
+# the classifier is no looser. A CRLF copy of the genuine shape still is Loom's.
+# quote_shape <shape> -- a SKILL.md's bytes for each case.
+quote_shape() {
+    case "$1" in
+        fence)    printf -- '---\nname: loom-old\n---\n# Mine\n\n```\n%s\n```\n' "$MARKER" ;;
+        midline)  printf -- '---\nname: loom-old\n---\nsee %s here\n' "$MARKER" ;;
+        bare)     printf '%s\n# Mine\n' "$MARKER" ;;
+        unclosed) printf -- '---\n%s\n# Mine\n' "$MARKER" ;;
+        inside)   printf -- '---\n%s\n---\n# Mine\n' "$MARKER" ;;
+        genuine)  printf -- '---\nname: loom-old\n---\n%s\nskill\n' "$MARKER" ;;
+        crlf)     printf -- '---\r\nname: loom-old\r\n---\r\n%s\r\nskill\r\n' "$MARKER" ;;
+        upper)    quote_shape genuine | LC_ALL=C sed 's/loom-managed-skill/LOOM-MANAGED-SKILL/' ;;
+        noeol)    printf -- '---\nname: loom-old\n---\n%s' "$MARKER" ;;
+        # NUL after every byte, as UTF-16LE encodes ASCII: no literal marker.
+        utf16)    quote_shape genuine | LC_ALL=C sed 's/./&~/g' | LC_ALL=C tr '~' '\000' ;;
+        nul)      printf -- '---\nname: loom-old\n---\n<!-- loom-managed\000-skill -->\n' ;;
+    esac
+}
+SBASE_QUOTED="$SBASE"
+for shape in fence midline bare unclosed inside; do
+    quote_shape "$shape" > "$CS/.agents/skills/loom-old/SKILL.md"
+    git -C "$CS" add -- .agents/skills/loom-old/SKILL.md
+    git -C "$CS" commit -qm "base copy that has the marker: $shape" >/dev/null 2>&1
+    assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "$(git -C "$CS" rev-parse main)")" "a base copy whose marker is $shape -> OFF_SURFACE: the installer would keep it"
+done
+quote_shape crlf > "$CS/.agents/skills/loom-old/SKILL.md"
+git -C "$CS" add -- .agents/skills/loom-old/SKILL.md
+git -C "$CS" commit -qm "base copy: CRLF" >/dev/null 2>&1
+assert_eq PAYLOAD "$(sk_cls "$RM_OLD" "$OLD" "$(git -C "$CS" rev-parse main)")" "a base copy in the generator's shape, checked out with CRLF -> PAYLOAD"
+# The release side of the same rule: a release whose only SKILL.md quotes the
+# marker ships no generated skill, so its installer retires nothing.
+REL7_QUOTED="$WORKDIR/release7-quoted"; cp -a "$REL7" "$REL7_QUOTED"
+quote_shape fence > "$REL7_QUOTED/defaults/.agents/skills/loom-judge/SKILL.md"
+assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "$SBASE_QUOTED" "$REL7_QUOTED")" "a release whose only skill quotes the marker -> OFF_SURFACE"
+quote_shape crlf > "$REL7_QUOTED/defaults/.agents/skills/loom-judge/SKILL.md"
+assert_eq PAYLOAD "$(sk_cls "$RM_OLD" "$OLD" "$SBASE_QUOTED" "$REL7_QUOTED")" "a release whose one skill is a CRLF generated file -> PAYLOAD"
+
+# One rule in three places. The installer, the landing script and this
+# classifier each carry the predicate; extracted verbatim, they must agree on
+# every shape, or one of them retires on less than the installer would.
+INSTALLER_GENERATED="$(sed -n '/^agent_skill_is_generated() {$/,/^}$/p' "$RESYNC")"
+LANDING_GENERATED="$(sed -n '/^generated_skill_md() {$/,/^}$/p' "$LAND_RESYNC")"
+CLASSIFIER_GENERATED="$(printf '%s' "$SHARED_FN" | sed -n '/^_resync_generated() {$/,/^}$/p')"
+for extracted in "$INSTALLER_GENERATED" "$LANDING_GENERATED" "$CLASSIFIER_GENERATED"; do
+    [[ -n "$extracted" ]] || { echo "FATAL: could not read the generated-skill predicate from every script" >&2; exit 1; }
+done
+# Each script's own marker constant goes with its function.
+INSTALLER_MARKER="$(sed -n '/^AGENT_SKILL_MARKER=/p' "$RESYNC")"
+LANDING_MARKER="$(sed -n '/^AGENT_SKILL_MARKER=/p' "$LAND_RESYNC")"
+[[ -n "$INSTALLER_MARKER" && -n "$LANDING_MARKER" ]] || { echo "FATAL: could not read AGENT_SKILL_MARKER from every script" >&2; exit 1; }
+for shape in fence midline bare unclosed inside genuine crlf noeol utf16 nul upper; do
+    a="$(eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; quote_shape "$shape" | agent_skill_is_generated SKILL.md && echo yes || echo no)"
+    b="$(eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; quote_shape "$shape" | generated_skill_md && echo yes || echo no)"
+    c="$(eval "$CLASSIFIER_GENERATED"; quote_shape "$shape" | _resync_generated SKILL.md && echo yes || echo no)"
+    assert_eq "$a" "$b" "the landing script and the installer agree on a SKILL.md whose marker is $shape"
+    assert_eq "$a" "$c" "the classifier and the installer agree on a SKILL.md whose marker is $shape"
+    a="$(eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; quote_shape "$shape" | agent_skill_is_generated page.md && echo yes || echo no)"
+    b="$(eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; quote_shape "$shape" | generated_skill_md 1 && echo yes || echo no)"
+    assert_eq "$a" "$b" "the landing script and the installer agree on a page whose marker is $shape"
+done
+assert_eq yes "$(eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; quote_shape genuine | agent_skill_is_generated SKILL.md && echo yes || echo no)" "fixture: the genuine shape is generated"
+assert_eq no "$(eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; quote_shape fence | agent_skill_is_generated SKILL.md && echo yes || echo no)" "fixture: a fenced quote is not"
+for shape in noeol:yes utf16:no nul:no; do
+    assert_eq "${shape#*:}" "$(eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; quote_shape "${shape%:*}" | agent_skill_is_generated SKILL.md && echo yes || echo no)" "the installer's answer on ${shape%:*}, as the native predicate gives it"
+done
+# A caller's `nocasematch` must not widen the marker comparison.
+assert_eq no "$(shopt -s nocasematch; eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; quote_shape upper | agent_skill_is_generated SKILL.md && echo yes || echo no)" "the installer rejects an uppercase marker under nocasematch"
+assert_eq no "$(shopt -s nocasematch; eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; quote_shape upper | generated_skill_md && echo yes || echo no)" "the landing script rejects an uppercase marker under nocasematch"
+assert_eq no "$(shopt -s nocasematch; eval "$CLASSIFIER_GENERATED"; quote_shape upper | _resync_generated SKILL.md && echo yes || echo no)" "the classifier rejects an uppercase marker under nocasematch"
+# The same bytes under a lowercase filename are a page. Exercise the paths,
+# since testing only the marker readers would bypass the filename checks.
+LANDING_SKILL_RESYNC="$(sed -n '/^is_agent_skill_resync() {$/,/^}$/p' "$LAND_RESYNC")"
+LANDING_KEEPS="$(sed -n '/^checkout_keeps_bytes() {$/,/^}$/p' "$LAND_RESYNC")"
+[[ -n "$LANDING_SKILL_RESYNC" ]] || { echo "FATAL: could not read is_agent_skill_resync" >&2; exit 1; }
+i="$(shopt -s nocasematch; eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"
+    agent_skill_is_generated "${LOWER##*/}" < "$CS/$LOWER" && echo yes || echo no)"
+rm "$CS/$LOWER"
+l="$(shopt -s nocasematch; set -o pipefail
+    eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; eval "$LANDING_KEEPS"; eval "$LANDING_SKILL_RESYNC"
+    REPO_ROOT="$CS" RELEASE_DEFAULTS="$REL7/defaults" is_agent_skill_resync "$LOWER" ' D' && echo yes || echo no)"
+git -C "$CS" restore -- "$LOWER"
+c="$(shopt -s nocasematch; sk_cls $'removed\t'"$LOWER" "$LOWER")"
+assert_eq no "$i" "the installer treats a lowercase skill.md as a page under nocasematch"
+assert_eq "$i" "$l" "the landing script agrees with the installer about the lowercase filename"
+assert_eq OFF_SURFACE "$c" "the classifier refuses the lowercase filename as a skill retirement"
+# A blob far larger than any pipe buffer: the reader stops deciding after the
+# marker, and must still not kill its producer with SIGPIPE under pipefail.
+big_shape() { quote_shape genuine; head -c 1048576 /dev/zero | LC_ALL=C tr '\000' 'x'; }
+BIG_REPO="$WORKDIR/big-blob"; git init -q "$BIG_REPO"
+BIG_OID="$(big_shape | git -C "$BIG_REPO" hash-object -w --stdin)"
+assert_eq 0 "$(set -o pipefail; eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; git -C "$BIG_REPO" cat-file blob "$BIG_OID" | generated_skill_md; echo $?)" "the landing pipeline accepts a genuine blob larger than the pipe"
+assert_eq 0 "$(set -o pipefail; eval "$CLASSIFIER_GENERATED"; git -C "$BIG_REPO" cat-file blob "$BIG_OID" | _resync_generated SKILL.md; echo $?)" "the classifier pipeline accepts a genuine blob larger than the pipe"
+big_shape > "$CS/.agents/skills/loom-old/SKILL.md"
+git -C "$CS" add -- .agents/skills/loom-old/SKILL.md
+git -C "$CS" commit -qm "base copy: larger than the pipe" >/dev/null 2>&1
+assert_eq PAYLOAD "$(set -o pipefail; sk_cls "$RM_OLD" "$OLD" "$(git -C "$CS" rev-parse main)")" "a base copy larger than the pipe -> PAYLOAD under pipefail"
+# A first line of 1 MiB is rejected in linear time, not stripped character by
+# character: every reader, on every resync, sees every unshipped file.
+long_line() { head -c 1048576 /dev/zero | LC_ALL=C tr '\000' 'x'; }
+LONG_START=$SECONDS
+for k in note.md SKILL.md; do
+    assert_eq 1 "$(set -o pipefail; eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; long_line | agent_skill_is_generated "$k"; echo $?)" "the installer rejects a 1 MiB first line in $k"
+done
+assert_eq 1 "$(set -o pipefail; eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; long_line | generated_skill_md; echo $?)" "the landing script rejects a 1 MiB first line"
+assert_eq 1 "$(set -o pipefail; eval "$CLASSIFIER_GENERATED"; long_line | _resync_generated SKILL.md; echo $?)" "the classifier rejects a 1 MiB first line"
+assert_eq yes "$([[ $((SECONDS - LONG_START)) -lt 20 ]] && echo yes || echo no)" "the long-line cases finish quickly"
+# A real checkout under working-tree-encoding: the blob has the generated shape,
+# the file the installer reads does not, so neither blob reader vouches for it.
+ENC="$WORKDIR/encoded"; git init -q "$ENC"
+git -C "$ENC" config user.email t@example.com; git -C "$ENC" config user.name t
+mkdir -p "$ENC/.agents/skills/loom-old"
+echo '*.md text working-tree-encoding=UTF-16LE' > "$ENC/.gitattributes"
+quote_shape genuine | iconv -f UTF-8 -t UTF-16LE > "$ENC/$OLD"
+git -C "$ENC" add -A; git -C "$ENC" commit -qm base
+rm "$ENC/$OLD"; git -C "$ENC" checkout -q -- "$OLD"
+assert_eq 1 "$(eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"; agent_skill_is_generated SKILL.md < "$ENC/$OLD"; echo $?)" "the installer keeps a UTF-16LE checkout"
+assert_eq 0 "$(eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; git -C "$ENC" cat-file blob "HEAD:$OLD" | generated_skill_md; echo $?)" "its stored blob has the generated shape"
+rm "$ENC/$OLD"
+ENC_BASE="$(git -C "$ENC" rev-parse HEAD)"
+check_skill_removal() {
+    local base="$1" landing="$2" classifier="$3" scenario="$4"
+    assert_eq "$landing" "$(eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; eval "$LANDING_KEEPS"; eval "$LANDING_SKILL_RESYNC"
+        REPO_ROOT="$ENC" RELEASE_DEFAULTS="$REL7/defaults" is_agent_skill_resync "$OLD" ' D' && echo yes || echo no)" "landing $scenario"
+    assert_eq "$classifier" "$(_resync_retired_skill "$REL7" "$ENC" "$base" "$OLD" "" && echo yes || echo no)" "classifier $scenario"
+}
+check_skill_removal "$ENC_BASE" no no "refuses a checkout-converted skill"
+printf '*.png -text\n' > "$ENC/.gitattributes"
+check_skill_removal "$ENC_BASE" no no "still refuses after an unstaged attribute edit"
+git -C "$ENC" rm -qf .gitattributes  # remove the rule from the index too
+check_skill_removal "$ENC_BASE" no no "still refuses after the rule is removed from the index and worktree"
+
+# The same blob in a commit without a conversion for this path. With HEAD
+# now clean, only the classifier still reads the encoded base.
+printf '*.png -text\n' > "$ENC/.gitattributes"
+git -C "$ENC" add -- .gitattributes
+git -C "$ENC" commit -qm "Keep only a PNG rule"
+CLEAN_BASE="$(git -C "$ENC" rev-parse HEAD)"
+assert_eq "$(git -C "$ENC" rev-parse "$ENC_BASE:$OLD")" "$(git -C "$ENC" rev-parse "$CLEAN_BASE:$OLD")" "the two commits store the same skill blob"
+check_skill_removal "$ENC_BASE" yes no "uses its own blob's commit when HEAD and DIFF_BASE differ"
+check_skill_removal "$CLEAN_BASE" yes yes "accepts the skill with only a PNG text rule"
+for rule in 'working-tree-encoding=UTF-16LE' 'filter=local'; do
+    printf '*.md %s\n' "$rule" > "$ENC/.git/info/attributes"
+    check_skill_removal "$CLEAN_BASE" no no "refuses a local $rule conversion"
+done
+rm "$ENC/.git/info/attributes"
+printf '*.png filter=lfs\n' > "$ENC/.gitattributes"
+git -C "$ENC" commit -qm "Apply the filter only to PNGs" -- .gitattributes
+CLEAN_BASE="$(git -C "$ENC" rev-parse HEAD)"
+check_skill_removal "$CLEAN_BASE" yes yes "accepts the skill with only an unrelated PNG filter"
+printf '*.md filter=local\n' > "$ENC/.gitattributes"
+check_skill_removal "$CLEAN_BASE" no no "refuses a conversion added only in the worktree"
+
+# Exercise the Git 2.38/2.39 interface even on newer CI hosts. Only the
+# unavailable check-attr option is stubbed; both attribute reads use real Git.
+LEGACY_GIT_BIN="$WORKDIR/git-pre-2.40"
+mkdir -p "$LEGACY_GIT_BIN"
+RESYNC_TEST_REAL_GIT="$(command -v git)"
+export RESYNC_TEST_REAL_GIT
+cat > "$LEGACY_GIT_BIN/git" <<'SH'
+#!/usr/bin/env bash
+if [[ " $* " == *' check-attr '* ]]; then
+    for arg; do
+        case "$arg" in --source|--source=*) exit 129 ;; esac
+    done
+fi
+exec "$RESYNC_TEST_REAL_GIT" "$@"
+SH
+chmod +x "$LEGACY_GIT_BIN/git"
+printf 'already staged\n' > "$ENC/note"
+git -C "$ENC" add -- note
+STAGED_TREE="$(git -C "$ENC" write-tree)"
+PATH="$LEGACY_GIT_BIN:$PATH" check_skill_removal "$CLEAN_BASE" no no "honors checkout-only attributes on Git before 2.40"
+git -C "$ENC" restore -- .gitattributes
+PATH="$LEGACY_GIT_BIN:$PATH" check_skill_removal "$CLEAN_BASE" yes yes "accepts a genuine retirement on Git before 2.40"
+PATH="$LEGACY_GIT_BIN:$PATH" check_skill_removal "$ENC_BASE" yes no "uses the selected commit's attributes on Git before 2.40"
+assert_eq "$STAGED_TREE" "$(git -C "$ENC" write-tree)" "attribute proofs preserve the consumer's staged changes"
+
+rm -rf "$REL7_QUOTED"
 
 # Fail closed on a diff base it cannot read.
 assert_eq OFF_SURFACE "$(sk_cls "$RM_OLD" "$OLD" "")" "no diff base given -> OFF_SURFACE"
@@ -1425,14 +1611,16 @@ assert_eq 2 "$(tsv_scope $'x\nRESYNC_PR_SCOPE=clean' | wc -l | tr -d ' ')" "a na
 echo "renamed entries (#17374)"
 RELR="$WORKDIR/release-rename"
 mkdir -p "$RELR/defaults/.agents/skills/loom-judge/references" "$RELR/defaults/scripts"
-printf '<!-- loom-managed-skill -->\n# judge\n' > "$RELR/defaults/.agents/skills/loom-judge/SKILL.md"
+# The generator's shape for both copies (#17962): the v0.20.125 move was of a
+# genuine generated skill, whose marker follows its closed frontmatter.
+printf -- '---\nname: loom-judge\n---\n<!-- loom-managed-skill -->\n# judge\n' > "$RELR/defaults/.agents/skills/loom-judge/SKILL.md"
 printf '# judge reference\n' > "$RELR/defaults/.agents/skills/loom-judge/references/judge-reference.md"
 printf 'tool\n' > "$RELR/defaults/scripts/tool.sh"
 printf 'scripts/status.sh\n' > "$RELR/defaults/.loom-retired.list"
 
 HR="$WORKDIR/head-rename"
 mkdir -p "$HR/.agents/skills/loom-judge-reference" "$HR/.agents/skills/loom-custom" "$HR/.loom/scripts"
-printf '<!-- loom-managed-skill -->\n# judge reference\n' > "$HR/.agents/skills/loom-judge-reference/SKILL.md"
+printf -- '---\nname: loom-judge-reference\n---\n<!-- loom-managed-skill -->\n# judge reference\n' > "$HR/.agents/skills/loom-judge-reference/SKILL.md"
 printf '# consumer-authored skill\n' > "$HR/.agents/skills/loom-custom/SKILL.md"
 printf 'old status\n' > "$HR/.loom/scripts/status.sh"
 git -C "$HR" init -q

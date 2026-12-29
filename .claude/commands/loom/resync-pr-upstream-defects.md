@@ -345,23 +345,65 @@ _resync_base_mode() {
   printf '%s\n' "${entry%% *}"
 }
 
-# _resync_base_marked <pr-head-checkout> <diff-base-commit> <path> -- the entry
-# at exactly <path> in <diff-base-commit> is a regular file carrying the marker.
-# The blob is named as <commit>:<path>, never a pathspec, which would let a
-# sibling matching <path> as a pattern supply the marker.
+# _resync_generated <path in its skill dir> (stdin: the file) -- the installer's
+# agent_skill_is_generated (#17962): the marker is a whole line where the
+# generator writes it, line 1 of a page, or right after the closed frontmatter
+# of a SKILL.md. A file that only quotes it is the consumer's.
+_resync_generated() {
+  local page=1
+  [ "$1" = SKILL.md ] && page=0
+  LC_ALL=C tr '\000' '\001' | LC_ALL=C awk -v page="$page" -v marker='<!-- loom-managed-skill -->' '
+    done { next }
+    { sub(/\r$/, "") }
+    page { found = ($0 == marker); done = 1; next }
+    NR == 1 { done = ($0 != "---"); next }
+    closed { found = ($0 == marker); done = 1; next }
+    $0 == "---" { closed = 1 }
+    END { exit !found }
+  '
+}
+
+# Check checkout and committed attributes, as in land-resync-commit.sh.
+_resync_checkout_keeps_bytes() {
+  local root="$1" commit="$2" attrs scratch
+  local -a query=(working-tree-encoding filter -- "$3")
+  attrs="$(
+    git -C "$root" check-attr "${query[@]}" || exit 1
+    git -C "$root" check-attr --source="$commit" "${query[@]}" 2>/dev/null && exit 0
+    [[ $? -eq 129 ]] || exit 1
+    # Git before 2.40 lacks --source. Read the commit's attributes from
+    # a private index, without running hooks or sharing index state.
+    scratch="$(mktemp -d)" || exit 1
+    [[ "$scratch" == /* ]] || scratch="$PWD/$scratch"
+    trap 'rm -rf -- "$scratch"' EXIT
+    export GIT_INDEX_FILE="$scratch/index"
+    git -C "$root" -c core.hooksPath=/dev/null -c core.splitIndex=false -c core.fsmonitor=false \
+      read-tree "$commit" || exit 1
+    git -C "$root" check-attr --cached "${query[@]}"
+  )" || return 1
+  # Each lookup must report both attributes as unset or unspecified.
+  LC_ALL=C awk '/: (unspecified|unset)$/ { ok++ } END { exit !(NR == 4 && ok == 4) }' <<<"$attrs"
+}
+
+# _resync_base_marked <pr-head-checkout> <commit> <path> <path in its skill dir>
+# -- the entry at exactly <path> in <commit> is a regular generated file. The
+# blob is named <commit>:<path>, never a pathspec, which a sibling could match.
+# An encoding or filter attribute fails if .gitattributes sets it at <commit> or
+# in this reviewer's checkout: the installer then read other bytes than the
+# blob's. A rule only the producing clone has is not visible here (#18024).
 _resync_base_marked() {
   local mode
   mode="$(_resync_base_mode "$1" "$2" "$3")" || return 1
   case "$mode" in 100644|100755) ;; *) return 1 ;; esac
-  (set -o pipefail; git -C "$1" cat-file blob "$2:$3" 2>/dev/null | grep -F -e '<!-- loom-managed-skill -->' >/dev/null)
+  _resync_checkout_keeps_bytes "$1" "$2" "$3" || return 1
+  (set -o pipefail; git -C "$1" cat-file blob "$2:$3" 2>/dev/null | _resync_generated "$4")
 }
 
 # _resync_retired_skill <release-tree> <pr-head-checkout> <target-commit>
 # <path> <pins> -- succeed only when <path> is a removal the RELEASE's installer
 # makes itself: what its retire_agent_skills() deletes. That set is derived
-# (installed minus shipped) and never listed in .loom-retired.list (#16670),
-# because ownership is proven by the marker in the file -- so this is the
-# installer's own predicate, read where the installer reads it. Two shapes:
+# (installed minus shipped), never listed in .loom-retired.list (#16670), so
+# this is the installer's own predicate. Two shapes:
 #   .agents/skills/loom-<name>/SKILL.md  the skill (#12507): the release
 #                                        ships no defaults/.agents/skills/<name>/
 #   .agents/skills/loom-<name>/<path>    a page beside it, basename not
@@ -371,18 +413,14 @@ _resync_base_marked() {
 #                                        from before #17871 keeps every page
 # A link or file above that path in the release keeps it, as in the installer.
 # Either way the release holds defaults/.agents/skills with at least one
-# marker-carrying skill (it removes nothing otherwise); the copy at
-# <target-commit> carries the `<!-- loom-managed-skill -->` marker; and no
-# .loom/resync-ignore pin holds it, in any spelling the installer honours
-# (_resync_pins). A page is a regular file at the base, under a skill
-# whose SKILL.md there is a regular file or is absent; the installer's walk
-# is `find -type f ! -name SKILL.md`. Nothing
-# from the checkout is executed and nothing is written; a few git reads look
-# at that commit.
-# Any read failure fails: the caller reads that as not retired.
+# generated skill (it removes nothing otherwise); the copy at <target-commit>
+# is generated (_resync_base_marked); and no .loom/resync-ignore pin holds it,
+# in any spelling the installer honours (_resync_pins). A page's skill has a
+# SKILL.md there that is a regular file or absent. Nothing from the checkout is
+# executed or written. Any read failure fails: the caller reads "not retired".
 _resync_retired_skill() {
   local rel="${1:-}" root="${2:-}" base="${3:-}" p="${4:-}" name rest s mode valid=0
-  local marker='<!-- loom-managed-skill -->' at walk
+  local at walk
   [[ "$base" =~ ^[0-9a-f]{40,64}$ ]] || return 1             # a full commit id, never an option or a ref
   [[ "$p" =~ ^\.agents/skills/(loom-[^/]+)/(.+)$ ]] || return 1
   name="${BASH_REMATCH[1]}"; rest="${BASH_REMATCH[2]}"
@@ -393,24 +431,24 @@ _resync_retired_skill() {
     [[ -L "$at" || ( -e "$at" && ! -d "$at" ) ]] && return 1
   done
   for s in "$rel"/defaults/.agents/skills/loom-*/SKILL.md; do
-    [[ -f "$s" && -r "$s" ]] && grep -qF -e "$marker" "$s" 2>/dev/null && { valid=1; break; }
+    [[ -f "$s" && -r "$s" ]] && _resync_generated SKILL.md < "$s" && { valid=1; break; }
   done
   [[ "$valid" -eq 1 ]] || return 1
-  if [[ "$rest" == SKILL.md ]]; then
+  if [ "$rest" = SKILL.md ]; then  # [ ]: nocasematch must not match skill.md
     [[ -e "$rel/defaults/.agents/skills/$name" || -L "$rel/defaults/.agents/skills/$name" ]] && return 1
     _resync_hit "$5" "agents-skills/$name/SKILL.md" && return 1
-    _resync_base_marked "$root" "$base" "$p"
+    _resync_base_marked "$root" "$base" "$p" "$rest"
     return
   fi
   # A page. A nested file named SKILL.md is never a candidate.
-  [[ "${rest##*/}" != SKILL.md ]] || return 1
+  [ "${rest##*/}" != SKILL.md ] || return 1
   # Shipped: a file, a link or a directory at its path.
   [[ -e "$rel/defaults/.agents/skills/$name/$rest" || -L "$rel/defaults/.agents/skills/$name/$rest" ]] && return 1
   grep -qx 'retire_agent_skill_file() {' "$rel/defaults/scripts/resync-installed.sh" 2>/dev/null || return 1
   _resync_hit "$5" "$p" && return 1
   mode="$(_resync_base_mode "$root" "$base" ".agents/skills/$name/SKILL.md")" || return 1
   case "$mode" in ''|100644|100755) ;; *) return 1 ;; esac
-  _resync_base_marked "$root" "$base" "$p"
+  _resync_base_marked "$root" "$base" "$p" "$rest"
 }
 
 # _resync_upstream_path <installed-path> <mappings...> -- print its defaults/
@@ -689,14 +727,11 @@ the release's own `ensure_agents_hooks_json` in a scratch repository. It
 requires the head's `.loom/hooks/guard-agy-bridge.sh` to be a regular,
 non-symlink file matching the release bridge byte for byte, rejects symlinked
 registration paths, and requires each registration to be a single JSON object.
-The proof needs Perl's core `JSON::PP` module to validate the base, head, and
-replay before jq normalizes them. If validation cannot run, the file reads
-`OFF_SURFACE`.
+The proof needs Perl's core `JSON::PP`; without it the file reads `OFF_SURFACE`.
 The replay must match the head's JSON (key order ignored, array order kept)
 and committed Git mode. The installer creates a non-executable registration
-and preserves the existing mode on update. For first-time additions, Git
-evaluates the committed `.gitignore` files from `DIFF_BASE` in the scratch
-repository. An ignored addition reads `OFF_SURFACE`. A match reads `MANAGED`, no
+and preserves the existing mode on update. An addition that the `.gitignore`
+files at `DIFF_BASE` ignore reads `OFF_SURFACE`. A match reads `MANAGED`, no
 hand-read. Anything else, a removed registration
 included, reads `OFF_SURFACE` and blocks. A pin on the file in any spelling
 `is_ignored()` honours (including `./.loom/.agents/hooks.json`) keeps it
@@ -706,10 +741,11 @@ included, reads `OFF_SURFACE` and blocks. A pin on the file in any spelling
 (#17282). The release's `retire_agent_skills()` deletes an installed
 `.agents/skills/loom-<name>/SKILL.md` once the release stops shipping the
 skill, and since #17871 any page beside a `SKILL.md` that it no longer
-generates. The `<!-- loom-managed-skill -->` marker in the file proves
-ownership. `_resync_retired_skill` mirrors both and reads `PAYLOAD` when the
-release ships nothing at the path, the copy at `TARGET` is a regular file with
-the marker, and no pin at the head or `TARGET` holds it. For a page, the
+generates. The `<!-- loom-managed-skill -->` line proves ownership only where
+the generator writes it (#17962); a file that quotes it is the repo's.
+`_resync_retired_skill` mirrors both and reads `PAYLOAD` when the
+release ships nothing at the path, the copy at `TARGET` is a regular generated
+file, and no pin at the head or `TARGET` holds it. For a page, the
 release's installer must also define `retire_agent_skill_file()`, and the
 skill's `SKILL.md` at `TARGET` must be a regular file or absent. A path below
 a release symlink or file is kept. Anything unproven reads `OFF_SURFACE`, and
@@ -718,12 +754,17 @@ a pin reads `REPO_OWNED` in any spelling `is_ignored()` honours, including
 #17295). Either blocks: the bytes
 proof cannot tell that removal from a deletion of the repo's own.
 
+**Known limit (#18024).** The generated-file check reads the committed blob, not
+the producing checkout's bytes, which are what the installer reads. A
+`working-tree-encoding` or `filter` rule present only in the producing clone
+(`.git/info/attributes`, or a global or system attributes file) is not visible
+here. So a separately made deletion (by hand, or by another tool) of a file the
+installer would have kept is still accepted as `PAYLOAD`.
+
 ### File it upstream (Judge and Doctor)
 
-**Search first.** An open match gets a
-comment with your evidence and this PR's link. A closed one gets a comment,
-and a reopen only when you confirmed the defect is still on that repo's
-`main`. Otherwise file one issue per defect, naming the installed path, its
+**Search first.** A match gets a comment with your evidence and this PR's
+link; reopen a closed one only when the defect is still on that repo's `main`. Otherwise file one issue per defect, naming the installed path, its
 `defaults/` counterpart, the release (`loom_commit` above), this PR, and —
 kept apart — what you observed and what you only suspect ("Observed vs.
 inferred", above). Pinning the file in `.loom/resync-ignore` is not a

@@ -92,7 +92,9 @@ chmod +x "$WORK/.loom/scripts/post-comment.sh"
 # FIX_EVENTS   issues/N/events payload; FIX_EVENTS_FAIL=1 makes the read fail
 # FIX_CENSUS_ISSUES / FIX_CENSUS_COMMENTS_DIR  REST candidate pages + per-PR comment pages for the census (#16698)
 # #13200: the facts file lives under /tmp/loom-champion/<sha256 of the git common dir, first 12 hex>, not in .git.
-FACTS_DIR="/tmp/loom-champion/$(printf '%s\n' "$WORK" | sha256sum | cut -c1-12)"
+FACTS_KEY="$(printf '%s\n' "$WORK" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)"
+[[ "$FACTS_KEY" =~ ^[0-9a-f]{12}$ ]] || { echo "FAIL: could not derive the facts key"; exit 1; }
+FACTS_DIR="/tmp/loom-champion/$FACTS_KEY"
 mkdir -p "$FACTS_DIR"; trap 'rm -rf "$WORK" "$FACTS_DIR"' EXIT
 git() { [[ "$*" == "rev-parse --path-format=absolute --git-common-dir" ]] && echo "$WORK"; }
 # Write the "0. PR facts" file the precheck reads, from FIX_PR + FIX_COMMENTS.

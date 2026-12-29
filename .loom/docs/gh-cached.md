@@ -295,10 +295,35 @@ degrades to that real `gh`.
   `event`/`workflow`, a branch/URL selector, `GH_FORCE_TTY`, `CLICOLOR_FORCE`
   or `GH_DEBUG`/`DEBUG`. Golden fixtures from `gh` 2.100.0 pin the output
   (`loom-daemon/src/agent_gh/fixtures/pr_checks/`). `gh pr view --json
-  statusCheckRollup` still **passes through**: `gh` prints GraphQL's
+  statusCheckRollup` still **passes through** outside agent sessions (and is
+  **blocked** inside agent sessions with a redirect to `loom-daemon forge
+  wait-checks <N>` / `gh pr checks <N>`, #18048): `gh` prints GraphQL's
   `contexts` order, which no REST read exposes (#10629).
-- **Escape hatch**: `LOOM_GH_NO_CACHE=1` (also `GH_CACHE_DISABLE=1`) forces a
-  real call. Env-only: there is no `--fresh` flag, since plain `gh` rejects it (#3547).
+- **Agent enforcement boundary (#18048)**: when `LOOM_ROLE` or `LOOM_SWEEP_ID`
+  is set (or `LOOM_GH_GUARD=1`), the front acts as a `lake`-style safety
+  wrapper (`agent_gh::guard`):
+  - Refuses `gh auth token`, `gh auth status --show-token` (`-t`), `gh issue
+    create`, `gh pr create`, `gh pr merge`, and `gh pr view --json
+    …statusCheckRollup…` with an actionable `BLOCKED` banner naming the exact
+    sanctioned Loom script or subcommand (`./.loom/scripts/{create-issue,
+    create-pr,merge-pr}.sh`, `loom-daemon forge wait-checks <N>`, `gh pr
+    checks <N>`). Loom's own `.loom/scripts/*.sh` wrappers pass
+    `LOOM_GH_SANCTIONED_SCRIPT=1` (and `GhInvocation` children carry
+    `LOOM_GH_BOOKED=1`) so sanctioned callers pass through; `LOOM_GH_UNSAFE=1`
+    is the operator-only break-glass escape hatch.
+  - Ignores `LOOM_GH_NO_CACHE=1`, `GH_CACHE_DISABLE=1`, and
+    `LOOM_ETAG_LIST_DISABLE=1` unless `LOOM_GH_UNSAFE=1` (or sanctioned/booked),
+    so subshells cannot turn off ETag revalidation.
+- **Read-only GraphQL gateway routing (#18048)**: `read_route.rs` classifies
+  `gh api graphql` (or `/graphql`) with a single inline `query=…` field, no
+  `mutation`/`subscription` operation, no `viewer*` identifier (#9872) or
+  global `search`, and a unanimous target owner (`-f/-F` variables, inline
+  `repository(owner: …)`, `-R`, `GH_REPO`, `origin`) as a pooled read, routing
+  it through the `github-proxy` gateway profile -> reader App -> shed (#12394)
+  instead of the shared writer App.
+- **Escape hatch**: outside agent sessions (or with `LOOM_GH_UNSAFE=1`),
+  `LOOM_GH_NO_CACHE=1` (also `GH_CACHE_DISABLE=1`) forces a real call.
+  Env-only: there is no `--fresh` flag, since plain `gh` rejects it (#3547).
 - **Opt out of the shim**: `LOOM_GH_SHIM=0` at worker spawn or session start.
 - **Interactive sessions (#10516)**: a `SessionStart` hook
   (`defaults/hooks/gh-front-env.sh`, wired user-scope by

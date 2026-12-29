@@ -123,6 +123,11 @@ assert_doc "$CHAMPION_MD" "KEPT_SET_PATTERNS\` stays hardcoded" "doc states the 
 assert_doc "$CHAMPION_MD" "compared byte-for-byte like any kept-set file (#13486)" "champion-pr-merge.md documents the tests/ exemption"
 assert_doc "$CHAMPION_REF_MD" "Bump Repo Skills <from> -> <X.Y.Z>" "champion-reference.md documents the Repo Skills variant"
 assert_doc "$CHAMPION_REF_MD" "Resync waiver (#13096)" "champion-reference.md documents the waiver"
+assert_doc "$CHAMPION_REF_MD" 'Use that answer and its reported reason' "champion-reference.md defers eligibility to the verb"
+assert_not_contains "$(cat "$CHAMPION_REF_MD")" "changed file outside" "champion-reference.md states no directory shortcut (co-owned files can be eligible)"
+# Sticky holds: the release decision lives in the owning outcomes table only.
+assert_doc "$CHAMPION_REF_MD" 'outcomes table alone decides' "champion-reference.md defers hold release to the outcomes table"
+assert_not_contains "$(cat "$CHAMPION_REF_MD")" "five signals listed" "champion-reference.md restates no release-signal list"
 assert_doc "$CHAMPION_MD" "Step 3b: Close Superseded Resync PRs" "champion-pr-merge.md closes superseded resyncs"
 assert_doc "$CHAMPION_MD" 'hold under the kept set and cite' "the hold bullet is told to cite the waiver reason"
 assert_doc "$CHAMPION_MD" '$RESYNC_WAIVER_REASON` verbatim in the hold bullet' "the reason is cited verbatim, not restated as a bare exit (#15867)"

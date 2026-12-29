@@ -615,7 +615,7 @@ if [[ -z "$MARKER_SHA" && -z "${UNANCHORED_MARKER:-}" ]]; then
       exit 11
     fi
 
-    gh pr comment "$PR" --repo "$WRITE_REPO" --body "<!-- loom:verdict-sha sha=$HEAD_SHA verdict=$VERDICT_TOKEN -->
+    LOOM_GH_SANCTIONED_SCRIPT=1 gh pr comment "$PR" --repo "$WRITE_REPO" --body "<!-- loom:verdict-sha sha=$HEAD_SHA verdict=$VERDICT_TOKEN -->
 **Verdict anchored to the current head — no marker had been recorded**
 
 This PR carries \`$VERDICT_LABEL\`, but no verdict-SHA marker was ever written for that verdict, so it was **unverifiable**: nothing could tell whether it still described the tree in front of it, and it would have survived a force-push undetected — the exact pre-#5686 hazard.
@@ -871,7 +871,7 @@ if [[ "$CLEAR" -eq 1 ]]; then
 
 **Champion's hold stays.** \`loom:blocked\` is Champion's own hold — a trusted \`champion:hold-state head=$CHAMPION_HOLD_HEAD\` record stands — so it is left in place: only the stale approval was retired. Judge re-reviews the current head with the hold on; Champion then records its hold at the head Judge approved, or releases it (#15867)."
       fi
-      if ! gh pr comment "$PR" --repo "$WRITE_REPO" --body "$STALE_BODY" >/dev/null 2>"$GH_STDERR"; then
+      if ! LOOM_GH_SANCTIONED_SCRIPT=1 gh pr comment "$PR" --repo "$WRITE_REPO" --body "$STALE_BODY" >/dev/null 2>"$GH_STDERR"; then
         # The flip already happened and the label state is the source of truth:
         # report it, do not revert (#10601).
         echo "ERROR: failed to post stale-verdict comment on PR #$PR (labels already flipped): $(cat "$GH_STDERR" 2>/dev/null)" >&2

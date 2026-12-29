@@ -53,7 +53,7 @@ PR_NUMBER=$1
 
 # "0. PR facts", NOT "$GH_READ": each bullet below claims a result from THIS
 # pass; a cached answer is restating from memory (#4613, "Cached forge reads").
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PR_DATA=$(cat "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-$PR_NUMBER.json")
 ADDITIONS=$(printf '%s\n' "$PR_DATA" | jq -r '.additions')
 DELETIONS=$(printf '%s\n' "$PR_DATA" | jq -r '.deletions')
@@ -186,10 +186,12 @@ echo "Attempting to merge PR #$PR_NUMBER..."
 git checkout main 2>/dev/null || true
 
 # `--pr N` (#11859): a live pin means this block MUST set EXPECTED_HEAD=<sha>. Live: <60 min old, or <24h while its step's agent runs (#11902).
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) || CHAMPION_GIT_DIR=
+CHAMPION_KEY=$(printf '%s\n' "$CHAMPION_GIT_DIR" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PF="/tmp/loom-champion/$CHAMPION_KEY/pin-pr-$PR_NUMBER"; PIN=; PIN_PID=; { read -r PIN PIN_PID < "$PF"; } 2>/dev/null
 { [ -n "$(find "$PF" -mmin -60)" ] || { [ "${PIN_PID:-0}" -gt 1 ] && kill -0 "$PIN_PID" && [ -n "$(find "$PF" -mmin -1440)" ]; } || PIN=; } 2>/dev/null
-if [ -n "$PIN" ] && [ "${EXPECTED_HEAD:-}" != "$PIN" ]; then MERGE_RC=9; echo "CHAMPION-PIN-MISSING pr=$PR_NUMBER: set EXPECTED_HEAD=$PIN in this block; not merging";
+if [ -z "$CHAMPION_GIT_DIR" ] || [ -z "$CHAMPION_KEY" ]; then MERGE_RC=9; echo "CHAMPION-PIN-UNREADABLE pr=$PR_NUMBER: repository lookup failed; not merging";
+elif [ -n "$PIN" ] && [ "${EXPECTED_HEAD:-}" != "$PIN" ]; then MERGE_RC=9; echo "CHAMPION-PIN-MISSING pr=$PR_NUMBER: set EXPECTED_HEAD=$PIN in this block; not merging";
 # #11932: only `state=clear` (or exit 2: a daemon older than the verb) merges.
 elif HC=$(loom-daemon champion-hold classify --pr "$PR_NUMBER" 2>/dev/null); case "$? $HC" in "0 "*" state=clear "*|"2 ") false ;; esac; then MERGE_RC=10; echo "CHAMPION-HOLD-SKIP pr=$PR_NUMBER: ${HC:-unreadable}; not merging"
 # #13321: a released critical-file handoff is pinned to the released head; a moved or unreadable head enqueues nothing.
@@ -198,7 +200,8 @@ elif [ "${CF_HANDOFF:-0}" = 1 ] && [ "$(gh pr view "$PR_NUMBER" --json headRefOi
 HEAD_SHA=${EXPECTED_HEAD:-$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid)}
 [ "${CF_HANDOFF:-0}" = 1 ] && HEAD_SHA=$CF_HANDOFF_SHA   # #13321: the released head, nothing else
 QE=$(mktemp); QOUT=$(loom-daemon forge merge-queue step "$PR_NUMBER" \
-  --approved-sha "$HEAD_SHA" 2>"$QE"); QRC=$?; QWHY=$(head -n1 "$QE"); rm -f "$QE"
+  --approved-sha "$HEAD_SHA" 2>"$QE"); QRC=$?; QWHY=$(head -n1 "$QE")
+if [ -f "$QE" ]; then rm -- "$QE"; fi
 MERGE_RC=0; QCOMPAT=
 case "${QOUT%%$'\n'*}" in LOOM-MERGE-QUEUE-DIRECT*) [ "$QRC" -eq 0 ] || MERGE_RC=7 ;; *) MERGE_RC=7 ;; esac
 # #13321: a released critical-file PR (CF_HANDOFF=1, pinned to CF_HANDOFF_SHA) goes ONLY to the queue; direct/compat never merges it.
@@ -369,14 +372,14 @@ for issue in $LINKED_ISSUES; do
     # 13 STALE-MARKER and 1 ERROR do NOT ("could not run" is not "criteria met").
     AC_RC=0
     ./.loom/scripts/classify-ac-verification.sh --issue "$issue" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" >/dev/null || AC_RC=$?
-    case "$AC_RC" in 0|10|11) ;; *) echo "Issue #$issue: AC gate not cleared (exit $AC_RC) — NOT unblocking dependents (the daemon holds on 12/13; on 1 it defers and retries)"; continue ;; esac
+    case "$AC_RC" in 0|10|11) ;; *) echo "Issue #$issue: AC gate not cleared (exit $AC_RC) — NOT unblocking dependents (the daemon routes 12/13; on 1 it defers and retries)"; continue ;; esac
   fi
   # Read the live state for this unblocking decision.
   if [ "$(forge_get_issue_state "$REPO" "$issue")" = "CLOSED" ]; then READY_TO_UNBLOCK="$READY_TO_UNBLOCK $issue"; fi
 done
 # Step 5 runs only for $READY_TO_UNBLOCK. An issue still OPEN or skipped above is
-# picked up on a later pass, once the daemon has finished with it or a human has
-# cleared the hold.
+# picked up on a later pass, once the daemon has finished with it or the step
+# has been performed.
 ```
 
 #### Out-of-Band Acceptance-Criteria Gate (#6883)
@@ -425,12 +428,14 @@ ordinary prose.
   merged `headRefOid` (abbreviation-tolerant). A marker naming a different tree
   is `STALE-MARKER` (exit `13`) and holds like no marker at all.
 
-**Champion only reads.** Since #14905 the **daemon** performs the hold (the
-merge-observation pass named in Step 4): on exit `12` or `13` it posts one
-`<!-- champion:ac-hold pr=<N> sha=<head> -->` notice per `(PR, head)` first,
-then reopens the issue if GitHub's `Closes #N` linkage closed it, then adds
-`loom:operator`. The PR stays merged: this gate is about the issue's state,
-never about reversing a merge. **No notice, no hold.** Exit `1` (ERROR) is no
+**Champion only reads.** Since #14905 the **daemon** acts (the
+merge-observation pass named in Step 4): on exit `12` or `13` it posts a notice
+per `(PR, head)` first, reopens the issue if `Closes #N` closed it, then routes
+it (#18044): a batch or simulation job back to `loom:issue` for that step only,
+a doubtful match to `loom:triage`, and a step a person must do (or anything it
+cannot establish) to `loom:operator`. Two worker passes with no evidence also
+end in `loom:operator`. The PR stays merged: this gate is about the issue's
+state, never about reversing a merge. **No notice, no change.** Exit `1` is no
 verdict: the issue stays as found and a later tick retries. Step 4's read-only check
 withholds dependent unblocking on anything but `0`/`10`/`11`; that is
 withholding, not holding, and it never reopens or labels anything.

@@ -1359,7 +1359,7 @@ forge_cmd_perm_safe() {
 # Returns the last attempt's exit code; stderr carries the last attempt's
 # error text so an outer rate-limit check still sees what `gh` actually said.
 forge_gh_perm_safe() {
-  forge_cmd_perm_safe gh "$@"
+  LOOM_GH_SANCTIONED_SCRIPT=1 forge_cmd_perm_safe gh "$@"
 }
 
 # Post a comment on an issue OR a pull request through the daemon's comment

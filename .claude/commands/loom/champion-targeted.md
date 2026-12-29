@@ -44,7 +44,7 @@ release (`--reason <gate>`), from this closed list, so the lease comment and
 
 | `reason=` | Stopped at |
 |---|---|
-| `facts_unread` | "0. PR facts" could not be read (or comments unauthenticated), or the ratification tick printed `CHAMPION-RATIFICATION-UNREAD` (#17032): this host's `loom-daemon` predates the ee request-changes handoff (loom-daemon 0.20.93) and prints no key status, so the tick stopped before writing anything |
+| `facts_unread` | "0. PR facts" failed to clear stale facts, read live facts (or authenticate comments), or write fresh facts, or the ratification tick printed `CHAMPION-RATIFICATION-UNREAD` (#17032): this host's `loom-daemon` predates the ee request-changes handoff (loom-daemon 0.20.93) and prints no key status, so the tick stopped before writing anything |
 | `janitor_rc3` | Verdict-State Janitor Part 1 (`champion-hold classify`) exit 3: a foreign park, a failed read, or a PR stacked on a Loom stack branch (`state=stacked-on-loom-branch`; the work finder passes those as `stacked`, #13737) — or Janitor Part 1c: a PR stacked on another open PR under any branch name, or `forge pr-stack` unanswered (#15970) |
 | `verdict_rc11` | Verdict-State Janitor Part 2 (`verdict-staleness-guard.sh`) exit 11: UNVERIFIABLE approval |
 | `ci_pending` | CI checks were still running when you read them (say it only if that is what you saw) |
@@ -73,17 +73,28 @@ default.
    UNTRUSTED_FORK=$(printf '%s' "$PR_JSON" | jq -r '(.author_association // "NONE") as $a | select((.head.repo.full_name // "") != .base.repo.full_name and ((["OWNER","MEMBER","COLLABORATOR"] | index($a)) == null)) | "yes"')
    echo "UNTRUSTED_FORK=${UNTRUSTED_FORK:-no}"
    EVALUATED_SHA=$(printf '%s' "$PR_JSON" | jq -r 'select(.state == "open" and any(.labels[]; .name == "loom:pr") and (any(.labels[]; .name | startswith("loom:operator")) | not)) | .head.sha // empty')
-   CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
-   mkdir -p -m 700 /tmp/loom-champion "/tmp/loom-champion/$CHAMPION_KEY"
-   rm -f "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N"
-   [ -n "$EVALUATED_SHA" ] && printf '%s %s\n' "$EVALUATED_SHA" "$PPID" > "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N"
+   CHAMPION_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) && [ -n "$CHAMPION_GIT_DIR" ] || exit 1
+   CHAMPION_KEY=$(printf '%s\n' "$CHAMPION_GIT_DIR" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12); [ -n "$CHAMPION_KEY" ] || exit 1
+   mkdir -p -m 700 /tmp/loom-champion "/tmp/loom-champion/$CHAMPION_KEY" || exit 1
+   if [ -e "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" ]; then rm -- "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" || exit 1; fi
+   if [ -n "$EVALUATED_SHA" ]; then
+     printf '%s %s\n' "$EVALUATED_SHA" "$PPID" > "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" || exit 1
+   fi
    echo "EVALUATED_SHA=${EVALUATED_SHA:-none}"
    ```
 
-   Write `N` in the two pin-file paths as the PR number's digits (not `$PR_NUMBER`):
-   the worktree-write guard admits only that exact spelling and fails closed on a
-   variable path (#13180). A step whose own pin or facts write a guard refused is
-   released with `reason=guard_refused`.
+   Use the PR number's digits for `N` in each pin-file path. The worktree-write
+   guard requires that literal spelling (#13180). Cleanup checks both
+   existing files and dangling symlinks. If repository lookup, key derivation,
+   directory setup, cleanup, or the pin write fails (the block exits nonzero),
+   stop before any criteria and finish with `outcome=skipped
+   reason=facts_unread`.
+   A step whose own pin or facts write a guard refused is
+   released with `reason=guard_refused`. Remove the pin with `rm --` behind an
+   existence test, never `rm -f`: a runtime's own command review refuses
+   force-style `rm` (the Codex CLI does), and this block is a step's first
+   action — refused there, an approved PR ended `skipped reason=guard_refused`
+   before any criterion ran (#17033).
 
    `TRIAGE=yes` (open, not a draft, no stage label, no hold, no claim):
    run **"`--pr N` on an unlabelled PR: triage"** below instead of the rest
@@ -101,7 +112,7 @@ default.
    agent process it records still runs (#11902, up to 24h), a Step 3 run without
    that `EXPECTED_HEAD` prints `CHAMPION-PIN-MISSING` and merges nothing.
    **Last action, whatever the outcome:**
-   `rm -f "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N"` (`CHAMPION_KEY` as in step 1)
+   `if [ -e "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" ]; then rm -- "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" || exit 1; fi` (`CHAMPION_KEY` as in step 1)
    (and the PR facts file, `/tmp/loom-champion/$CHAMPION_KEY/facts-pr-N.json`, beside it)
 3. **Run `champion-pr-merge.md` for this one PR, as one batch row.** The
    Verdict-State Janitor (Parts 1 and 2), "0. PR facts" (one read for every
@@ -110,6 +121,9 @@ default.
    Held-PR Health Pass for this PR only. Then Steps 2, 3, 4, 5 and 5.5
    (pre-merge comment, merge, issue close, dependents, follow-on issues). A
    single-PR invocation **exits where the batch would `continue`**.
+   For "0. PR facts", a nonzero exit from `read_pr_facts` means stop before
+   any criterion and finish with `outcome=skipped reason=facts_unread`.
+   Use `read_pr_facts || exit 1` if subsequent criteria share that shell.
 4. **Outcome:**
 
 | Outcome | When |

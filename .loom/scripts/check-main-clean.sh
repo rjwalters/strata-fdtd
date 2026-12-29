@@ -785,7 +785,7 @@ EOF
     # name it; a refusal is logged as a failed breadcrumb like any other.
     local comment_repo=""
     if comment_repo="$(source "$(dirname "${BASH_SOURCE[0]}")/lib/forge-helpers.sh" && loom_write_repo "${LOOM_REPO:-}" 2>&1)"; then
-        comment_err=$(gh issue comment "$issue_num" --repo "$comment_repo" --body "$body" 2>&1) || rc=$?
+        comment_err=$(LOOM_GH_SANCTIONED_SCRIPT=1 gh issue comment "$issue_num" --repo "$comment_repo" --body "$body" 2>&1) || rc=$?
     else
         rc=1; comment_err="loom-daemon forge may-write refused the repo (#9548): $comment_repo"
     fi

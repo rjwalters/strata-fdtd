@@ -544,7 +544,27 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   reason in the reclaim pass's preserved list. Each freed target is one
   `reaper.removal` span (`kind = "target"`, path `<checkout>/target`) and is
   counted with scratch. Other target names, `target/<triple>/`, and the shared
-  `/workspace/cache/target` are left alone.
+  `/workspace/cache/target` are left alone. The shared target is bounded at
+  each step's end instead (#18035): see "Per-step scratch and step-end
+  removal" in [`daemon-reference.md`](daemon-reference.md).
+- **Step scratch under `work/`, `pytest` trees, and the `uv` cache** (#17445).
+  After the volume inventory succeeds, the scratch sweep also removes idle
+  `<role>-<n>.<rand>` directories directly under `work/` (matching a known Loom
+  role and a 6- or 8-character alphanumeric scratch suffix containing a letter)
+  when every descendant is past `maxAgeHours` and the directory neither
+  overlaps a registered checkout nor carries Git metadata. Idle
+  `pytest-of-<user>/` trees under `cache/`, `work/` and `/tmp` (up to depth 3,
+  with pytest's numbered-run layout and outside every registered checkout) are
+  removed whole (`kind = "pytest"`), standalone fixture `.git` directories
+  included; a `.git` serving an external checkout, a bare repository, a
+  gitfile, or an unreadable repository keeps the tree, and bytes freed on `/tmp`
+  are reported in `tmp_pytest_bytes` so tmpfs cleanup alone never signals
+  seat-volume disk relief. When `uv` resolves on `PATH` and `cache/uv` is a
+  real non-checkout directory carrying a valid `CACHEDIR.TAG`, unlocked `.lock`,
+  and only `uv`'s own root files and known versioned bucket families, the pass
+  runs `uv cache prune --offline --cache-dir <cache/uv>` under a bounded
+  timeout (`uv_cache_bytes`); missing `uv`, missing `cache/uv`, lock
+  contention, or a failed prune is a quiet no-op.
 - **Unrecorded checkouts** (#17848). A checkout a session left under `work/`
   with no identity record, or under a name that cannot have one, is left in
   place with every worktree it registers, and the rest of the seat is still

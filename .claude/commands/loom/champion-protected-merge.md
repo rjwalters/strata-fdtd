@@ -171,14 +171,21 @@ protected_merge_eval() {
 
 # protected_merge_admits_critical <file> <pr>: the `critical-files` check-loop's question.
 # The head is this pass's pinned one (EXPECTED_HEAD, else "0. PR facts"); 0 only on ADMIT.
+# Every path evaluates: the caller reads the result and reason on failure, and a batch pass
+# must not leave the previous PR's there.
 protected_merge_admits_critical() {
-  local head key
+  local head key why=""
   head=${EXPECTED_HEAD:-}
   if [ -z "$head" ]; then
-    key=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | sha256sum | cut -c1-12)
-    head=$(jq -r '.headRefOid // empty' "/tmp/loom-champion/$key/facts-pr-$2.json" 2>/dev/null)
+    if key=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && [ -n "$key" ]; then
+      key=$(printf '%s\n' "$key" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
+      head=$(jq -r '.headRefOid // empty' "/tmp/loom-champion/$key/facts-pr-$2.json" 2>/dev/null)
+    else
+      why="repository lookup failed"
+    fi
   fi
-  protected_merge_eval "$2" "$head"
+  protected_merge_eval "$2" "$head"   # an empty head is WAIT, with no forge read
+  [ -z "$why" ] || PROTECTED_MERGE_WHY=$why
   [ "$PROTECTED_MERGE_RESULT" = ADMIT ]
 }
 ```

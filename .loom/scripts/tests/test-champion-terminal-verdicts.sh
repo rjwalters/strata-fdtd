@@ -530,6 +530,12 @@ else
 fi
 assert_doc_contains "$STATE_DOC" "is retired onto" "label-state-machine.md records the retirement"
 
+# champion-reference.md defers the bound's disposition to Step 4 rather than restating it.
+assert_doc_contains "$ROLE_DIR/champion-reference.md" 'Step 4 decides the disposition' \
+    "champion-reference.md defers the bound's disposition to Step 4"
+assert_doc_lacks "$ROLE_DIR/champion-reference.md" 'N=2 threshold reached' \
+    "champion-reference.md does not escalate at the bare two-rejection bound"
+
 # ---------------------------------------------------------------------------
 echo ""
 echo "================================"

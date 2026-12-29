@@ -30,6 +30,13 @@
 # command file plus the page generated from it leave one installed repo in one
 # resync, the command through defaults/.loom-retired.list.
 #
+# Group 10 adds #17962: the marker proves Loom's only where the generator
+# writes it -- a whole line on line 1 of a page, and right after the closed
+# frontmatter of a SKILL.md. A note that merely quotes it, in a fence or
+# mid-line, tracked or not, is the consumer's and survives; a CRLF copy of a
+# genuine generated file still retires. Every fixture SKILL.md below has the
+# generator's real shape (marked_skill) for that reason.
+#
 # Usage:
 #   ./.loom/scripts/tests/test-resync-installed-agent-skills-guard.sh
 
@@ -48,6 +55,14 @@ trap cleanup EXIT
 
 export GIT_AUTHOR_NAME="test" GIT_AUTHOR_EMAIL="test@example.com"
 export GIT_COMMITTER_NAME="test" GIT_COMMITTER_EMAIL="test@example.com"
+
+MARK="<!-- loom-managed-skill -->"
+
+# marked_skill <name> [body] -- a SKILL.md in the generator's shape: a closed
+# frontmatter, then the marker as the next whole line.
+marked_skill() {
+    printf '%s\n' "---" "name: loom-$1" 'description: "fixture"' "---" "$MARK" "${2:-skill}"
+}
 
 # --- fixture builder (trimmed copy of test-resync-installed.sh's) -----------
 make_fixture() {
@@ -121,20 +136,19 @@ fi
 
 # --- group 4: retired generated skills are removed, ownership-gated (#12507) ---
 echo "Test group 4: retired marker-carrying skills are removed; everything else is kept (#12507)"
-MARK="<!-- loom-managed-skill -->"
 REPO4="$(make_fixture)"
 S4="$REPO4/.agents/skills"
 mkdir -p "$S4/loom-foo" "$S4/loom-retired" "$S4/loom-detached" "$S4/loom-pinned" \
          "$S4/loom-extra" "$WORKDIR/ext-target" "$S4/custom"
 cp "$REPO4/defaults/.agents/skills/loom-foo/SKILL.md" "$S4/loom-foo/SKILL.md"
-printf '%s\n%s\n' "---" "$MARK" > "$S4/loom-retired/SKILL.md"
+marked_skill retired > "$S4/loom-retired/SKILL.md"
 printf 'mine\n' > "$S4/loom-detached/SKILL.md"
-printf '%s\n%s\n' "---" "$MARK" > "$S4/loom-pinned/SKILL.md"
-printf '%s\n%s\n' "---" "$MARK" > "$S4/loom-extra/SKILL.md"
+marked_skill pinned > "$S4/loom-pinned/SKILL.md"
+marked_skill extra > "$S4/loom-extra/SKILL.md"
 printf 'notes\n' > "$S4/loom-extra/NOTES.md"
-printf '%s\n%s\n' "---" "$MARK" > "$S4/custom/SKILL.md"
+marked_skill custom > "$S4/custom/SKILL.md"
 ln -s "$WORKDIR/ext-target" "$S4/loom-linkdir"
-printf '%s\n' "---" "$MARK" > "$WORKDIR/ext-target/SKILL.md"
+marked_skill linkdir > "$WORKDIR/ext-target/SKILL.md"
 mkdir -p "$S4/loom-linkfile"
 ln -s "$S4/loom-retired/SKILL.md" "$S4/loom-linkfile/SKILL.md"
 printf 'agents-skills/loom-pinned/SKILL.md\n' > "$REPO4/.loom/resync-ignore"
@@ -175,7 +189,7 @@ fi
 # invalid source: empty skills dir must not wipe installed skills
 REPO5="$(make_fixture)"
 mkdir -p "$REPO5/.agents/skills/loom-old"
-printf '%s\n%s\n' "---" "$MARK" > "$REPO5/.agents/skills/loom-old/SKILL.md"
+marked_skill old > "$REPO5/.agents/skills/loom-old/SKILL.md"
 rm -rf "$REPO5/defaults/.agents/skills/loom-foo"
 git -C "$REPO5" add -A >/dev/null 2>&1; git -C "$REPO5" commit -qm fixture >/dev/null 2>&1
 OUT="$(cd "$REPO5" && bash "$SCRIPT" 2>&1)"
@@ -203,8 +217,9 @@ printf 'untracked\n' > "$REPO6/defaults/.agents/skills/loom-foo/references/untra
 # `add -A` would track the untracked source file and void the fixture.
 mkdir -p "$REPO6/.agents/skills/loom-foo" "$REPO6/.agents/skills/loom-retired" \
          "$REPO6/.agents/skills/repo/references"
-printf '%s\n%s\n' "---" "$MARK" > "$REPO6/.agents/skills/loom-foo/SKILL.md"
-printf '%s\n%s\n' "---" "$MARK" > "$REPO6/.agents/skills/loom-retired/SKILL.md"
+# Stale: a prefix of the release's own file, so no line of it is a local fix.
+head -n 6 "$REPO6/defaults/.agents/skills/loom-foo/SKILL.md" > "$REPO6/.agents/skills/loom-foo/SKILL.md"
+marked_skill retired > "$REPO6/.agents/skills/loom-retired/SKILL.md"
 printf 'consumer-owned\n' > "$REPO6/.agents/skills/repo/references/mine.md"
 git -C "$REPO6" add -- .agents .gitignore >/dev/null 2>&1
 git -C "$REPO6" commit -qm fixture >/dev/null 2>&1
@@ -319,7 +334,7 @@ printf 'notes\n' > "$S9/loom-foo/NOTES.md"
 # A shipped skill whose SKILL.md path is a directory holding a marked file.
 mkdir -p "$S9/loom-odd/SKILL.md"
 printf '%s\n%s\n' "$MARK" "the repo's own" > "$S9/loom-odd/SKILL.md/notes.txt"
-printf '%s\n%s\n' "---" "$MARK" > "$S9/loom-gone/SKILL.md"
+marked_skill gone > "$S9/loom-gone/SKILL.md"
 printf '%s\n%s\n' "$MARK" "gone page" > "$S9/loom-gone/references/x.md"
 printf 'keep\n' > "$S9/loom-gone/keep.txt"
 printf 'agents-skills/loom-foo/references/pinned.md\n' > "$REPO9/.loom/resync-ignore"
@@ -470,6 +485,88 @@ if [[ "$OUT" == *"tree is dirty with only resync output"* && "$OUT" == *".claude
     pass "(#17871) both deletions are offered as resync output to stage"
 else
     fail "(#17871) the deletions were not offered as resync output; out=$OUT"
+fi
+
+# --- group 10: only the generator's position proves ownership (#17962) --------
+# The marker anywhere in a file used to retire it. A page that quotes it in a
+# fence, mid-line or as an indented line is the consumer's, tracked or not --
+# and the untracked one is the one Git cannot give back -- and so is a SKILL.md
+# of a skill the release never shipped, quoting it in its body or bare on line
+# 1: the generator writes neither shape. A genuine generated SKILL.md and page,
+# checked out with CRLF, still retire.
+echo "Test group 10: a file that only quotes the marker survives, and a CRLF copy of a genuine one still retires (#17962)"
+REPO12="$(make_fixture)"
+S12="$REPO12/.agents/skills"
+mkdir -p "$S12/loom-foo/references" "$S12/loom-gone/references" "$S12/loom-notes" "$S12/loom-bare"
+cp "$REPO12/defaults/.agents/skills/loom-foo/SKILL.md" "$S12/loom-foo/SKILL.md"
+printf '# Notes\n\nThe installer keys on\n\n```\n%s\n```\n' "$MARK" > "$S12/loom-foo/references/tracked.md"
+printf '  %s\n' "$MARK" > "$S12/loom-foo/references/indented.md"
+printf -- '---\nname: loom-notes\n---\n# Mine\n\n```\n%s\n```\n' "$MARK" > "$S12/loom-notes/SKILL.md"
+printf '%s\n%s\n' "$MARK" 'bare on line 1, no frontmatter' > "$S12/loom-bare/SKILL.md"
+# Genuine generated files, checked out Windows-style.
+printf '%s\r\n' "---" "name: loom-gone" 'description: "gone"' "---" "$MARK" "old skill" > "$S12/loom-gone/SKILL.md"
+printf '%s\r\n' "$MARK" "gone page" > "$S12/loom-gone/references/x.md"
+git -C "$REPO12" add -- .agents/skills/loom-foo .agents/skills/loom-notes .agents/skills/loom-gone
+git -C "$REPO12" commit -qm fixture >/dev/null 2>&1
+# Untracked from here on: a mid-line quote, and the bare marker.
+printf 'quoted %s here\n' "$MARK" > "$S12/loom-foo/references/untracked.md"
+
+OUT="$(cd "$REPO12" && bash "$SCRIPT" --dry-run 2>&1)"
+if grep -q "would remove agents-skills/loom-gone/SKILL.md " <<<"$OUT" \
+    && grep -q "would remove agents-skills/loom-gone/references/x.md " <<<"$OUT" \
+    && ! grep -qE "would remove .*(tracked|indented|untracked)\.md |would remove .*loom-(notes|bare)/" <<<"$OUT"; then
+    pass "(#17962) --dry-run plans the two genuine CRLF removals and no file that only quotes the marker"
+else
+    fail "(#17962) --dry-run planned the wrong removals; out=$OUT"
+fi
+
+QUOTED=(loom-foo/references/tracked.md loom-foo/references/indented.md loom-foo/references/untracked.md loom-notes/SKILL.md loom-bare/SKILL.md)
+BEFORE12="$WORKDIR/before12"
+for path in "${QUOTED[@]}"; do
+    mkdir -p "$BEFORE12/${path%/*}" && cp "$S12/$path" "$BEFORE12/$path" || exit 1
+done
+quoted_files_match() {
+    local path
+    for path in "${QUOTED[@]}"; do
+        cmp -s "$BEFORE12/$path" "$S12/$path" || return 1
+    done
+}
+OUT="$(cd "$REPO12" && bash "$SCRIPT" 2>&1)"
+if [[ ! -e "$S12/loom-gone" ]] && grep -q "removed.*agents-skills/loom-gone/SKILL.md .*(retired generated skill, #12507)" <<<"$OUT"; then
+    pass "(#17962) a genuine CRLF skill and its CRLF page are still removed"
+else
+    fail "(#17962) a genuine CRLF generated file was kept; out=$OUT"
+fi
+if [[ -f "$S12/loom-foo/SKILL.md" ]] && quoted_files_match; then
+    pass "(#17962) tracked and untracked notes quoting the marker, and an unshipped SKILL.md quoting or bare-carrying it, are byte-for-byte intact"
+else
+    fail "(#17962) a file that only quotes the marker was removed or changed; out=$OUT"
+fi
+OUT2="$(cd "$REPO12" && bash "$SCRIPT" 2>&1)"
+if ! grep -q "retired generated skill" <<<"$OUT2" && quoted_files_match; then
+    pass "(#17962) a second resync removes none of them either"
+else
+    fail "(#17962) second resync not idempotent; out=$OUT2"
+fi
+
+# A nested SKILL.md is a page (marker on line 1), not a skill entry point, and
+# a caller's `nocasematch` does not make an uppercase marker Loom's.
+printf -- '---\nname: mine\n---\n%s\n' "$MARK" > "$S12/loom-foo/references/SKILL.md"
+mkdir -p "$S12/loom-lower"
+cp "$S12/loom-foo/references/SKILL.md" "$S12/loom-lower/skill.md"
+printf '%s\n' "$MARK" | tr '[:lower:]' '[:upper:]' > "$S12/loom-foo/references/upper.md"
+OUT="$(cd "$REPO12" && bash -O nocasematch "$SCRIPT" 2>&1)"
+if [[ -f "$S12/loom-foo/references/SKILL.md" && -f "$S12/loom-lower/skill.md" && -f "$S12/loom-foo/references/upper.md" ]]; then
+    pass "(#17962) nested and lowercase skill filenames and an uppercase marker survive under nocasematch"
+else
+    fail "(#17962) a nested or lowercase skill filename or an uppercase marker was retired; out=$OUT"
+fi
+printf '%s\n' "$MARK" > "$S12/loom-foo/references/SKILL.md"
+OUT="$(cd "$REPO12" && bash "$SCRIPT" 2>&1)"
+if [[ -f "$S12/loom-foo/references/SKILL.md" && -f "$S12/loom-foo/SKILL.md" ]]; then
+    pass "(#17962) a nested SKILL.md is kept even with the marker on line 1: landing vouches for no such removal"
+else
+    fail "(#17962) a nested SKILL.md was removed; out=$OUT"
 fi
 
 # --- summary ------------------------------------------------------------

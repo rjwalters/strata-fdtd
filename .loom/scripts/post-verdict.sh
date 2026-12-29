@@ -235,7 +235,7 @@
 # merge-pr.sh. On a Gitea forge, post the equivalent comment via that forge's
 # own CLI and append the identical marker by hand.
 
-set -uo pipefail
+set -uo pipefail; export LOOM_GH_SANCTIONED_SCRIPT=1
 
 usage() {
   # Print the whole leading comment block (line 2 to the first non-comment

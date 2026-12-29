@@ -107,6 +107,14 @@
 #                                                committed or pushed
 #   (u3) edited, deleted or wrong-release guide -> index and both tips preserved
 #   (u4) unstamped guide addition               -> requires the explicit resync source
+#   (v)  generated skill pages a real resync  -> they land, both beside a skill
+#        retired (#18031)                        that still ships and with a
+#                                              whole retired skill
+#   (v2) deleting a page the installer keeps -> each is refused as non-resync
+#                                              dirt: unproven, a symlink,
+#                                              pinned, still shipped, a nested
+#                                              SKILL.md, a file outside any
+#                                              skill directory
 #
 # Usage:
 #   ./.loom/scripts/tests/test-land-resync-commit.sh
@@ -940,7 +948,8 @@ Q_SOURCE="$WORKDIR/skill-source"
 mkdir -p "$Q_SOURCE/defaults/hooks" "$Q_SOURCE/defaults/${Q_SKILL%/*}" "$Q/${Q_SKILL%/*}"
 printf '.loom/loom-source-path\n' >> "$Q/.git/info/exclude"
 printf '%s\n' "$Q_SOURCE" > "$Q/.loom/loom-source-path"
-printf '<!-- loom-managed-skill -->\nbuilder skill\n' > "$Q_SOURCE/defaults/$Q_SKILL"
+# The generator's real shape (#17962): a closed frontmatter, then the marker.
+printf -- '---\nname: loom-builder-pr\n---\n<!-- loom-managed-skill -->\nbuilder skill\n' > "$Q_SOURCE/defaults/$Q_SKILL"
 Q_GUIDE="${Q_SKILL%/*}/"'guide\notes.md'
 printf 'shipped reference\n' > "$Q_SOURCE/defaults/$Q_GUIDE"
 git -C "$Q_SOURCE" init -q -b main
@@ -1038,6 +1047,53 @@ if [[ $RC -eq 0 && "$OUT" == *"Would commit 1 resync-managed path(s)"* && "$OUT"
 else
     fail "refused a released skill retirement (rc=$RC, out=$OUT)"
 fi
+
+# (#17962) The same predicate, both ways. A skill whose HEAD copy only QUOTES
+# the marker is not the installer's retirement, so its deletion is never
+# resync output -- here beside a genuine one, which it takes down with it.
+# A genuine one checked out with CRLF still is.
+git -C "$Q" restore -- "$Q_SKILL"
+Q_NOTE=.agents/skills/loom-notes/SKILL.md
+Q_CRLF=.agents/skills/loom-crlf/SKILL.md
+mkdir -p "$Q/${Q_NOTE%/*}" "$Q/${Q_CRLF%/*}"
+printf '%s\n' '---' 'name: loom-notes' '---' '# My notes' '' '```' '<!-- loom-managed-skill -->' '```' > "$Q/$Q_NOTE"
+printf '%s\r\n' '---' 'name: loom-crlf' '---' '<!-- loom-managed-skill -->' 'crlf skill' > "$Q/$Q_CRLF"
+git -C "$Q" add -- "$Q_NOTE" "$Q_CRLF"
+git -C "$Q" commit -qm 'a consumer note quoting the marker, and a CRLF copy of a generated skill'
+rm "$Q/$Q_NOTE"
+OUT="$(cd "$Q" && "$SCRIPT" --source "$Q_SOURCE" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 1 && "$OUT" == *"non-resync dirt"* && "$OUT" == *"$Q_NOTE"* ]]; then
+    pass "a deleted skill whose HEAD copy only quotes the marker is refused as non-resync dirt"
+else
+    fail "accepted the deletion of a skill that only quotes the marker (rc=$RC, out=$OUT)"
+fi
+git -C "$Q" restore -- "$Q_NOTE"
+rm "$Q/$Q_CRLF"
+OUT="$(cd "$Q" && "$SCRIPT" --source "$Q_SOURCE" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 0 && "$OUT" == *"Would commit 1 resync-managed path(s)"* && "$OUT" == *"$Q_CRLF"* ]]; then
+    pass "a deleted skill whose HEAD copy is a CRLF generated file is accepted as the installer's retirement"
+else
+    fail "refused a CRLF generated skill retirement (rc=$RC, out=$OUT)"
+fi
+git -C "$Q" restore -- "$Q_CRLF"
+# A tracked link whose target text has the generated shape. Its blob reads
+# like a generated file, but the installer never unlinks a symlink.
+Q_LINK=.agents/skills/loom-link/SKILL.md
+mkdir -p "$Q/${Q_LINK%/*}"
+ln -s -- "$(printf '%s\n' '---' 'name: loom-link' '---' '<!-- loom-managed-skill -->')" "$Q/$Q_LINK"
+git -C "$Q" add -- "$Q_LINK"
+git -C "$Q" commit -qm 'a consumer link whose target reads as a generated skill'
+assert_link="$(git -C "$Q" ls-tree HEAD -- "$Q_LINK")"
+[[ "$assert_link" == '120000 blob '* ]] || fail "fixture: $Q_LINK is not tracked as a symlink ($assert_link)"
+rm "$Q/$Q_LINK"
+OUT="$(cd "$Q" && "$SCRIPT" --source "$Q_SOURCE" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 1 && "$OUT" == *"non-resync dirt"* && "$OUT" == *"$Q_LINK"* ]]; then
+    pass "a deleted symlink is refused, whatever its target text reads as"
+else
+    fail "accepted the deletion of a tracked symlink (rc=$RC, out=$OUT)"
+fi
+git -C "$Q" restore -- "$Q_LINK"
+rm "$Q/$Q_SKILL"
 
 git -C "$Q" add -u -- "$Q_SKILL"
 OUT="$(cd "$Q" && "$SCRIPT" --source "$Q_SOURCE" 2>&1)"; RC=$?
@@ -1863,6 +1919,206 @@ if [[ $RC -eq 0 && "$(git --git-dir="$ORIGIN_U4" diff-tree --no-commit-id --name
 else
     fail "could not land the genuine backfill from the named source (rc=$RC, out=$OUT)"
 fi
+
+echo ""
+echo "=== (v) generated skill pages a real resync retired land with the rest of the resync (#18031) ==="
+gh_stub_reset
+make_origin origin-v
+make_primary origin-v primary-v
+V="$WORKDIR/primary-v"
+ORIGIN_V="$WORKDIR/origin-v.git"
+V_SRC="$WORKDIR/page-source"
+V_MARKER='<!-- loom-managed-skill -->'
+KEEP=.agents/skills/loom-keep
+GONE=.agents/skills/loom-gone
+# v_ship <path under defaults/> [line...]
+v_ship() {
+    local file="$V_SRC/defaults/$1"
+    shift
+    mkdir -p "${file%/*}"
+    printf '%s\n' "$@" > "$file"
+}
+v_release() {
+    git -C "$V_SRC" add -A
+    git -C "$V_SRC" commit -qm "$1"
+}
+v_resync() {
+    local out
+    if ! out="$(cd "$V" && LOOM_RESYNC_SKIP_USER_SCOPE=1 LOOM_DAEMON_BIN="$FAKE_DAEMON" \
+        bash "$RESYNC" --source "$V_SRC" 2>&1)"; then
+        fail "fixture: resync-installed.sh failed (out=$out)"
+    fi
+}
+
+# Release A ships two skills, each with a page.
+mkdir -p "$V_SRC"
+git -C "$V_SRC" init -q -b main
+git -C "$V_SRC" config user.name "$LOOM_NAME"
+git -C "$V_SRC" config user.email "$LOOM_EMAIL"
+printf '{\n  "version": "9.9.9"\n}\n' > "$V_SRC/package.json"
+v_ship hooks/guard-agy-bridge.sh '#!/usr/bin/env bash' 'echo agy guard'
+# The release's writer declares page retirement, as the real one does.
+v_ship scripts/resync-installed.sh '#!/usr/bin/env bash' 'retire_agent_skill_file() {' '    :' '}'
+for skill in "$KEEP" "$GONE"; do
+    v_ship "$skill/SKILL.md" '---' "name: ${skill##*/}" '---' "$V_MARKER" 'skill'
+done
+v_ship "$KEEP/references/kept.md" "$V_MARKER" 'kept page'
+v_ship "$KEEP/references/old.md" "$V_MARKER" 'old page'
+v_ship "$GONE/references/page.md" "$V_MARKER" 'page of a retired skill'
+v_release 'Release A'
+printf '.loom/loom-source-path\n' >> "$V/.git/info/exclude"
+printf '{}\n' > "$V/.loom/install-metadata.json"
+v_resync
+
+# Files the installer never removes, tracked beside what it installed. Every
+# one but the unmarked and quoting pages would pass the page's marker proof.
+UNMARKED="$KEEP/notes/unmarked.md"
+QUOTED="$KEEP/notes/quoted.md"
+LINKED="$KEEP/notes/link.md"
+PINNED="$KEEP/notes/pinned.md"
+NESTED="$KEEP/notes/SKILL.md"
+UNDER_LINK="$KEEP/moved/page.md"
+STRAY=".agents/skills/loom-stray.md"
+mkdir -p "$V/$KEEP/notes" "$V/$KEEP/moved"
+printf '%s\n' '# My notes' > "$V/$UNMARKED"
+printf '%s\n' '# My notes' '```' "$V_MARKER" '```' > "$V/$QUOTED"
+ln -s -- "$V_MARKER" "$V/$LINKED"
+for page in "$PINNED" "$NESTED" "$UNDER_LINK" "$STRAY"; do
+    printf '%s\n' "$V_MARKER" 'mine' > "$V/$page"
+done
+printf 'agents-skills/%s\n' "${PINNED#.agents/skills/}" > "$V/.loom/resync-ignore"
+git -C "$V" add -A
+git -C "$V" commit -qm 'scaffold: release A installed, with some files of our own'
+git -C "$V" push -q origin main
+
+# Release B retires one page, and the other skill whole. A tracked link now
+# sits where the `moved/` directory would be.
+git -C "$V_SRC" rm -rq -- "defaults/$GONE" "defaults/$KEEP/references/old.md"
+ln -s references "$V_SRC/defaults/$KEEP/moved"
+v_release 'Release B'
+v_resync
+
+V_RETIRED="$GONE/SKILL.md"$'\n'"$GONE/references/page.md"$'\n'"$KEEP/references/old.md"
+V_KEPT=1
+for page in "$UNMARKED" "$QUOTED" "$LINKED" "$PINNED" "$NESTED" "$UNDER_LINK" "$STRAY" "$KEEP/references/kept.md"; do
+    [[ -e "$V/$page" || -L "$V/$page" ]] || V_KEPT=0
+done
+if [[ "$(git -C "$V" ls-files --deleted)" == "$V_RETIRED" && $V_KEPT -eq 1 ]]; then
+    pass "the installer retired exactly the two generated pages and the retired SKILL.md"
+else
+    fail "fixture: unexpected installer removals (deleted=$(git -C "$V" ls-files --deleted), kept=$V_KEPT)"
+fi
+OUT="$(cd "$V" && "$SCRIPT" --source "$V_SRC" 2>&1)"; RC=$?
+if [[ $RC -eq 0 && "$OUT" == *"pushed"* ]] \
+    && [[ "$(git --git-dir="$ORIGIN_V" diff-tree --no-commit-id --name-status -r main -- .agents)" \
+        == "$(printf 'D\t%s\n' "$GONE/SKILL.md" "$GONE/references/page.md" "$KEEP/references/old.md")" ]]; then
+    pass "the retired pages land, beside a skill that still ships and with a retired skill"
+else
+    fail "landing refused or dropped the installer's page retirements (rc=$RC, out=$OUT)"
+fi
+
+echo ""
+echo "=== (v2) deleting a page the installer keeps is refused as non-resync dirt (#18031) ==="
+V_HEAD="$(git -C "$V" rev-parse HEAD)"
+# v_refused <path> <description>: delete it, expect a refusal naming it, restore.
+v_refused() {
+    local path="$1" out rc
+    rm -- "$V/$path"
+    out="$(cd "$V" && "$SCRIPT" --source "$V_SRC" --dry-run 2>&1)"; rc=$?
+    if [[ $rc -eq 1 && "$out" == *"non-resync dirt"* && "$out" == *"$path"* \
+        && "$(git -C "$V" rev-parse HEAD)" == "$V_HEAD" ]]; then
+        pass "a deleted $2 is refused"
+    else
+        fail "accepted the deletion of a $2 (rc=$rc, out=$out)"
+    fi
+    git -C "$V" checkout -q -- "$path"
+}
+v_refused "$UNMARKED" "page with no ownership marker"
+v_refused "$QUOTED" "page that only quotes the marker"
+v_refused "$LINKED" "tracked symlink whose target reads as a generated page"
+v_refused "$PINNED" "page pinned in .loom/resync-ignore"
+v_refused "$KEEP/references/kept.md" "page the release still ships"
+v_refused "$NESTED" "nested SKILL.md below the skill directory"
+v_refused "$UNDER_LINK" "page whose directory the release replaced with a link"
+v_refused "$STRAY" "marked file directly in .agents/skills, outside any skill directory"
+# The skill's SKILL.md path holds a directory: nothing under it is retired.
+printf '%s\n' "$V_MARKER" 'mine' > "$V/$KEEP/notes/genuine.md"
+git -C "$V" add -- "$KEEP/notes/genuine.md"
+git -C "$V" commit -qm 'scaffold: a generated page the release does not ship'
+V_HEAD="$(git -C "$V" rev-parse HEAD)"
+rm -- "$V/$KEEP/SKILL.md"
+mkdir "$V/$KEEP/SKILL.md"
+rm -- "$V/$KEEP/notes/genuine.md"
+OUT="$(cd "$V" && "$SCRIPT" --source "$V_SRC" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 1 && "$OUT" == *"$KEEP/notes/genuine.md"* ]]; then
+    pass "a deleted page of a skill whose SKILL.md is a directory is refused"
+else
+    fail "accepted a page deletion the installer would not make (rc=$RC, out=$OUT)"
+fi
+rmdir "$V/$KEEP/SKILL.md"
+git -C "$V" checkout -q -- "$KEEP/SKILL.md"
+# The same directory, tracked: removing its last file removes it too, so only
+# HEAD still shows that the installer skipped the skill.
+git -C "$V" checkout -q -- "$KEEP/notes/genuine.md"
+V_SKIP_BASE="$(git -C "$V" rev-parse HEAD)"
+git -C "$V" rm -q -- "$KEEP/SKILL.md"
+mkdir -p "$V/$KEEP/SKILL.md"
+printf '%s\n' "$V_MARKER" 'mine' > "$V/$KEEP/SKILL.md/notes.md"
+git -C "$V" add -- "$KEEP/SKILL.md/notes.md"
+git -C "$V" commit -qm 'scaffold: a directory at the SKILL.md path'
+v_resync
+V_HEAD="$(git -C "$V" rev-parse HEAD)"
+for page in "$KEEP/SKILL.md/notes.md" "$KEEP/notes/genuine.md"; do
+    [[ -f "$V/$page" ]] || fail "fixture: the installer removed $page from a skipped skill"
+done
+git -C "$V" rm -q -- "$KEEP/SKILL.md/notes.md"
+# The installer's staged copy of the skill it could not write lands inside the
+# directory; drop it so the directory goes, as in a checkout without one.
+rm -f -- "$V/$KEEP/SKILL.md"/.resync-stage.*
+[[ ! -d "$V/$KEEP/SKILL.md" ]] || rmdir "$V/$KEEP/SKILL.md" || fail "fixture: the directory at SKILL.md survived"
+rm -- "$V/$KEEP/notes/genuine.md"
+OUT="$(cd "$V" && "$SCRIPT" --source "$V_SRC" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 1 && "$OUT" == *"non-resync dirt"* && "$OUT" == *"$KEEP/notes/genuine.md"* ]]; then
+    pass "a removed directory at SKILL.md still refuses the skill's page deletions"
+else
+    fail "accepted page deletions of a skipped skill (rc=$RC, out=$OUT)"
+fi
+git -C "$V" reset -q --hard "$V_SKIP_BASE"
+V_HEAD="$V_SKIP_BASE"
+rm -- "$V/$KEEP/notes/genuine.md"
+# The control for the refusals above: the same page alone is accepted.
+OUT="$(cd "$V" && "$SCRIPT" --source "$V_SRC" --dry-run 2>&1)"; RC=$?
+if [[ $RC -eq 0 && "$(staged_list <<< "$OUT")" == "$KEEP/notes/genuine.md" ]]; then
+    pass "a deleted generated page the release does not ship is accepted"
+else
+    fail "refused a retired generated page (rc=$RC, out=$OUT)"
+fi
+
+# An unstamped --source whose tracked page, or whole skill, is not on disk
+# still ships it: the installer reads the index, and so must the landing.
+rm -- "$V/.loom/install-metadata.json"
+V_META_DIRT="$(git -C "$V" status --porcelain -- .loom/install-metadata.json)"
+[[ -z "$V_META_DIRT" ]] || git -C "$V" commit -qm 'scaffold: an unstamped install' -- .loom/install-metadata.json
+git -C "$V_SRC" update-index --skip-worktree -- "defaults/$KEEP/references/kept.md"
+rm -- "$V_SRC/defaults/$KEEP/references/kept.md"
+v_resync
+[[ -f "$V/$KEEP/references/kept.md" ]] || fail "fixture: the installer removed a tracked, absent page"
+git -C "$V" add -A
+git -C "$V" diff --cached --quiet || git -C "$V" commit -qm 'scaffold: resynced unstamped'
+V_HEAD="$(git -C "$V" rev-parse HEAD)"
+v_refused "$KEEP/references/kept.md" "page an unstamped source tracks but lacks on disk"
+git -C "$V_SRC" update-index --no-skip-worktree -- "defaults/$KEEP/references/kept.md"
+git -C "$V_SRC" checkout -q -- "defaults/$KEEP/references/kept.md"
+
+# A release whose writer predates page retirement keeps every page. The
+# resync above retired our extra page, so track it again.
+printf '%s\n' "$V_MARKER" 'mine' > "$V/$KEEP/notes/genuine.md"
+git -C "$V" add -- "$KEEP/notes/genuine.md"
+git -C "$V" commit -qm 'scaffold: the generated page again'
+V_HEAD="$(git -C "$V" rev-parse HEAD)"
+printf '%s\n' '#!/usr/bin/env bash' > "$V_SRC/defaults/scripts/resync-installed.sh"
+v_refused "$KEEP/notes/genuine.md" "page under a release whose writer retires no pages"
+git -C "$V_SRC" checkout -q -- defaults/scripts/resync-installed.sh
 
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed"
 if [[ $TESTS_FAILED -gt 0 ]]; then

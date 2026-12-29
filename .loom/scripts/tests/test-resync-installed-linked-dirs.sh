@@ -96,7 +96,8 @@ populate_defaults() {
     printf 'role\n' > "$d/roles/builder.md"
     printf 'cmd\n' > "$d/.claude/commands/loom/x.md"
     printf 'agent\n' > "$d/.claude/agents/loom-champion.md"
-    printf -- '---\n<!-- loom-managed-skill -->\nskill\n' > "$d/.agents/skills/loom-foo/SKILL.md"
+    # The generator's shape: a closed frontmatter, then the marker line (#17962).
+    printf -- '---\nname: loom-foo\n---\n<!-- loom-managed-skill -->\nskill\n' > "$d/.agents/skills/loom-foo/SKILL.md"
     printf 'scripts/retired-tool.sh   # #16390 fixture\n' > "$d/.loom-retired.list"
     printf '{\n  "version": "9.9.9"\n}\n' > "$(dirname "$d")/package.json"
 }
@@ -351,10 +352,26 @@ REPO5="$(make_consumer_fixture skill)"
 mkdir -p "$REPO5/.agents/skills"
 link_dir "$REPO5" .agents/skills/loom-foo "$WORKDIR/host5/loom-foo"
 mkdir -p "$WORKDIR/host5/loom-foo" "$WORKDIR/host5/loom-gone"
-printf -- '---\n<!-- loom-managed-skill -->\nSTALE skill\n' > "$WORKDIR/host5/loom-foo/SKILL.md"
-printf -- '---\n<!-- loom-managed-skill -->\nSTALE gone\n' > "$WORKDIR/host5/loom-gone/SKILL.md"
+printf -- '---\nname: loom-foo\n---\n<!-- loom-managed-skill -->\nSTALE skill\n' > "$WORKDIR/host5/loom-foo/SKILL.md"
+printf -- '---\nname: loom-gone\n---\n<!-- loom-managed-skill -->\nSTALE gone\n' > "$WORKDIR/host5/loom-gone/SKILL.md"
 link_dir "$REPO5" .agents/skills/loom-gone "$WORKDIR/host5/loom-gone"
 commit_fixture "$REPO5"
+# Precondition (#17962): retirement is armed for this run. retire_agent_skills()
+# stands down unless the release ships a SKILL.md proven generated -- the
+# marker as a whole line after a closed frontmatter -- so the linked skills
+# below must be kept by the link guard alone, never by that gate. The
+# installer's own predicate, extracted verbatim, decides.
+AGENT_SKILL_IS_GENERATED="$(sed -n '/^agent_skill_is_generated() {$/,/^}$/p' "$SCRIPT")"
+[[ -n "$AGENT_SKILL_IS_GENERATED" ]] || { echo "FATAL: could not read agent_skill_is_generated() from $SCRIPT" >&2; exit 1; }
+AGENT_SKILL_MARKER_LINE="$(sed -n '/^AGENT_SKILL_MARKER=/p' "$SCRIPT")"
+[[ -n "$AGENT_SKILL_MARKER_LINE" ]] || { echo "FATAL: could not read AGENT_SKILL_MARKER from $SCRIPT" >&2; exit 1; }
+if (eval "$AGENT_SKILL_MARKER_LINE"; eval "$AGENT_SKILL_IS_GENERATED"
+    agent_skill_is_generated SKILL.md < "$SOURCE/defaults/.agents/skills/loom-foo/SKILL.md" \
+        && agent_skill_is_generated SKILL.md < "$WORKDIR/host5/loom-gone/SKILL.md"); then
+    pass "(5) fixture precondition: the release and the retired skill are proven generated, so only the link keeps it"
+else
+    fail "(5) fixture precondition unmet: a fixture skill is not in the generator's shape"
+fi
 BEFORE5="$(snapshot "$WORKDIR/host5")"
 run "$REPO5"
 if [[ $RC -eq 0 ]]; then
