@@ -39,9 +39,15 @@ Example:
 from __future__ import annotations
 
 import copy
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
+
+try:
+    from strata_fdtd import _kernels
+except ImportError:
+    _kernels = None  # type: ignore[assignment]
 
 from .boundaries import EMPML
 from .materials import VACUUM, Dielectric, ade_system
@@ -139,6 +145,9 @@ class EMFDTDSolver:
         resolution: Cell spacing in metres, the same on every axis
         background: Medium the grid starts filled with (default vacuum)
         courant: Fraction of the stability limit for the timestep (default 0.95)
+        backend: "native" for the compiled C++ kernels (ImportError if they are
+            not installed), "python" for NumPy, or "auto" (default) for the
+            kernels when installed and NumPy otherwise
 
     Attributes:
         E, H, D: Field arrays of shape (3, nx, ny, nz), components x, y, z
@@ -159,7 +168,16 @@ class EMFDTDSolver:
         *,
         background: Dielectric = VACUUM,
         courant: float = 0.95,
+        backend: Literal["auto", "native", "python"] = "auto",
     ):
+        if backend not in ("auto", "native", "python"):
+            raise ValueError(f"backend must be 'auto', 'native' or 'python', got {backend!r}")
+        if backend == "native" and _kernels is None:
+            raise ImportError(
+                "Native FDTD kernels not available. "
+                "Install with: pip install -e '.[native]' "
+                "(requires CMake and C++ compiler)"
+            )
         if len(shape) != 3 or any(int(n) < 1 for n in shape):
             raise ValueError(f"shape must be three positive integers, got {shape}")
         if all(int(n) == 1 for n in shape):
@@ -172,6 +190,7 @@ class EMFDTDSolver:
         self.dx = float(resolution)
         self.background = background
         self.courant = courant
+        self._use_native = backend != "python" and _kernels is not None
 
         self.E = np.zeros((3, *self.shape))
         self.H = np.zeros((3, *self.shape))
@@ -236,6 +255,11 @@ class EMFDTDSolver:
     def dt(self) -> float:
         """Timestep in seconds."""
         return self._dt
+
+    @property
+    def using_native(self) -> bool:
+        """True if the compiled C++ kernels do the field updates."""
+        return self._use_native
 
     @property
     def time(self) -> float:
@@ -384,6 +408,49 @@ class EMFDTDSolver:
                 diffs[(c + 1) % 3][(c - 1) % 3], diffs[(c - 1) % 3][(c + 1) % 3], out=out[c]
             )
 
+    def _update_h(self) -> None:
+        """H -= (dt / mu) curl E, with the difference arrays stretched by any boundary."""
+        # The shortcut builds no difference arrays, here and in _update_d: anything
+        # that edits them must rule it out, as a boundary does.
+        if self._use_native and not self._boundaries:
+            _kernels.em_update_h(self.E, self.H, self._dt_over_mu, self._inv_dx)
+            return
+        for a in range(3):
+            if self._use_native:
+                _kernels.em_differences(self.E, self._diffs[a], a, True, self._inv_dx)
+            else:
+                self._difference(self.E, self._diffs[a], a, forward=True)
+        for boundary in self._boundaries:
+            boundary.h_step(self._diffs)
+        if self._use_native:
+            _kernels.em_curl_h(*self._diffs, self.H, self._dt_over_mu)
+            return
+        self._curl(self._diffs, self._curl_field)
+        for c in range(3):
+            np.multiply(self._curl_field[c], self._dt_over_mu, out=self._tmp[c])
+            self.H[c] -= self._tmp[c]
+
+    def _update_d(self) -> None:
+        """D += dt curl H, likewise."""
+        dt = self._dt
+        if self._use_native and not self._boundaries:
+            _kernels.em_update_d(self.H, self.D, dt, self._inv_dx)
+            return
+        for a in range(3):
+            if self._use_native:
+                _kernels.em_differences(self.H, self._diffs[a], a, False, self._inv_dx)
+            else:
+                self._difference(self.H, self._diffs[a], a, forward=False)
+        for boundary in self._boundaries:
+            boundary.e_step(self._diffs)
+        if self._use_native:
+            _kernels.em_curl_d(*self._diffs, self.D, dt)
+            return
+        self._curl(self._diffs, self._curl_field)
+        for c in range(3):
+            np.multiply(self._curl_field[c], dt, out=self._tmp[c])
+            self.D[c][self._e_interior[c]] += self._tmp[c][self._e_interior[c]]
+
     def step(self) -> None:
         """Advance the fields by one timestep."""
         dt = self._dt
@@ -391,29 +458,17 @@ class EMFDTDSolver:
         for g in groups:
             g.begin(self.D)
 
-        for a in range(3):
-            self._difference(self.E, self._diffs[a], a, forward=True)
-        for boundary in self._boundaries:
-            boundary.h_step(self._diffs)
-        self._curl(self._diffs, self._curl_field)
-        for c in range(3):
-            np.multiply(self._curl_field[c], self._dt_over_mu, out=self._tmp[c])
-            self.H[c] -= self._tmp[c]
-
-        for a in range(3):
-            self._difference(self.H, self._diffs[a], a, forward=False)
-        for boundary in self._boundaries:
-            boundary.e_step(self._diffs)
-        self._curl(self._diffs, self._curl_field)
-        for c in range(3):
-            np.multiply(self._curl_field[c], dt, out=self._tmp[c])
-            self.D[c][self._e_interior[c]] += self._tmp[c][self._e_interior[c]]
+        self._update_h()
+        self._update_d()
 
         for source in self._sources:
             value = float(source.waveform(self._time + dt / 2)) * dt
             source.inject(self, value)
 
-        np.multiply(self.D, self._inv_eps[None], out=self.E)
+        if self._use_native:
+            _kernels.em_update_e(self.D, self.E, self._inv_eps)
+        else:
+            np.multiply(self.D, self._inv_eps[None], out=self.E)
         for g in groups:
             g.end(self.D, self.E)
 
