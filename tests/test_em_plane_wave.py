@@ -331,6 +331,22 @@ def test_cylinder_series_is_finite_for_a_large_dense_cylinder(polarization, inde
     np.testing.assert_allclose(inside, outside, atol=1e-8)
 
 
+@pytest.mark.parametrize(
+    "polarization,inside,outside",
+    [
+        ("TM", -0.3642977171 - 0.8228962732j, 0.5378506153 + 0.9529714417j),
+        ("TE", -0.4935606270 - 0.8188675560j, 0.4397071121 + 0.8845701214j),
+    ],
+)
+def test_cylinder_series_is_finite_when_interior_bessel_functions_underflow(
+    polarization, inside, outside
+):
+    # Index below the surroundings: J_n(index k a) underflows at orders that
+    # still contribute to the field.
+    value = cylinder_scattering(350.0, 1.0, 0.1, np.array([0.999, 1.5]), 0.5, polarization)
+    np.testing.assert_allclose(value, [inside, outside], atol=1e-8)
+
+
 def cylinder_error(polarization, cells_per_wavelength):
     """Relative L2 error of the scattered field around a cylinder of eps_r = 4.
 

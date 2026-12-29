@@ -78,6 +78,23 @@ def slab_coefficients(n0, n1, n2, phase):
     return r, t
 
 
+def _bessel_ratios(z, orders: int, depth: int):
+    """``J_n(z) / J_(n-1)(z)`` for ``n = 1 ... orders``, along a new last axis.
+
+    Downward recurrence from order ``depth``, which must be well beyond both
+    ``orders`` and ``abs(z)``. Unlike ``J_n`` itself, the ratios neither
+    overflow in a lossy medium nor underflow at high order.
+    """
+    ratios = np.empty(z.shape + (orders,), dtype=complex)
+    q = np.zeros(z.shape, dtype=complex)
+    for n in range(depth, 0, -1):
+        denominator = 2 * n - z * q
+        q = z / np.where(denominator == 0, 1e-300, denominator)
+        if n <= orders:
+            ratios[..., n - 1] = q
+    return ratios
+
+
 def cylinder_scattering(k, radius: float, index, r, theta, polarization: str):
     """Field scattered by an infinite circular cylinder hit broadside by a plane wave.
 
@@ -99,33 +116,54 @@ def cylinder_scattering(k, radius: float, index, r, theta, polarization: str):
     r, theta = np.broadcast_arrays(np.asarray(r, dtype=float), np.asarray(theta, dtype=float))
     x = k * radius
     # The orders that matter are set by the size outside, k radius, whatever the
-    # index (Wiscombe's rule with some margin). Going further only overflows
-    # the Hankel functions.
-    n = np.arange(int(np.ceil(abs(x) + 4 * abs(x) ** (1 / 3))) + 10)
+    # index. This is wider than Wiscombe's far-field rule, because near the
+    # surface of a large cylinder higher orders still contribute. Going much
+    # further only overflows the Hankel functions.
+    n = np.arange(int(np.ceil(abs(x) + 8 * abs(x) ** (1 / 3))) + 10)
     J, dJ, H, dH = jv(n, x), jvp(n, x), hankel2(n, x), h2vp(n, x)
-    # Inside, J_n grows as exp(|Im z|) and overflows in a very lossy cylinder, so
-    # take it exponentially scaled. The scale cancels in ``scattered``.
-    z = index * x
-    Jm, dJm = jve(n, z), (jve(n - 1, z) - jve(n + 1, z)) / 2
-    # Continuity of the axial field and of its radial derivative, the latter
-    # divided by mu (TM) or by epsilon (TE).
-    ratio = index if polarization == "TM" else 1.0 / index
-    denominator = dH * Jm - ratio * H * dJm
-    scattered = -(dJ * Jm - ratio * J * dJm) / denominator
-    interior = (J * dH - dJ * H) / denominator
 
-    weight = np.where(n == 0, 1, 2) * (-1j) ** n
-    angular = np.cos(np.multiply.outer(theta, n))
     outside = r >= radius
     far = np.where(outside, r, radius)
     near = np.where(outside, 0.0, r)
+    # Inside, J_n(index k r) can be beyond the float range either way, so use
+    # only its logarithmic derivative at the surface and its ratio to the
+    # surface value, both built from ratios of adjacent orders.
+    z = np.asarray(index * x, dtype=complex)
+    z_near = np.asarray(index * k * near, dtype=complex)
+    size = max(len(n), float(abs(z)))
+    depth = int(np.ceil(size + 8 * size ** (1 / 3))) + 30
+    q, q_near = (_bessel_ratios(w, len(n), depth) for w in (z, z_near))
+    log_derivative = n / z - q
+
+    # Continuity of the axial field and of its radial derivative, the latter
+    # divided by mu (TM) or by epsilon (TE).
+    contrast = index if polarization == "TM" else 1.0 / index
+    slope = contrast * log_derivative
+    denominator = dH - slope * H
+    scattered = -(dJ - slope * J) / denominator
+    interior = -2j / (np.pi * x) / denominator  # the Wronskian J H' - J' H
+
+    def order_zero(w, first):
+        """``J_0(w) exp(-|Im w|)``, taken through J_1 near a zero of J_0."""
+        j0, j1 = jve(0, w), jve(1, w)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(np.abs(j0) >= np.abs(j1), j0, j1 / first)
+
+    # J_n(z_near) / J_n(z), order by order from n = 0.
+    growth = np.exp(np.abs(z_near.imag) - np.abs(z.imag))  # at most 1 inside
+    first = order_zero(z_near, q_near[..., 0]) / order_zero(z, q[0]) * growth
+    steps = q_near[..., :-1] / q[:-1]
+    profile = np.cumprod(np.concatenate([first[..., None], steps], axis=-1), axis=-1)
+
+    weight = np.where(n == 0, 1, 2) * (-1j) ** n
+    angular = np.cos(np.multiply.outer(theta, n))
     exterior = (weight * scattered * hankel2(n, k * far[..., None]) * angular).sum(axis=-1)
-    z_near = index * k * near[..., None]
-    # What is left of the two scales, at most 1 inside the cylinder.
-    growth = np.exp(np.abs(np.imag(z_near)) - np.abs(np.imag(z)))
-    transmitted = (weight * interior * jve(n, z_near) * growth * angular).sum(axis=-1)
+    transmitted = (weight * interior * profile * angular).sum(axis=-1)
     incident = np.exp(-1j * k * near * np.cos(theta))
-    return np.where(outside, exterior, transmitted - incident)[()]
+    result = np.where(outside, exterior, transmitted - incident)
+    if not np.isfinite(result).all():
+        raise ValueError(f"the series is not finite for k*radius={x}, index={index}")
+    return result[()]
 
 
 def spectrum(samples: NDArray[np.floating], dt: float):
