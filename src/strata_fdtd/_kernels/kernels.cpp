@@ -15,6 +15,7 @@
 #include "pml.hpp"
 #include "microphones.hpp"
 #include "material.hpp"
+#include "em.hpp"
 
 namespace py = pybind11;
 
@@ -69,6 +70,101 @@ inline std::vector<float> array_to_vector(const py::array_t<float>& arr) {
     auto info = arr.request();
     const float* data = static_cast<const float*>(info.ptr);
     return std::vector<float>(data, data + info.size);
+}
+
+// Electromagnetic fields: float64, shape (3, nx, ny, nz). Bindings take them
+// with noconvert(), so a wrong dtype or layout is refused and never copied.
+using EMArray = py::array_t<double, py::array::c_style>;
+
+fdtd::em::Grid em_grid(const EMArray& field) {
+    if (field.ndim() != 4 || field.shape(0) != 3) {
+        throw std::runtime_error("EM fields must have shape (3, nx, ny, nz)");
+    }
+    return fdtd::em::Grid{field.shape(1), field.shape(2), field.shape(3)};
+}
+
+void em_check_field(const EMArray& field, const fdtd::em::Grid& g, const std::string& name) {
+    const auto other = em_grid(field);
+    if (other.nx != g.nx || other.ny != g.ny || other.nz != g.nz) {
+        throw std::runtime_error(name + " has a different grid shape");
+    }
+}
+
+void em_check_cells(const EMArray& values, const fdtd::em::Grid& g, const std::string& name) {
+    if (values.ndim() != 3 || values.shape(0) != g.nx || values.shape(1) != g.ny ||
+        values.shape(2) != g.nz) {
+        throw std::runtime_error(name + " must have shape (nx, ny, nz)");
+    }
+}
+
+void bind_em(py::module_& m) {
+    m.def("em_differences",
+        [](const EMArray& field, EMArray& out, int axis, bool forward, double inv_dx) {
+            const auto g = em_grid(field);
+            em_check_field(out, g, "out");
+            if (axis < 0 || axis > 2) throw std::runtime_error("axis must be 0, 1 or 2");
+            fdtd::em::differences(field.data(), out.mutable_data(), g, axis, forward, inv_dx);
+        },
+        "Differences of a field along one axis, for the two components across it",
+        py::arg("field").noconvert(), py::arg("out").noconvert(), py::arg("axis"),
+        py::arg("forward"), py::arg("inv_dx"));
+
+    m.def("em_update_h",
+        [](const EMArray& E, EMArray& H, const EMArray& dt_over_mu, double inv_dx) {
+            const auto g = em_grid(E);
+            em_check_field(H, g, "H");
+            em_check_cells(dt_over_mu, g, "dt_over_mu");
+            fdtd::em::update_h(E.data(), H.mutable_data(), dt_over_mu.data(), g, inv_dx);
+        },
+        "H -= dt_over_mu * curl E",
+        py::arg("E").noconvert(), py::arg("H").noconvert(),
+        py::arg("dt_over_mu").noconvert(), py::arg("inv_dx"));
+
+    m.def("em_update_d",
+        [](const EMArray& H, EMArray& D, double dt, double inv_dx) {
+            const auto g = em_grid(H);
+            em_check_field(D, g, "D");
+            fdtd::em::update_d(H.data(), D.mutable_data(), g, dt, inv_dx);
+        },
+        "D += dt * curl H inside the conducting faces",
+        py::arg("H").noconvert(), py::arg("D").noconvert(), py::arg("dt"), py::arg("inv_dx"));
+
+    m.def("em_curl_h",
+        [](const EMArray& dx, const EMArray& dy, const EMArray& dz, EMArray& H,
+           const EMArray& dt_over_mu) {
+            const auto g = em_grid(H);
+            em_check_field(dx, g, "dx");
+            em_check_field(dy, g, "dy");
+            em_check_field(dz, g, "dz");
+            em_check_cells(dt_over_mu, g, "dt_over_mu");
+            fdtd::em::curl_h(dx.data(), dy.data(), dz.data(), H.mutable_data(),
+                             dt_over_mu.data(), g);
+        },
+        "em_update_h from difference arrays of E",
+        py::arg("dx").noconvert(), py::arg("dy").noconvert(), py::arg("dz").noconvert(),
+        py::arg("H").noconvert(), py::arg("dt_over_mu").noconvert());
+
+    m.def("em_curl_d",
+        [](const EMArray& dx, const EMArray& dy, const EMArray& dz, EMArray& D, double dt) {
+            const auto g = em_grid(D);
+            em_check_field(dx, g, "dx");
+            em_check_field(dy, g, "dy");
+            em_check_field(dz, g, "dz");
+            fdtd::em::curl_d(dx.data(), dy.data(), dz.data(), D.mutable_data(), g, dt);
+        },
+        "em_update_d from difference arrays of H",
+        py::arg("dx").noconvert(), py::arg("dy").noconvert(), py::arg("dz").noconvert(),
+        py::arg("D").noconvert(), py::arg("dt"));
+
+    m.def("em_update_e",
+        [](const EMArray& D, EMArray& E, const EMArray& inv_eps) {
+            const auto g = em_grid(D);
+            em_check_field(E, g, "E");
+            em_check_cells(inv_eps, g, "inv_eps");
+            fdtd::em::update_e(D.data(), E.mutable_data(), inv_eps.data(), g);
+        },
+        "E = D * inv_eps",
+        py::arg("D").noconvert(), py::arg("E").noconvert(), py::arg("inv_eps").noconvert());
 }
 
 PYBIND11_MODULE(_kernels, m) {
@@ -615,4 +711,10 @@ PYBIND11_MODULE(_kernels, m) {
         py::arg("state").noconvert(), py::arg("M"), py::arg("N"), py::arg("C"),
         py::arg("gain"), py::arg("drag"), py::arg("is_face")
     );
+
+    // ==========================================================================
+    // Electromagnetic Yee scheme
+    // ==========================================================================
+
+    bind_em(m);
 }
