@@ -84,8 +84,9 @@ OMP_NUM_THREADS=1 python benchmarks/em_throughput.py --sizes 50 100 200
 OMP_NUM_THREADS=2 python benchmarks/em_throughput.py --sizes 50 100 200
 ```
 
-The machine was shared with other jobs (load average 8 to 21), so take the
-figures as rough; more than two threads were not measured. The NumPy column is
+The machine was shared with other jobs (one-minute load average about 2 to 8 at
+the start and end of the runs), so take the figures as rough; more than two
+threads were not measured. The NumPy column is
 from the one-thread run.
 
 ## Sources
