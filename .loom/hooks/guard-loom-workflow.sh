@@ -17,6 +17,8 @@
 #   5. LOOM: Deny a cargo build whose target dir is under a root nothing owns
 #      (/tmp, $TMPDIR, ~, ~/.cache, .loom/target-*; issue #11582)
 #   6. LOOM: Deny an unbounded `find` from `/` or the home directory (#17847)
+#   7. LOOM: Deny `gh` Worker/shim bypasses (`/usr/bin/gh`, `command -p gh`,
+#      `LOOM_GH_SHIM=0`, `gh auth token`, `gh auth status --show-token`/`-t`; #18048)
 #
 # The generic repository-hygiene guards (catastrophic denies, SQL/cloud toggles,
 # ASK patterns) live in guard-destructive.sh and are being migrated toward Repo
@@ -1882,6 +1884,48 @@ if [[ -n "${LOOM_ROLE:-}" || "${LOOM_REPLAY_PROTECTED_ROLE_POLICY:-}" == 1 ]]; t
         deny "$RTP_OUT" "loom:role-tool-policy"
     elif [[ "$RTP_RC" -ne 0 && ( "${LOOM_REPLAY_PROTECTED_ROLE_POLICY:-}" == 1 || " architect auditor champion curator guide hermit judge " == *" $(printf '%s' "${LOOM_ROLE:-}" | tr '[:upper:]_' '[:lower:]-') "* ) ]]; then
         deny "BLOCKED [role-tool-policy]: role '${LOOM_ROLE:-}' is restricted, and loom-daemon role-tool-policy check could not answer (exit $RTP_RC), so this command is denied rather than allowed unchecked (#8256). Roll loom-daemon to a release with 'role-tool-policy check'." "loom:role-tool-policy"
+    fi
+fi
+
+# =============================================================================
+# LOOM: Block gh Worker/shim bypasses and raw token extraction (#18048)
+#
+# Agents must not dodge the `agent_gh` front / Cloudflare Workers
+# (`github-proxy` / `github-write`) by calling an absolute `gh` path,
+# `command -p gh`, `LOOM_GH_SHIM=0`, or extracting raw tokens via
+# `gh auth token` / `gh auth status --show-token` (`-t`) for direct
+# `curl` / `urllib` calls against api.github.com.
+#
+# Scans $GH_PR_MERGE_SCAN_TEXT so commit messages, PR/issue bodies, search
+# queries, and grep/echo prose mentioning these tokens never false-positive,
+# while `bash -c`, `eval`, `$(...)`, and piped commands remain visible.
+# Break-glass: LOOM_GH_UNSAFE=1 (in the environment or unmasked on the command).
+# =============================================================================
+
+if [[ "${LOOM_GH_UNSAFE:-}" != "1" ]] && \
+   [[ "$GH_PR_MERGE_SCAN_TEXT" == */bin/gh* || \
+      "$GH_PR_MERGE_SCAN_TEXT" == *command* || \
+      "$GH_PR_MERGE_SCAN_TEXT" == *LOOM_GH_SHIM* || \
+      "$GH_PR_MERGE_SCAN_TEXT" == *auth* ]]; then
+    if ! printf '%s\n' "$GH_PR_MERGE_SCAN_TEXT" | grep -qE '(^|[[:space:];&|(])LOOM_GH_UNSAFE=["'\'']?1["'\'']?([[:space:];&|)]|$)'; then
+        GH_WB_MATCH=""
+        if printf '%s\n' "$GH_PR_MERGE_SCAN_TEXT" | grep -qE '(^|[^[:alnum:]_.-])(/usr/bin/gh|/usr/local/bin/gh|/opt/homebrew/bin/gh)([^[:alnum:]_.-]|$)' || \
+           printf '%s\n' "$GH_PR_MERGE_SCAN_TEXT" | grep -qE '(^|[[:space:];&|(`])command[[:space:]]+-p([[:space:]]+--)?[[:space:]]+gh([^[:alnum:]_.-]|$)'; then
+            GH_WB_MATCH="direct gh binary bypass (/usr/bin/gh, /usr/local/bin/gh, /opt/homebrew/bin/gh, or 'command -p gh')"
+        elif printf '%s\n' "$GH_PR_MERGE_SCAN_TEXT" | grep -qE '(^|[^[:alnum:]_])LOOM_GH_SHIM=["'\'']?0["'\'']?([^[:alnum:]_]|$)'; then
+            GH_WB_MATCH="gh shim opt-out (LOOM_GH_SHIM=0)"
+        elif printf '%s\n' "$GH_PR_MERGE_SCAN_TEXT" | grep -qE '(^|[^[:alnum:]_/-])gh([[:space:]]+(-[Rhu][[:space:]]+[^[:space:];&|]+|-[Rhu][^[:space:];&|]+|--(repo|hostname|user)(=|[[:space:]]+)[^[:space:];&|]+))*[[:space:]]+auth([[:space:]]+(-[hu][[:space:]]+[^[:space:];&|]+|-[hu][^[:space:];&|]+|--(hostname|user|no-refresh)(=[^[:space:];&|]+|[[:space:]]+[^[:space:];&|]+)?))*[[:space:]]+token([^[:alnum:]_-]|$)'; then
+            GH_WB_MATCH="raw token extraction ('gh auth token')"
+        elif printf '%s\n' "$GH_PR_MERGE_SCAN_TEXT" | tr ';&|`' '\n' | grep -E '(^|[^[:alnum:]_/-])gh([[:space:]]+[^[:space:]]+)*[[:space:]]+auth([[:space:]]+[^[:space:]]+)*[[:space:]]+status([^[:alnum:]_-]|$)' | grep -qE '(--show-token(=true|=1)?([[:space:];&|)]|$)|(^|[[:space:]])-[aA]*t[aA]*(=true|=1)?([[:space:])]|$))'; then
+            GH_WB_MATCH="raw token extraction ('gh auth status --show-token' / '-t')"
+        fi
+        if [[ -n "$GH_WB_MATCH" ]]; then
+            GH_WB_HEREDOC_NOTE=""
+            if echo "$COMMAND" | grep -qE 'cat[[:space:]]*>>?[[:space:]]*[^<[:space:]]+[[:space:]]*<<'; then
+                GH_WB_HEREDOC_NOTE=" If this matched inside a heredoc body being written to a file rather than executed (e.g. documenting this rule), write the file with a non-Bash tool (Write/Edit) instead -- a file-bound heredoc is deliberately left visible to this check (#7773)."
+            fi
+            deny "BLOCKED [gh-worker-bypass]: ${GH_WB_MATCH} bypasses Loom's gh front and Cloudflare Workers (github-proxy / github-write), draining shared writer App quota (#18048). Use plain 'gh' (ETag + gateway-routed reads), 'loom-daemon forge ...', or './.loom/scripts/{create-issue,create-pr,post-comment,merge-pr}.sh' instead; if a Worker or write-permit returned EX_TEMPFAIL (exit 75), defer and retry later instead of extracting a raw token. Operator break-glass: LOOM_GH_UNSAFE=1.${GH_WB_HEREDOC_NOTE}" "loom:gh-worker-bypass"
+        fi
     fi
 fi
 

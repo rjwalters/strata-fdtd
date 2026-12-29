@@ -429,31 +429,55 @@ the `judge-approval` criterion refuses a file older than 30 minutes. The merge i
 re-checks with single targeted reads (Step 3's hold classify and
 `--expected-head`, and `gh pr checks`).
 
+Run the definition and call below in the same shell. `read_pr_facts` returns a
+nonzero status and prints a skip reason if cleanup, setup or a read fails.
+Only run the remaining criteria after exit 0. For a standalone tool call,
+inspect its exit status. When running the criteria in the same shell, replace
+the final call with `read_pr_facts || exit 1` for a single PR, or
+`read_pr_facts || continue` inside the batch's PR loop. In either case, record
+the skipped PR in the pass summary. A single-PR step finishes with
+`outcome=skipped reason=facts_unread` and its normal lease release.
+
 ```bash
 PR_NUMBER=<number>
 # Pin and facts files live under a per-repo dir in `/tmp`, never under `.git`: a guard that
 # refuses writes into the main checkout's `.git` (Repo Skills') would otherwise end the
 # step `guard_refused` (#13200). The dir is computed in its own plain assignment and
 # the PR number is written out as digits in the written/removed paths below.
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
-mkdir -p -m 700 /tmp/loom-champion "/tmp/loom-champion/$CHAMPION_KEY"
-rm -f "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"
-# gh's `--json` shape, so every reader below is unchanged. Comments: TRUSTED
-# authors only (#9548). Any failed read -> skip the PR this pass.
-P=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER") &&
-K=$(gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/commits?per_page=100") &&
-C=$(loom-daemon forge trusted-comments --fetch "$PR_NUMBER" --gh-shape) &&
-printf '%s\n' "$P" "$K" "$C" | jq -s '.[0] as $p | {labels: [$p.labels[] | {name}], headRefOid: $p.head.sha,
-  mergeable: (if $p.mergeable == true then "MERGEABLE" elif $p.mergeable == false then "CONFLICTING" else "UNKNOWN" end),
-  createdAt: $p.created_at, updatedAt: $p.updated_at, additions: $p.additions, deletions: $p.deletions,
-  commits: [.[1:-1][][] | {oid: .sha, committedDate: .commit.committer.date}], comments: .[-1]}' > "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" \
-  || { rm -f "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"; echo "SKIP #$PR_NUMBER: PR facts unread (or comments unauthenticated) — no merge, no comment"; continue; }  # single-PR step: outcome=skipped reason=facts_unread
+# Remove existing files and dangling symlinks with `rm --`. Codex's command
+# review can refuse force-style `rm` (#17033).
+read_pr_facts() {
+  local P K C CHAMPION_GIT_DIR
+  CHAMPION_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) && [ -n "$CHAMPION_GIT_DIR" ] || { echo "SKIP #$PR_NUMBER: repository lookup failed"; return 1; }
+  CHAMPION_KEY=$(printf '%s\n' "$CHAMPION_GIT_DIR" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12); [ -n "$CHAMPION_KEY" ] || { echo "SKIP #$PR_NUMBER: PR facts key unavailable"; return 1; }
+  mkdir -p -m 700 /tmp/loom-champion "/tmp/loom-champion/$CHAMPION_KEY" || { echo "SKIP #$PR_NUMBER: PR facts directory unavailable"; return 1; }
+  if [ -e "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ]; then
+    rm -- "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" || { echo "SKIP #$PR_NUMBER: stale PR facts could not be removed"; return 1; }
+  fi
+  # gh's `--json` shape, so every reader below is unchanged. Comments: TRUSTED
+  # authors only (#9548). Any failed read -> skip the PR this pass.
+  P=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER") &&
+  K=$(gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/commits?per_page=100") &&
+  C=$(loom-daemon forge trusted-comments --fetch "$PR_NUMBER" --gh-shape) &&
+  printf '%s\n' "$P" "$K" "$C" | jq -s '.[0] as $p | {labels: [$p.labels[] | {name}], headRefOid: $p.head.sha,
+    mergeable: (if $p.mergeable == true then "MERGEABLE" elif $p.mergeable == false then "CONFLICTING" else "UNKNOWN" end),
+    createdAt: $p.created_at, updatedAt: $p.updated_at, additions: $p.additions, deletions: $p.deletions,
+    commits: [.[1:-1][][] | {oid: .sha, committedDate: .commit.committer.date}], comments: .[-1]}' > "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" \
+    || {
+      if [ -e "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ]; then
+        rm -- "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" || true
+      fi
+      echo "SKIP #$PR_NUMBER: PR facts unread (or comments unauthenticated) — no merge, no comment"
+      return 1
+    }
+}
+read_pr_facts
 ```
 
 The other blocks re-derive the path with the same `PR_FACTS=` line, because
 shell variables do not survive between tool calls. After the PR's last step
 (merged, held, rejected or skipped), remove it with
-`rm -f "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"` (`CHAMPION_KEY` as defined above).
+`if [ -e "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ]; then rm -- "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"; fi` (`CHAMPION_KEY` as defined above).
 
 ### `judge-approval`: Label Check
 - [ ] PR has `loom:pr` label (Judge approval)
@@ -463,7 +487,7 @@ shell variables do not survive between tool calls. After the PR's last step
 ```bash
 # Labels from "0. PR facts" (this pass's live read, never "$GH_READ"): all 6
 # safety criteria are merge-gating (see "Cached forge reads").
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PR_FACTS="/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"
 if [ -z "$(find "$PR_FACTS" -mmin -30 2>/dev/null)" ]; then
   echo "FAIL: no PR facts from this pass — run \"0. PR facts\" first"
@@ -518,7 +542,7 @@ gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | "\(.
 gh pr diff "$PR_NUMBER"
 
 # The Judge's verdict comment (how deeply was this verified?), from "0. PR facts"
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 jq -r '.comments[] | select(.body | test("Judge"; "i")) | .body' "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-$PR_NUMBER.json"
 ```
 
@@ -621,46 +645,3 @@ committed file is read directly. In a private-clone seat (`LOOM_PRIVATE_WORKSPAC
 counts (`"tier": "dispatcher"`). Without it the set is **unresolved**: no class
 waives a criterion in this run, the committed file is not read, the loader prints
 why, and a hold records no `auth=` digest:
-
-```json
-{
-  "champion": {
-    "standingAuthorizations": [
-      {
-        "id": "guard-hooks",
-        "description": "Guard hook script changes, given Judge approval and green CI",
-        "filePatterns": [
-          ".loom/hooks/guard-*.sh",
-          "defaults/hooks/guard-*.sh"
-        ],
-        "conditions": ["judgeApproval", "greenCi"]
-      }
-    ]
-  }
-}
-```
-
-**No `champion.standingAuthorizations` key, an empty array, or a missing
-`.loom/config.json`** — this whole section is a no-op.
-
-- `id` — a short slug. Name it in the rationale when a class is used
-  (`STANDING_AUTH_ID` below) — never invoke a standing authorization
-  silently.
-- `filePatterns` — shell glob patterns matched with bash's `[[ "$file" ==
-  $pattern ]]`. A PR qualifies for a class **only if every file in its full
-  changed-file list matches at least one pattern in that class**. One file
-  outside every pattern in a class disqualifies the whole PR from that class
-  (it may still qualify for a different class, or fall through to the four
-  axes).
-- `conditions` — a **closed vocabulary** of mechanically-checkable gates,
-  ALL of which must hold for this PR, right now, in this pass: `judgeApproval`
-  (re-verifies the `judge-approval` criterion's `loom:pr` check), `greenCi`
-  (re-verifies the `ci-green` criterion's all-green CI check), and, for
-  Dependabot PRs (#12948), `authorIsDependabot` and `noMajorBump`. An
-  unrecognized condition string, an empty/missing `conditions` array, or a
-  class entry missing `id`/`filePatterns` **invalidates that class entry
-  only** — fail safe, fall through to the four axes for this PR; never treat
-  an unrecognized condition as satisfied, and never let one malformed entry
-  disable the other, still-valid entries in the array. A config error costs
-  one PR falling through to the (always safe) four-axis judgment, never a
-  silent widening of what auto-merges.

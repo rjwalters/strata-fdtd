@@ -406,31 +406,55 @@ the `judge-approval` criterion refuses a file older than 30 minutes. The merge i
 re-checks with single targeted reads (Step 3's hold classify and
 `--expected-head`, and `gh pr checks`).
 
+Run the definition and call below in the same shell. `read_pr_facts` returns a
+nonzero status and prints a skip reason if cleanup, setup or a read fails.
+Only run the remaining criteria after exit 0. For a standalone tool call,
+inspect its exit status. When running the criteria in the same shell, replace
+the final call with `read_pr_facts || exit 1` for a single PR, or
+`read_pr_facts || continue` inside the batch's PR loop. In either case, record
+the skipped PR in the pass summary. A single-PR step finishes with
+`outcome=skipped reason=facts_unread` and its normal lease release.
+
 ```bash
 PR_NUMBER=<number>
 # Pin and facts files live under a per-repo dir in `/tmp`, never under `.git`: a guard that
 # refuses writes into the main checkout's `.git` (Repo Skills') would otherwise end the
 # step `guard_refused` (#13200). The dir is computed in its own plain assignment and
 # the PR number is written out as digits in the written/removed paths below.
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
-mkdir -p -m 700 /tmp/loom-champion "/tmp/loom-champion/$CHAMPION_KEY"
-rm -f "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"
-# gh's `--json` shape, so every reader below is unchanged. Comments: TRUSTED
-# authors only (#9548). Any failed read -> skip the PR this pass.
-P=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER") &&
-K=$(gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/commits?per_page=100") &&
-C=$(loom-daemon forge trusted-comments --fetch "$PR_NUMBER" --gh-shape) &&
-printf '%s\n' "$P" "$K" "$C" | jq -s '.[0] as $p | {labels: [$p.labels[] | {name}], headRefOid: $p.head.sha,
-  mergeable: (if $p.mergeable == true then "MERGEABLE" elif $p.mergeable == false then "CONFLICTING" else "UNKNOWN" end),
-  createdAt: $p.created_at, updatedAt: $p.updated_at, additions: $p.additions, deletions: $p.deletions,
-  commits: [.[1:-1][][] | {oid: .sha, committedDate: .commit.committer.date}], comments: .[-1]}' > "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" \
-  || { rm -f "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"; echo "SKIP #$PR_NUMBER: PR facts unread (or comments unauthenticated) — no merge, no comment"; continue; }  # single-PR step: outcome=skipped reason=facts_unread
+# Remove existing files and dangling symlinks with `rm --`. Codex's command
+# review can refuse force-style `rm` (#17033).
+read_pr_facts() {
+  local P K C CHAMPION_GIT_DIR
+  CHAMPION_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) && [ -n "$CHAMPION_GIT_DIR" ] || { echo "SKIP #$PR_NUMBER: repository lookup failed"; return 1; }
+  CHAMPION_KEY=$(printf '%s\n' "$CHAMPION_GIT_DIR" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12); [ -n "$CHAMPION_KEY" ] || { echo "SKIP #$PR_NUMBER: PR facts key unavailable"; return 1; }
+  mkdir -p -m 700 /tmp/loom-champion "/tmp/loom-champion/$CHAMPION_KEY" || { echo "SKIP #$PR_NUMBER: PR facts directory unavailable"; return 1; }
+  if [ -e "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ]; then
+    rm -- "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" || { echo "SKIP #$PR_NUMBER: stale PR facts could not be removed"; return 1; }
+  fi
+  # gh's `--json` shape, so every reader below is unchanged. Comments: TRUSTED
+  # authors only (#9548). Any failed read -> skip the PR this pass.
+  P=$(gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER") &&
+  K=$(gh api --paginate "repos/{owner}/{repo}/pulls/$PR_NUMBER/commits?per_page=100") &&
+  C=$(loom-daemon forge trusted-comments --fetch "$PR_NUMBER" --gh-shape) &&
+  printf '%s\n' "$P" "$K" "$C" | jq -s '.[0] as $p | {labels: [$p.labels[] | {name}], headRefOid: $p.head.sha,
+    mergeable: (if $p.mergeable == true then "MERGEABLE" elif $p.mergeable == false then "CONFLICTING" else "UNKNOWN" end),
+    createdAt: $p.created_at, updatedAt: $p.updated_at, additions: $p.additions, deletions: $p.deletions,
+    commits: [.[1:-1][][] | {oid: .sha, committedDate: .commit.committer.date}], comments: .[-1]}' > "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" \
+    || {
+      if [ -e "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ]; then
+        rm -- "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" || true
+      fi
+      echo "SKIP #$PR_NUMBER: PR facts unread (or comments unauthenticated) — no merge, no comment"
+      return 1
+    }
+}
+read_pr_facts
 ```
 
 The other blocks re-derive the path with the same `PR_FACTS=` line, because
 shell variables do not survive between tool calls. After the PR's last step
 (merged, held, rejected or skipped), remove it with
-`rm -f "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"` (`CHAMPION_KEY` as defined above).
+`if [ -e "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json" ]; then rm -- "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"; fi` (`CHAMPION_KEY` as defined above).
 
 ### `judge-approval`: Label Check
 - [ ] PR has `loom:pr` label (Judge approval)
@@ -440,7 +464,7 @@ shell variables do not survive between tool calls. After the PR's last step
 ```bash
 # Labels from "0. PR facts" (this pass's live read, never "$GH_READ"): all 6
 # safety criteria are merge-gating (see "Cached forge reads").
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PR_FACTS="/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json"
 if [ -z "$(find "$PR_FACTS" -mmin -30 2>/dev/null)" ]; then
   echo "FAIL: no PR facts from this pass — run \"0. PR facts\" first"
@@ -495,7 +519,7 @@ gh api "repos/{owner}/{repo}/pulls/$PR_NUMBER/files" --paginate --jq '.[] | "\(.
 gh pr diff "$PR_NUMBER"
 
 # The Judge's verdict comment (how deeply was this verified?), from "0. PR facts"
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 jq -r '.comments[] | select(.body | test("Judge"; "i")) | .body' "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-$PR_NUMBER.json"
 ```
 
@@ -1811,7 +1835,7 @@ PROTECTED_MERGE_NOTE=""    # #16712: set only by "Self-release" step 1 on OPERAT
 # "0. PR facts" — this pass's live read, NOT "$GH_READ": it gates the merge.
 # Comments are TRUSTED authors only (#9548, `.loom/docs/comment-trust.md`): an
 # outsider's marker, release phrase or ✅ is prose. No facts -> skip the PR.
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PR_JSON=$(cat "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-$PR_NUMBER.json") \
   || { echo "SKIP #$PR_NUMBER: no PR facts — no merge, no comment"; MERGE_BLOCKED_BY_HOLD=true; continue; }
 
@@ -2285,7 +2309,7 @@ The concern must be **specific and falsifiable**. Good: *"touches `merge-pr.sh`'
 **`loom:auto-merge-ok` override**: this label is an explicit human/Judge statement that the PR is safe to auto-merge. It **overrides a merge-risk hold on this criterion only** — it does **not** waive the `critical-files` criterion (critical file exclusion), nor any of the `judge-approval`, `mergeable`, `recency` and `ci-green` criteria. A human who wants a critical-file PR merged should merge it themselves.
 
 ```bash
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 HAS_AUTO_MERGE_OK=$(jq '[.labels[].name] | any(. == "loom:auto-merge-ok")' "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json")
 if [ "$HAS_AUTO_MERGE_OK" = "true" ]; then
   echo "PASS: Merge-risk hold overridden by loom:auto-merge-ok label"
@@ -2375,8 +2399,12 @@ suspect_critical_diff() {
   case "${file##*/}" in Cargo.toml|package.json) ;; *) return 1 ;; esac
   errf=$(mktemp); CRITERION3_SUSPECT_ERROR=""
   out=$(loom-daemon forge suspect-critical-diff "$number" "$file" ${LOOM_REPO:+--repo "$LOOM_REPO"} 2>"$errf"); rc=$?
-  if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'SUSPECT=0'; then rm -f "$errf"; return 0; fi
-  CRITERION3_SUSPECT_ERROR=$(head -c 600 "$errf" | tr '\n' ' '); rm -f "$errf"
+  if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qx 'SUSPECT=0'; then
+    if [ -f "$errf" ]; then rm -- "$errf"; fi
+    return 0
+  fi
+  CRITERION3_SUSPECT_ERROR=$(head -c 600 "$errf" | tr '\n' ' ')
+  if [ -f "$errf" ]; then rm -- "$errf"; fi
   CRITERION3_SUSPECT_LINE=$(printf '%s\n' "$out" | sed -n 's/^SUSPECT_LINE=//p' | head -1)
   CRITERION3_SUSPECT_SECTION=$(printf '%s\n' "$out" | sed -n 's/^SUSPECT_SECTION=//p' | head -1)
   return 1
@@ -2583,7 +2611,7 @@ Run [`champion-ratification-hold.md`](champion-ratification-hold.md)'s tick on e
 ```bash
 # Check merge status, from "0. PR facts" (live this pass, NOT "$GH_READ":
 # merge-gating, see "Cached forge reads").
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 MERGEABLE=$(jq -r '.mergeable' "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json")
 
 # Verify mergeable state
@@ -2634,7 +2662,7 @@ produce. Never let a hold be the reason a conflict goes unreported.
 # `createdAt` is the floor, so a PR with no commits and no non-Champion
 # comments still ages from when it was opened rather than reading as
 # eternally fresh. The facts' comments are already the trusted set.
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PR_DATA=$(cat "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-<number>.json")
 
 LAST_ACTIVITY=$(jq -r '
@@ -2710,7 +2738,8 @@ read_ci_checks() {
     err_file=$(mktemp)
     out=$(gh pr checks "$number" --json bucket,name 2>"$err_file")
     rc=$?
-    err=$(cat "$err_file"); rm -f "$err_file"
+    err=$(cat "$err_file")
+    if [ -f "$err_file" ]; then rm -- "$err_file"; fi
 
     # Non-empty stdout with real content: checks exist, use them. NOTE: pipe
     # raw `gh --json` output to jq via `printf '%s\n' "$VAR" | jq`, never
@@ -2827,7 +2856,7 @@ from a hold-plus-feedback one before it acts on either.
 ```bash
 PR_NUMBER=<number>
 # The same "0. PR facts" value the mergeable criterion already read.
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 MERGEABLE=$(jq -r '.mergeable' "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-$PR_NUMBER.json")
 
 if [ "$MERGEABLE" = "CONFLICTING" ] && [ "${MERGE_BLOCKED_BY_HOLD:-false}" = true ]; then
@@ -3617,7 +3646,7 @@ PR_NUMBER=$1
 
 # "0. PR facts", NOT "$GH_READ": each bullet below claims a result from THIS
 # pass; a cached answer is restating from memory (#4613, "Cached forge reads").
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PR_DATA=$(cat "/tmp/loom-champion/$CHAMPION_KEY/facts-pr-$PR_NUMBER.json")
 ADDITIONS=$(printf '%s\n' "$PR_DATA" | jq -r '.additions')
 DELETIONS=$(printf '%s\n' "$PR_DATA" | jq -r '.deletions')
@@ -3750,10 +3779,12 @@ echo "Attempting to merge PR #$PR_NUMBER..."
 git checkout main 2>/dev/null || true
 
 # `--pr N` (#11859): a live pin means this block MUST set EXPECTED_HEAD=<sha>. Live: <60 min old, or <24h while its step's agent runs (#11902).
-CHAMPION_KEY=$(git rev-parse --path-format=absolute --git-common-dir | sha256sum | cut -c1-12)
+CHAMPION_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir) || CHAMPION_GIT_DIR=
+CHAMPION_KEY=$(printf '%s\n' "$CHAMPION_GIT_DIR" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)
 PF="/tmp/loom-champion/$CHAMPION_KEY/pin-pr-$PR_NUMBER"; PIN=; PIN_PID=; { read -r PIN PIN_PID < "$PF"; } 2>/dev/null
 { [ -n "$(find "$PF" -mmin -60)" ] || { [ "${PIN_PID:-0}" -gt 1 ] && kill -0 "$PIN_PID" && [ -n "$(find "$PF" -mmin -1440)" ]; } || PIN=; } 2>/dev/null
-if [ -n "$PIN" ] && [ "${EXPECTED_HEAD:-}" != "$PIN" ]; then MERGE_RC=9; echo "CHAMPION-PIN-MISSING pr=$PR_NUMBER: set EXPECTED_HEAD=$PIN in this block; not merging";
+if [ -z "$CHAMPION_GIT_DIR" ] || [ -z "$CHAMPION_KEY" ]; then MERGE_RC=9; echo "CHAMPION-PIN-UNREADABLE pr=$PR_NUMBER: repository lookup failed; not merging";
+elif [ -n "$PIN" ] && [ "${EXPECTED_HEAD:-}" != "$PIN" ]; then MERGE_RC=9; echo "CHAMPION-PIN-MISSING pr=$PR_NUMBER: set EXPECTED_HEAD=$PIN in this block; not merging";
 # #11932: only `state=clear` (or exit 2: a daemon older than the verb) merges.
 elif HC=$(loom-daemon champion-hold classify --pr "$PR_NUMBER" 2>/dev/null); case "$? $HC" in "0 "*" state=clear "*|"2 ") false ;; esac; then MERGE_RC=10; echo "CHAMPION-HOLD-SKIP pr=$PR_NUMBER: ${HC:-unreadable}; not merging"
 # #13321: a released critical-file handoff is pinned to the released head; a moved or unreadable head enqueues nothing.
@@ -3762,7 +3793,8 @@ elif [ "${CF_HANDOFF:-0}" = 1 ] && [ "$(gh pr view "$PR_NUMBER" --json headRefOi
 HEAD_SHA=${EXPECTED_HEAD:-$(gh pr view "$PR_NUMBER" --json headRefOid -q .headRefOid)}
 [ "${CF_HANDOFF:-0}" = 1 ] && HEAD_SHA=$CF_HANDOFF_SHA   # #13321: the released head, nothing else
 QE=$(mktemp); QOUT=$(loom-daemon forge merge-queue step "$PR_NUMBER" \
-  --approved-sha "$HEAD_SHA" 2>"$QE"); QRC=$?; QWHY=$(head -n1 "$QE"); rm -f "$QE"
+  --approved-sha "$HEAD_SHA" 2>"$QE"); QRC=$?; QWHY=$(head -n1 "$QE")
+if [ -f "$QE" ]; then rm -- "$QE"; fi
 MERGE_RC=0; QCOMPAT=
 case "${QOUT%%$'\n'*}" in LOOM-MERGE-QUEUE-DIRECT*) [ "$QRC" -eq 0 ] || MERGE_RC=7 ;; *) MERGE_RC=7 ;; esac
 # #13321: a released critical-file PR (CF_HANDOFF=1, pinned to CF_HANDOFF_SHA) goes ONLY to the queue; direct/compat never merges it.
@@ -3933,14 +3965,14 @@ for issue in $LINKED_ISSUES; do
     # 13 STALE-MARKER and 1 ERROR do NOT ("could not run" is not "criteria met").
     AC_RC=0
     ./.loom/scripts/classify-ac-verification.sh --issue "$issue" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" >/dev/null || AC_RC=$?
-    case "$AC_RC" in 0|10|11) ;; *) echo "Issue #$issue: AC gate not cleared (exit $AC_RC) — NOT unblocking dependents (the daemon holds on 12/13; on 1 it defers and retries)"; continue ;; esac
+    case "$AC_RC" in 0|10|11) ;; *) echo "Issue #$issue: AC gate not cleared (exit $AC_RC) — NOT unblocking dependents (the daemon routes 12/13; on 1 it defers and retries)"; continue ;; esac
   fi
   # Read the live state for this unblocking decision.
   if [ "$(forge_get_issue_state "$REPO" "$issue")" = "CLOSED" ]; then READY_TO_UNBLOCK="$READY_TO_UNBLOCK $issue"; fi
 done
 # Step 5 runs only for $READY_TO_UNBLOCK. An issue still OPEN or skipped above is
-# picked up on a later pass, once the daemon has finished with it or a human has
-# cleared the hold.
+# picked up on a later pass, once the daemon has finished with it or the step
+# has been performed.
 ```
 
 #### Out-of-Band Acceptance-Criteria Gate (#6883)
@@ -3989,12 +4021,14 @@ ordinary prose.
   merged `headRefOid` (abbreviation-tolerant). A marker naming a different tree
   is `STALE-MARKER` (exit `13`) and holds like no marker at all.
 
-**Champion only reads.** Since #14905 the **daemon** performs the hold (the
-merge-observation pass named in Step 4): on exit `12` or `13` it posts one
-`<!-- champion:ac-hold pr=<N> sha=<head> -->` notice per `(PR, head)` first,
-then reopens the issue if GitHub's `Closes #N` linkage closed it, then adds
-`loom:operator`. The PR stays merged: this gate is about the issue's state,
-never about reversing a merge. **No notice, no hold.** Exit `1` (ERROR) is no
+**Champion only reads.** Since #14905 the **daemon** acts (the
+merge-observation pass named in Step 4): on exit `12` or `13` it posts a notice
+per `(PR, head)` first, reopens the issue if `Closes #N` closed it, then routes
+it (#18044): a batch or simulation job back to `loom:issue` for that step only,
+a doubtful match to `loom:triage`, and a step a person must do (or anything it
+cannot establish) to `loom:operator`. Two worker passes with no evidence also
+end in `loom:operator`. The PR stays merged: this gate is about the issue's
+state, never about reversing a merge. **No notice, no change.** Exit `1` is no
 verdict: the issue stays as found and a later tick retries. Step 4's read-only check
 withholds dependent unblocking on anything but `0`/`10`/`11`; that is
 withholding, not holding, and it never reopens or labels anything.
@@ -4912,6 +4946,10 @@ fi
 Evaluate `loom-daemon pr-queue --role champion` rows in order (`.loom/docs/pr-planning.md`). Continue past holds and CI/dependency waits.
 
 After each completed/skipped PR, refresh the queue and take the next unvisited row; keep a per-pass visited set. Continue past individual merge failures.
+
+If "0. PR facts" returns nonzero, record the skip and visit the next row.
+In a shell loop, call it with `read_pr_facts || continue` after marking the
+current PR visited.
 
 **Congestion signal, report-only.** At the start of the pass, run
 `loom-daemon forge pr-congestion` from the repo root and copy its verdict

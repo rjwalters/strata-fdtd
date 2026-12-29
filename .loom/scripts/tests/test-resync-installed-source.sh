@@ -642,9 +642,13 @@ SKILL_ROOT="$SPARSE/defaults/.agents/skills"
 mkdir -p "$SKILL_ROOT"
 WT_SPARSE="$WORKDIR/wt-sparse"
 git -C "$CONS" worktree add -q -b feature/sparse "$WT_SPARSE" "$WT_HEAD" || exit 1
+# gen_skill <name> <body> -- a SKILL.md in the generator's shape: a closed
+# frontmatter, then the marker as the next whole line. Only that shape proves a
+# skill Loom's (#17962), so the fixture no longer uses a bare marker on line 1.
+gen_skill() { printf -- '---\nname: %s\n---\n<!-- loom-managed-skill -->\n%s\n' "$1" "$2"; }
 mkdir -p "$WT_SPARSE/.agents/skills/loom-foo" "$WT_SPARSE/.agents/skills/loom-retired"
 git -C "$SPARSE" show HEAD:defaults/.agents/skills/loom-foo/SKILL.md > "$WT_SPARSE/.agents/skills/loom-foo/SKILL.md"
-printf '%s\n' '<!-- loom-managed-skill -->' 'retired skill' > "$WT_SPARSE/.agents/skills/loom-retired/SKILL.md"
+gen_skill loom-retired "retired skill" > "$WT_SPARSE/.agents/skills/loom-retired/SKILL.md"
 cat > "$WT_SPARSE/.loom/install-metadata.json" <<'JSON'
 {
   "loom_version": "0.0.0",
@@ -671,7 +675,7 @@ STAGING14="$WORKDIR/staging14"
 for state in sparse local-marker; do
     if [[ "$state" == local-marker ]]; then
         mkdir -p "$SKILL_ROOT/loom-local"
-        printf '%s\n' '<!-- loom-managed-skill -->' 'local skill' > "$SKILL_ROOT/loom-local/SKILL.md"
+        gen_skill loom-local "local skill" > "$SKILL_ROOT/loom-local/SKILL.md"
     fi
     OUT="$(cd "$WT_SPARSE" && bash "$SCRIPT" --output "$STAGING14" --source "$SPARSE" 2>&1)"
     RC=$?
@@ -691,8 +695,8 @@ done
 # prevent genuine retirement or leave a stale manifest entry.
 git -C "$SPARSE" sparse-checkout set defaults/hooks defaults/scripts defaults/.agents/skills/loom-current || exit 1
 mkdir -p "$SKILL_ROOT/loom-current" "$SKILL_ROOT/loom-retired"
-printf '%s\n' '<!-- loom-managed-skill -->' 'current skill' > "$SKILL_ROOT/loom-current/SKILL.md"
-printf '%s\n' '<!-- loom-managed-skill -->' 'local old copy' > "$SKILL_ROOT/loom-retired/SKILL.md"
+gen_skill loom-current "current skill" > "$SKILL_ROOT/loom-current/SKILL.md"
+gen_skill loom-retired "local old copy" > "$SKILL_ROOT/loom-retired/SKILL.md"
 git -C "$SPARSE" add -- defaults/.agents/skills/loom-current/SKILL.md &&
     git -C "$SPARSE" commit -qm "ship a current generated skill" || exit 1
 OUT="$(cd "$WT_SPARSE" && bash "$SCRIPT" --output "$STAGING14" --source "$SPARSE" --dry-run 2>&1)"

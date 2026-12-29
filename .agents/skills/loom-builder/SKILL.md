@@ -156,6 +156,8 @@ Not an override: "find work" / "look for issues", no issue number, or an autonom
 
 Always work inside `.loom/worktrees/issue-<N>` (created via `./.loom/scripts/worktree.sh <issue-number> --require-ownership`), use **absolute paths** on every Write/Edit/Bash mutation (`cwd` does not persist across tool calls), never use bare `git stash` (use `./.loom/scripts/worktree.sh snapshot`), and verify `./.loom/scripts/check-main-clean.sh` before committing.
 
+A comment opening `<!-- loom:ac-route ... -->` makes this a [step-only pass](./references/builder-pr-checks.md#step-only-pass-on-a-merged-issue-18044): no PR (#18044).
+
 Before coding: read `gh issue view <N> --comments`, re-verify date-stamped facts, check open dependencies, and compile/check incrementally (`cargo check`, clippy, `cargo fmt`). See [`builder-workflow.md`](./references/builder-workflow.md) for the full pre-work validation script, `.no-changes-needed` signaling, root-cause check, and role-autonomy close/rescope paths, and [`builder-worktree.md`](./references/builder-worktree.md) for recovery/installed-surface rules.
 
 ## Complexity Assessment

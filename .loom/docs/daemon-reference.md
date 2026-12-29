@@ -2318,7 +2318,7 @@ a second resync at the same release writes nothing.
 | Surface | Rule |
 |---|---|
 | `.loom/{roles,scripts,hooks,docs,runtimes}/`, `.loom/bin/`, `.loom/README.md`, `.loom/pricing.json`, `.loom/biome.jsonc`, `.claude/commands/loom/` | the installer's own payload step: written, and removed only when `installed_files` lists the file |
-| `.agents/skills/loom-<name>/SKILL.md` | written when absent or when the file carries the `<!-- loom-managed-skill -->` marker; one without the marker is never written or removed. A marker-carrying skill the release no longer generates is removed |
+| `.agents/skills/loom-<name>/SKILL.md` | written when absent or when the file carries the `<!-- loom-managed-skill -->` marker; one without the marker is never written or removed. A skill the release no longer generates is removed only when the marker is a whole line right after its closed frontmatter (#17962) |
 | `.claude/README.md`, `.github/CONFIGURATION.md` | copied, only when the repo already has the file |
 | `.claude/biome.jsonc` | copied, created when absent |
 | `.claude/agents/<name>.md` | each shipped file copied, only when the repo has a real `.claude/agents/` directory (#11033). A symlinked one (this repo's dogfood link) is left alone; a file the release does not ship is the repo's |
@@ -2337,10 +2337,11 @@ form the shell resync accepts (`.agents/skills/loom-<name>/SKILL.md` or
 directory, is left alone. A file the repo's ignore rules exclude is never
 committed.
 
-Removing a dropped skill is something only the daemon resync does (the shell
-resync never removes one), and it goes by the marker, not by who wrote the
-file: a copy of a Loom skill kept under another `loom-<name>/` directory with
-the marker line still in it is removed on the next resync. To keep a customised
+Both the daemon resync and the shell resync remove a dropped skill, and each
+goes by the marker, not by who wrote the file: a copy of a Loom skill kept
+under another `loom-<name>/` directory with the marker line still right after
+its frontmatter is removed on the next resync. A file that only quotes the
+marker, in a fence or mid-line, is kept (#17962). To keep a customised
 skill, detach it: delete the `<!-- loom-managed-skill -->` line from its
 `SKILL.md` (or pin the path). Loom then never writes or removes it.
 
@@ -2471,12 +2472,13 @@ from the tree — the contents API follows a symlink and calls it a file).
 For a `.agents/skills/loom-<name>/SKILL.md` removal, the proof requires a
 complete Git tree listing at the tag confirming `defaults/.agents/skills` is
 present while `defaults/.agents/skills/loom-<name>` is absent, and a regular
-file at the destination in the PR base whose content carries
-`<!-- loom-managed-skill -->` (leaving consumer-authored or detached `SKILL.md`
-files refused). The installer retires nothing unless the release ships at least
-one readable `loom-*/SKILL.md` carrying that marker, so the proof also reads
+file at the destination in the PR base with `<!-- loom-managed-skill -->` as
+the whole line right after its closed frontmatter (#17962), leaving a
+consumer-authored or detached `SKILL.md`, or one that only quotes the marker,
+refused. The installer retires nothing unless the release ships at least
+one readable `loom-*/SKILL.md` of that shape, so the proof also reads
 the tag's `defaults/.agents/skills/loom-*/SKILL.md` files (once per proof) and
-refuses when none carries it.
+refuses when none has it.
 
 Since #17871 the same pass also removes a **page** beside a `SKILL.md`
 (`.agents/skills/loom-<name>/<path>`, basename not `SKILL.md`) that the release
@@ -2484,8 +2486,8 @@ no longer generates, whether or not the skill still ships, and the strict
 proof admits that removal as the installer's own (#17896) under the same
 marker and marker-bearing-release conditions, plus all of these: the tag's
 tree holds `defaults/.agents/skills` and nothing at the page's own path; the
-PR base held a regular file at the page, never a symlink, whose content
-carries the marker; the skill's `SKILL.md` in the PR base is a regular file
+PR base held a regular file at the page, never a symlink, whose line 1 is
+the marker; the skill's `SKILL.md` in the PR base is a regular file
 or absent (both installers leave alone a skill whose `SKILL.md` path holds a
 directory, and the daemon's one a symlink); and
 `defaults/scripts/resync-installed.sh` **at
@@ -9654,7 +9656,18 @@ flips spend. A read never goes to it, whatever its class or cause:
   `GET repos/<o>/<r>`); otherwise the read is shed, never read as "absent".
   The installation snapshot's telemetry reads (visibility, story key) use
   the reader's snapshot only; with no reader they answer unavailable, which
-  visibility maps to private.
+  visibility maps to private. The write-scope probe's read of the writer's
+  snapshot has one bounded fallback (#18042): when a timeout, a tick deadline,
+  a 5xx or a connection error keeps the listing from being read, repos on a
+  listing verified within ten minutes stay writable (also across the forget a
+  restart or re-mint performs). It never answers "not listed", the WRITE is not
+  cached, and authentication failures, explicit refusals, and rate limits
+  rule out fallback. A timed-out page is retried once. A read stopped at the
+  tick deadline sets no backoff. The daemon logs "from the old listing verified
+  Ns ago" when it uses fallback. One caller per credential reads the listing at
+  a time. A re-mint invalidates reads already in flight. The first successful
+  page identifies the installation, so a later page failure can return
+  `Unknown` without a per-repo read even on an empty cache.
 - **Read-your-write rides the readers too (#12555, #12584).** The read-back helpers
   that pinned the writer (`gh_call::read_own_write`,
   `SweepRegistry::gh_read_own_write`) are removed. The writer bought a read
@@ -10613,6 +10626,68 @@ Each pass logs
 | `LOOM_TARGET_ORPHAN_RECLAIM_MAX_AGE_HOURS` / `….maxAgeHours` | 3 |
 | `LOOM_TARGET_ORPHAN_RECLAIM_MIN_INTERVAL_SECS` / `….minIntervalSecs` (per repo, full pass) | 1800 |
 | `LOOM_TARGET_ORPHAN_RECLAIM_DEAD_OWNER_GRACE_MINUTES` / `….deadOwnerGraceMinutes` (never longer than the max age) | 10 |
+
+#### Per-step scratch and step-end removal (#18035)
+
+A host-native run gets its own `TMPDIR` beside the checkout, on the workspace
+volume:
+
+```text
+<repo parent>/.loom-step-tmp/<repo name>/<pid>-<secs>/    owner marker
+<repo parent>/.loom-step-tmp/<repo name>/<pid>-<secs>/t   where the files are
+/tmp/loom-st/<16 hex>                                     TMPDIR, a link to t
+```
+
+`TMPDIR` is the short link because yosys's `abc` pass deadlocks under a longer
+one (#13935, below). It replaces the short pin a guarded native launch sets. A
+path under it resolves through a symlink, as on macOS: a program that compares
+canonical paths sees the long form.
+
+A `TMPDIR` the launcher already has is replaced, unlike an operator's
+`CARGO_TARGET_DIR`: systems set it unasked (macOS does for every user), so a set
+value does not show that anybody chose it.
+
+`worker_spawn` logs `# LOOM_STEP_TMPDIR <link>`. It logs `unset: <why>`, and the
+run keeps the `TMPDIR` it would have had, when the checkout has no `.loom`
+directory, sits directly in a world-writable directory or anywhere inside the
+host's temp base (`TMPDIR`, else `/tmp`), or when the root or
+`/tmp/loom-st` is not a directory of this user's (the root also has to be on the
+checkout's volume). A containerized re-entry and a replay keep the `TMPDIR` they
+have.
+
+The directory goes when the step ends, by success, failure, timeout or cancel,
+under the run dir's gates: the process group has drained, the owner is gone and
+no process holds anything open under it. A role tick does the same when it
+returns. The orphan reclaim above collects what was kept, or what ended with no
+daemon running: a real directory of this user's, carrying the owner marker,
+under a root that is not a symlink. It also removes a link in `/tmp/loom-st`
+that no longer names anything.
+
+What is shared across steps does not move under it. `LOOM_HOST_TMPDIR` carries
+the host's base, which the forge caches and sinks and the `LOOM_DAEMON_LOG`
+default keep using; the shared `sccache` server pins its own.
+`LOOM_STEP_SCRATCH_DIR` names the step's `TMPDIR`. Being under `/tmp`, the
+link's paths stay removable under the destructive-command guard.
+
+The step's `loom.sweep` close records what the step-end pass removed, as
+`loom.step.reclaimed.run_target_bytes` and `.scratch_bytes`. Both are absent
+when nothing was removed or the measurement took more than 2 s.
+
+**Private seats** build every step into `/workspace/cache/target`. At step end,
+after the step's processes are reaped, it is removed when the session uses
+`sccache` with a remote backend or a `SCCACHE_DIR` under `/workspace/cache`.
+Otherwise it is kept until it exceeds the cap, then removed. A cancelled step
+leaves it for the next step's end. This needs the seat image to carry this
+release.
+
+| Knob | Default |
+|---|---|
+| `LOOM_STEP_END_REMOVAL` / `stepScratch.removeAtStepEnd` (workspace or fleet config) | on |
+| `stepScratch.seatTargetMaxGib` | 16 |
+
+With removal off, step scratch waits the orphan reclaim's max age and the seat
+target is left alone. The run target dir's own removal (#8370, #11031) is not
+affected.
 
 #### Eager (out-of-cycle) reclaim from the dispatch loop (#7512)
 

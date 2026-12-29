@@ -30,33 +30,20 @@ incident citation, and fixes**:
 
 ## Edge Cases and Special Scenarios
 
-This section documents how Champion handles non-standard situations during PR auto-merge.
+This section documents how Champion handles non-standard situations during PR
+auto-merge. Each case states its decision and names the prompt that implements it. That
+section is the single policy: run its commands from there, never from here. Why the
+rules read as they do (incidents, rejected alternatives, and the longer text this file
+used to carry):
+[`champion-reference-rationale.md`](../../../.loom/docs/champion-reference-rationale.md).
+No role loads it; nothing in it modifies a rule here.
 
 ### Edge Case 1: PR with No CI Checks
 
 **Scenario**: Repository has no CI/CD configured, or PR doesn't trigger any checks.
 
-**Handling**:
-
-**#6211: empty stdout alone is NOT proof "no checks exist".** An earlier
-version of this doc detected "no checks" via empty stdout from `gh pr checks
---json` alone (with stderr discarded via `2>/dev/null` and the exit code
-never inspected). That is unsafe: `gh pr checks` can ALSO return empty stdout
-during a transient forge failure (e.g. the intermittent TLS handshake error
-#6169 hit, observed ~1 call in 3 on one host) — a state indistinguishable
-from genuine "no checks configured" once stderr is thrown away. Since this
-read gates Champion's auto-merge, that ambiguity is a real (if rare)
-false-positive path: a PR with actual pending/unrun CI could get merged.
-
-The fix distinguishes the two cases instead of collapsing them: the genuine
-no-checks case has a documented, stable signature — EMPTY stdout, NONZERO
-exit, and stderr containing "no checks reported" — and only that combination
-is trusted. Any other empty read is ambiguous and gets one retry before
-failing closed (never silently defaulting to "no checks"). Critically, the
-genuine no-checks case is resolved on the very first read (its stderr always
-matches immediately), so a repo that legitimately has zero CI checks
-configured (e.g. a quickstart repo) is never made to wait — only an
-ambiguous read pays the one retry.
+**Handling**: `champion-pr-merge.md` → "`ci-green`: CI Status Check" defines
+`read_ci_checks()`; never re-derive it. Summary of its contract (#6211):
 
 ```bash
 # See champion-pr-merge.md the ci-green criterion ("CI Status Check") for the full
@@ -71,6 +58,14 @@ if [ "$NO_CHECKS" = "true" ]; then
 fi
 ```
 
+**Absence of CI results is not absence of CI.** Empty stdout from `gh pr checks
+--json` alone is not proof that no checks exist: a transient forge failure (the
+intermittent TLS handshake error #6169 hit) returns the same empty stdout. Only
+one signature is trusted — EMPTY stdout, NONZERO exit, and stderr containing
+"no checks reported". Any other empty read is ambiguous: it gets one retry and
+then fails closed, never a silent default to "no checks". The genuine case
+matches on the very first read, so a repo with no checks never waits.
+
 **Decision**: **Allow merge** only once the genuine no-checks signature is
 confirmed — absence of CI is not a blocker, but an *ambiguous* empty read is
 not the same thing as absence of CI and must not be treated as one.
@@ -83,17 +78,8 @@ not the same thing as absence of CI and must not be treated as one.
 
 **Scenario**: CI checks are queued or in progress when Champion evaluates the PR.
 
-**Handling**:
-```bash
-# Check for pending/running checks (bucket == "pending")
-PENDING=$(printf '%s\n' "$CHECKS" | jq -r '.[] | select(.bucket == "pending") | .name')
-if [ -n "$PENDING" ]; then
-  echo "SKIP: CI checks still running - will retry next iteration"
-  # Skip this PR, try again later
-fi
-```
-
-**Decision**: **Skip and defer** - do not merge, check again in next iteration.
+**Decision**: **Skip and defer** - do not merge, check again in next iteration. A
+`bucket == "pending"` check is the signal (`champion-pr-merge.md` → "`ci-green`: CI Status Check").
 
 **Rationale**: Wait for CI to complete to ensure quality. Champion will naturally retry on next cycle (10 minutes).
 
@@ -103,85 +89,64 @@ fi
 
 **Scenario**: Builder force-pushes new commits after Judge added `loom:pr` label.
 
-**Fixed by #5686** — this used to be a real gap: recency and CI re-running are
-necessary but not sufficient, because neither one re-checks whether the
-*approval itself* still describes the current tree. `loom:pr` is a verdict
-about a specific head SHA, not about the PR as an object.
-
-**Handling** (current): Judge stamps every verdict comment with
+**Handling** (#5686): `loom:pr` is a verdict about a specific head SHA, not about the PR
+as an object. Judge stamps every verdict comment with
 `<!-- loom:verdict-sha sha=<head> verdict=approved|changes-requested -->`
 (`judge.md` → "Verdict SHA Marker"). `champion-pr-merge.md`'s Verdict-State
 Janitor Part 2 runs `./.loom/scripts/verdict-staleness-guard.sh <PR> --clear`
 on every `loom:pr` candidate **before** the 6 safety criteria:
-- If the marker's SHA still matches the current head (`FRESH`, exit `0`) →
-  proceed to the safety criteria. An approval with no trusted marker is
-  `STALE` (exit `12`, re-queued, never anchored: `post-verdict.sh` always
-  marks, so it bypassed the mechanism, #9258); `UNVERIFIABLE` (exit `11`) on
-  a `loom:pr` means markers could not be authenticated (#9548): do NOT merge.
-- If the head has moved since the verdict was rendered (`STALE`, exit `12`)
-  → the guard has already cleared `loom:pr` and re-queued the PR as
-  `loom:review-requested` with an auditable old→new-SHA comment. **Do not
-  merge**; a fresh Judge pass evaluates the tree that is actually here now.
+
+- `FRESH` (exit `0`, the marker's SHA still matches the current head) → proceed to the
+  safety criteria.
+- `STALE` (exit `12`: the head has moved since the verdict was rendered, or the approval
+  carried no trusted marker at all, #9258) → the guard has already cleared `loom:pr` and
+  re-queued the PR as `loom:review-requested` with an auditable old→new-SHA comment.
+  **Do not merge**; a fresh Judge pass evaluates the tree that is actually here now.
+- `UNVERIFIABLE` (exit `11`: markers could not be authenticated, #9548) on a `loom:pr`
+  PR → **do NOT merge**.
 
 `loom-daemon`'s `claim_reconciliation::reconcile_pr_verdicts` runs the same
 decision as an always-on periodic backstop, independent of any Judge/Champion
-pass happening to look at the PR (see `daemon-reference.md` → "Stale-verdict
+pass happening to look at the PR (`daemon-reference.md` → "Stale-verdict
 reconciliation").
 
-**Decision**: **Allow merge only if the approval is still fresh** (or
-unverifiable, pre-migration) — a stale approval is never merge-eligible,
-regardless of recency/CI.
-
-**This was the "recommended improvement" in a prior revision of this
-document** ("Judge should remove `loom:pr` on force-push, not Champion's
-responsibility") — it now ships as the Verdict SHA Marker convention plus the
-Verdict-State Janitor Part 2 gate.
+**Decision**: **Allow merge only if the approval is still fresh** — a stale or
+unverifiable approval is never merge-eligible, regardless of recency/CI.
 
 ---
 
 ### Edge Case 3b: Merged PR Whose Linked Issue Names an Out-of-Band Verification (#6883)
 
 **Scenario**: a PR merges green and GitHub's `Closes #N` linkage auto-closes the
-issue — but that issue's own acceptance criteria include a step CI structurally
-cannot perform (a live external source, a real scheduled run, an observation over
-time). A green suite is not evidence for such a criterion, yet the close reads as
-if it were. In the incident behind #6883 the fix was wrong, its regression test
-fabricated the source payload the fix assumed, and the bug survived the close
-undetected until a human asked why the item still had not appeared.
+issue, but an acceptance criterion names a step CI structurally cannot perform
+(a live external source, a real scheduled run, an observation over time). A
+green suite is not evidence for such a criterion, yet the close reads as if it
+were.
 
-**Per-repo switch (#12703)**: optional config key `champion.outOfBandAcGate`
-(boolean; absent = `true`, today's behaviour), resolved through the daemon's
-config tiers (`loom-daemon config get champion.outOfBandAcGate --json`), so
-the fleet state store can set it for one repo. Only an explicit `false` turns the gate
-off: Step 4 then skips the classifier and never adds `loom:operator` for an
+**Switch**: optional config key `champion.outOfBandAcGate` (boolean; absent =
+`true`), resolved through the daemon's config tiers
+(`loom-daemon config get champion.outOfBandAcGate --json`), so the fleet state
+store can set it for one repo. Only an explicit `false` turns the gate off:
+Step 4 then skips the classifier and never adds `loom:operator` for an
 out-of-band criterion. Absent, unreadable or non-boolean values keep it on.
 First use case: 2AMLogic/loom-ui, whose live site is where testing happens.
 
-Step 4 uses the classifier before unblocking dependents. The daemon applies
-the out-of-band hold on its merge-observation tick. An unverified criterion,
-a stale marker, or a classifier failure keeps the issue out of Champion's
-ready list. The daemon reopens the issue if necessary, posts the unmet
-criterion, and adds `loom:operator`.
-
-**The evidence marker** — the sibling of Edge Case 3's `loom:verdict-sha`:
-
-```
-<!-- loom:ac-verified sha=<head> -->
-```
-
-`verdict-sha` answers *"which tree does this verdict describe"*;
-`ac-verified` answers *"was the out-of-band step actually performed, and against
-which tree"*. Posted by whoever performed the step (Builder, issue author,
-operator, or a Judge who witnessed a recorded live run — `judge.md` → "Live
-Verification and the Circular-Fixture Smell"), on the issue, the PR body, or a PR
-comment; Champion searches all three. It satisfies the gate only when its SHA is
-the merged `headRefOid` (abbreviation-tolerant), so evidence about a superseded
-tree holds exactly like no evidence at all.
+**Evidence marker**, the sibling of Edge Case 3's `loom:verdict-sha`:
+`<!-- loom:ac-verified sha=<head> -->`, posted by whoever performed the step
+(Builder, issue author, operator, or a Judge who witnessed a recorded live
+run) on the issue, the PR body or a PR comment. It satisfies the gate only when
+its SHA is the merged `headRefOid` (abbreviation-tolerant); evidence about a
+superseded tree holds exactly like no evidence at all.
 
 **Decision**: **Merge normally, but do not let the issue close on unverified
-out-of-band criteria.** The asymmetry is deliberate — a false hold is an open
-issue with a comment that a human or a one-line marker clears in seconds; a false
-close is a silent, permanent wrong answer.
+out-of-band criteria.** Step 4 runs the classifier before unblocking dependents;
+since #14905 the **daemon** applies the hold on its merge-observation tick —
+reopening the issue if GitHub auto-closed it, posting the unmet criterion, adding
+`loom:operator`. Champion only reads. The asymmetry is deliberate: a false hold
+is an open issue that a human or a one-line marker clears in seconds; a false
+close is a silent, permanent wrong answer. Exit codes and the full contract:
+`champion-pr-merge.md` → "Out-of-Band Acceptance-Criteria Gate (#6883)" and
+[`out-of-band-ac-gate.md`](../../../.loom/docs/out-of-band-ac-gate.md).
 
 ---
 
@@ -211,33 +176,31 @@ fi
 
 **Scenario**: PR has `loom:pr` label but hasn't been updated in over 24 hours.
 
-**Handling**:
-```bash
-HOURS_AGO=$(( (NOW_TS - UPDATED_TS) / 3600 ))
-if [ "$HOURS_AGO" -gt 24 ]; then
-  echo "FAIL: Stale PR (updated $HOURS_AGO hours ago)"
-  # Skip merge, add comment
-fi
-```
+**Decision**: **Comment once, then route out of the queue** - do not merge stale
+PRs, and do not re-comment every cron tick. **Swap `loom:pr` →
+`loom:changes-requested`** to route the PR to Doctor for a rebase/refresh. This
+removes `loom:pr` (unlike the transient-failure path, which keeps it), because a
+stale PR cannot clear itself and must leave the auto-merge queue.
 
-**Decision**: **Comment once, then route out of the queue** - do not merge stale PRs, and do not re-comment every cron tick.
+- **Once per episode**: the notice is guarded by an idempotency marker keyed on
+  `$LAST_ACTIVITY` — the "most recent commit or trusted non-Champion comment"
+  timestamp the recency check computed
+  (`<!-- champion:stale-pr-notice:$LAST_ACTIVITY -->`, #6860) — so the 10-minute cron
+  does not spam the PR within one still-stale episode, while a PR that cycles
+  back to `loom:pr` and goes stale *again* gets a fresh notice.
+- **A merge-risk hold does not exempt a PR from this (#6720), UNLESS the hold is
+  the PR's only blocker (#6852).** The route fires from a held state too — it is
+  the only automated path from `loom:pr` to Doctor. On the held
+  **hold-plus-feedback** variant (a failing required check, unrelated to the
+  hold) the `champion:merge-risk-hold` marker and park record are **preserved**
+  and `loom:blocked` **stays on** (#11861). On the held **hold-only** variant
+  (nothing else red) the PR is left in place: routing it would resolve nothing
+  the hold isn't already the resolution for, and `main` moving again would just
+  repeat the cycle (the "rebase treadmill").
 
-**Rationale**: Main branch may have evolved significantly. Stale PRs should be rebased or re-reviewed.
-
-**Action** (policy: `champion-pr-merge.md` → "PR Rejection Workflow → Stale PR"): post the stale notice **once per episode**, guarded by an idempotency marker keyed on `$LAST_ACTIVITY` — the same "most recent commit or trusted non-Champion comment" timestamp the recency check above just computed (`<!-- champion:stale-pr-notice:$LAST_ACTIVITY -->`, #6860) — so the 10-minute cron does not spam the PR within one still-stale episode, while a PR that cycles back to `loom:pr` with a new commit or a human/Judge comment and then goes stale *again* gets a fresh notice rather than being suppressed by a past episode's marker. **Swap `loom:pr` → `loom:changes-requested`** to route the PR to Doctor for a rebase/refresh. This removes `loom:pr` (unlike the transient-failure path, which keeps it), because a stale PR cannot clear itself and must leave the auto-merge queue.
-
-**A merge-risk hold does not exempt a PR from this (#6720), UNLESS the hold is
-the PR's only blocker (#6852).** The route fires from a held state too — it is
-the only automated path from `loom:pr` to Doctor, and gating it behind the hold
-left 20 of 21 held PRs conflicting with Doctor's queue empty. On the held
-**hold-plus-feedback** variant (a failing required check, unrelated to the
-hold) the `champion:merge-risk-hold` marker and park record are **preserved**
-and `loom:blocked` **stays on**: Doctor works a held PR by its trusted marker,
-and the PR cannot merge while the hold stands (#11861). On the held
-**hold-only** variant (no failing check, nothing else red) the PR is left in
-place instead — routing it would not resolve anything the hold isn't already
-the resolution for, and `main` moving again would just repeat the cycle (the
-"rebase treadmill"). See `champion-pr-merge.md` → "Held-PR Health Pass".
+**Policy** (single authoritative): `champion-pr-merge.md` → "PR Rejection
+Workflow" (the "Stale PR" and "Hold-only Stale PR" paths) and "Held-PR Health
+Pass".
 
 ---
 
@@ -245,43 +208,61 @@ the resolution for, and `main` moving again would just repeat the cycle (the
 
 **Scenario**: A PR exhausted `sweep.max_doctor_cycles` and `/loom:sweep` parked it with **both** `loom:blocked` and `loom:changes-requested`. Nothing else in the pipeline reconsiders that state — the work-finder skips blocked items and Mode C pre-flight skips blocked PRs — so it is terminal for automation until Champion looks at it (#4574).
 
-**Handling**:
-```bash
-# Parked set (gh ANDs repeated --label values). Skip any that also carry
-# loom:operator — already routed to a human.
-gh pr list --label "loom:blocked" --label "loom:changes-requested" --state open --limit 500 \
-  --json number,title,labels --jq '.[] | select(any(.labels[]?.name; . == "loom:frozen") | not) | "#\(.number) \(.title)"'
-
-# Decide from the FULL history, not the last comment alone.
-gh pr view "$PR_NUMBER" --comments
-```
-
 **Decision**: **Three-way, on the forward-progress test** — never a default grant.
+Decide from the **full** rejection history (`gh pr view "$PR_NUMBER" --comments`), not
+the last comment alone.
 
 | Finding in the rejection history | Decision | Action |
 |----------------------------------|----------|--------|
 | Latest rejection names defects demonstrably **distinct** from the prior one (prior fix landed, new defects only reachable because of it), fixable in one bounded cycle, chain still converging | **Grant one more Doctor cycle** | Comment with `<!-- champion:capped-pr-grant -->` naming both rejections and the distinction, then remove **`loom:blocked` only** (leave `loom:changes-requested` — it is what routes the PR to Doctor) |
-| Same defect **re-litigated**, comparison **ambiguous**, only one rejection exists, or the chain is no longer converging | **Keep parked** | Comment the *specific* human judgment needed, guarded by a `<!-- champion:capped-pr-parked:<latest-rejection-comment-id> -->` marker (id copied verbatim, never a head SHA; informational — suppression never matches its spelling); suppression is a single key-spelling-tolerant episode check — skip when any park marker is at or after the latest rejection's edit time, so an edited rejection starts a fresh episode and gets a fresh verdict, and skip on any park marker at all when the thread holds no Judge rejection (`none` key, #13880) — keeping the 10-minute cron from re-posting per tick; change no labels |
+| Same defect **re-litigated**, comparison **ambiguous**, only one rejection exists, or the chain is no longer converging | **Keep parked** | Comment the *specific* human judgment needed, guarded by a `<!-- champion:capped-pr-parked:<latest-rejection-comment-id> -->` marker; change no labels |
 | The **approach** (not the implementation) is the problem — repeated design rejections, superseded premise | **Recommend closing, route to the operator** | Comment with `<!-- champion:capped-pr-close-recommended -->` and add `loom:operator` (keeping `loom:blocked`); **do not close the PR** — Champion routes, the human decides |
 
-**Rationale**: This is the *same* forward-progress mechanism as the sweep's in-sweep distinct-defect grace cycle ([Doctor-cycle cap](sweep-execution-model.md#doctor-cycle-cap-sweepmax_doctor_cycles-issue-3668)), applied at a different decision point — periodically, post-mortem, with the complete history rather than the dying sweep's local context. There is **no hard grant cap**: repeat grants are allowed as long as each new rejection shows fresh progress, because the anti-thrash guarantee comes from re-applying the test every round, not from a counter. Nor is there a double-grant path: a PR only reaches `loom:blocked` after the sweep-side single-use exception was consumed or was not applicable.
+- **Keep-parked comment, once per rejection episode**: the marker's key is the
+  latest rejection comment id, copied verbatim and never a head SHA. It is
+  informational — suppression never matches its spelling. It is a single
+  key-spelling-tolerant episode check: skip when any park marker is at or after
+  the latest rejection's edit time, so an edited rejection starts a fresh
+  episode and gets a fresh verdict, and skip on any park marker at all when the
+  thread holds no Judge rejection (`none` key, #13880). That is what keeps the
+  10-minute cron from re-posting per tick.
+- **No hard grant cap**: repeat grants are allowed as long as each new rejection
+  shows fresh progress; the anti-thrash guarantee comes from re-applying the
+  test every round, not from a counter. Nor is there a double-grant path: a PR
+  only reaches `loom:blocked` after the sweep-side single-use exception was
+  consumed or did not apply.
+- **Entry guards**: the label pair alone is not proof of a cap block. Skip PRs
+  also carrying `loom:operator`, keep parked any PR whose history shows no cap
+  block (fewer than two Judge rejections, no `doctor cycle exhausted` line), and
+  never grant over an explicit human hold (`hold until` / `wait until` /
+  `defer` / `not before` / `do not start` phrasing — the sweep's explicit-hold
+  convention).
+- **Human vs. parked**: `loom:operator` means *the approach needs a human ruling
+  and automation should stop touching this PR*; plain `loom:blocked` + a
+  keep-parked comment means *a human should look, but a future rejection could
+  still change the answer*.
 
-**Entry guards**: the label pair alone is not proof of a cap block. Skip PRs also carrying `loom:operator`, keep parked any PR whose history shows no cap block (fewer than two Judge rejections, no `doctor cycle exhausted` line), and never grant over an explicit human hold (`hold until` / `wait until` / `defer` / `not before` / `do not start` phrasing — the sweep's explicit-hold convention).
-
-**Human vs. parked**: `loom:operator` means *the approach needs a human ruling and automation should stop touching this PR*; plain `loom:blocked` + a keep-parked comment means *a human should look, but a future rejection could still change the answer* — Champion re-evaluates that PR when a new Judge rejection lands.
-
-**Action** (single authoritative policy — implemented in `champion-pr-merge.md` → "Capped-PR Recovery Pass"): see that section for the exact commands, the full grant/never-grant criteria, and the rationale comment templates.
+**Policy** (single authoritative — implemented in `champion-pr-merge.md` → "Capped-PR
+Recovery Pass"): see that section for the exact commands, the full grant/never-grant
+criteria, the routing of a Champion-held capped PR (#11905) and the rationale comment
+templates.
 
 ---
 
 ### Edge Case 5c: Unrevised Proposal Re-Entering the Evaluation Queue Every Cycle (#4954)
 
-**Scenario**: A `loom:curated`/`loom:architect`/`loom:hermit`/`loom:auditor` proposal fails promotion criteria and gets a "NEEDS REVISION" comment, but the author never revises it. Every subsequent Champion pass (cron tick, role-runner tick, or a fresh `/loom:sweep` dispatch) re-discovers the same unchanged issue in its Priority 2/3 listing and, without a guard, re-evaluates it from scratch and posts an equivalent rejection comment — observed live as 6 duplicate "NEEDS REVISION" comments over ~6.5 hours on one proposal, with two of them landing 40 seconds apart because nothing claimed the issue mid-evaluation.
+**Scenario**: A `loom:curated`/`loom:architect`/`loom:hermit`/`loom:auditor` proposal
+fails promotion criteria and gets a "NEEDS REVISION" comment, but the author never
+revises it. Without a guard, every subsequent Champion pass (cron tick, role-runner
+tick, or a fresh `/loom:sweep` dispatch) re-discovers the same unchanged issue,
+re-evaluates it from scratch and posts an equivalent rejection.
 
-**Handling**: `champion-issue-promo.md`'s "Concurrency Guard and Idempotency (`loom:evaluating`)" section (adapted from this file's own Capped-PR Recovery pattern — `PARK_MARKER`/`CLOSE_MARKER` below — and from Judge's `loom:reviewing` claim/stale-check convention):
+**Handling**: `champion-issue-promo.md` → "Concurrency Guard and Idempotency
+(`loom:evaluating`)" is the procedure (adapted from Edge Case 5b's Capped-PR
+Recovery pattern and from Judge's `loom:reviewing` claim/stale-check convention):
 
 ```bash
-# Idempotency: an already-rejected, unchanged body goes straight to Step 4's bound.
+# Idempotency: this marker says an unchanged body was already rejected; the outcome table decides what next.
 # $BODY_HASH = sha256(title + body), first 16 hex chars — NOT the issue's
 # aggregate updatedAt, which Champion's own comment would bump (see #4966).
 VERDICT_MARKER="<!-- champion:proposal-verdict:body-$BODY_HASH -->"
@@ -294,21 +275,28 @@ gh issue edit <number> --add-label "loom:evaluating"
 
 | Finding | Decision | Action |
 |---------|----------|--------|
-| A prior comment carries a `<!-- champion:dep-defer:<fp> -->` marker and `classify-dependency-block.sh --check-defer` still returns `DEFER` | **Dependency-Defer Fast Path — run FIRST** | Block on the open blockers (`park-record apply`, verdict `blocked`, #11860); nothing else in this table runs. `REEVALUATE` falls through. |
-| A prior Champion verdict comment already carries `VERDICT_MARKER` for the issue's **current** title+body hash | **Unrevised since last review** | No re-evaluation and no silent skip (#11860): straight to Step 4's bound on the verdict on file. A title/body edit changes the hash; comments and label churn do not. |
-| Issue already carries `loom:evaluating` and the claim is younger than `LOOM_STALE_EVALUATING_MINUTES` | **Concurrent evaluation in progress** | Skip, do not stomp the claim; continue the batch. |
-| Issue already carries `loom:evaluating` and the claim is older than `LOOM_STALE_EVALUATING_MINUTES` | **Stale claim — a prior Champion pass likely died mid-evaluation** | Reclaim (`--add-label "loom:evaluating"` again) then evaluate normally. |
-| ≥2 prior "NEEDS REVISION" comments exist, the issue is not already `loom:operator`, and the recurring findings are **not** dependency-only and **not** all `premise-false` | **N=2 threshold reached** | Escalate instead of posting a third+ near-identical rejection: comment with `<!-- champion:proposal-escalated -->` and add `loom:operator` (Champion routes, a human decides — the proposal label stays, nothing is closed). |
-| ≥2 prior "NEEDS REVISION" comments, and **every** recurring finding is tagged `premise-false` (a cited path/line-range/repo-state claim, re-verified false against `origin/main` — on the **resolved** path and with **positive** evidence; an inconclusive re-run escalates instead, #8593) | **N=2 threshold reached, but no human decision is needed (#7657)** | **Close, do not escalate.** Comment with `<!-- champion:premise-false-closed:<main-sha> -->` naming the re-run check(s), then `gh issue close --reason "not planned"`. No `loom:operator`. A mixed finding set still escalates via the row above. |
-| ≥2 prior rejections but **every** recurring finding names a dependency *and* cites an open, non-cycle issue/PR | **Timing finding, not a merits finding (#5664)** | **Block — do not escalate** (#11860). `--check-defer` returns `DEFER`; `park-record apply` on the open blockers. It stays blocked until lifted once they close (nothing lifts it automatically since #11301). |
-| Same, but every recorded blocker has since **closed** | **Stale verdict (#5664)** | `--check-defer` returns `REEVALUATE`; re-run the 8 criteria instead of escalating on a finding that no longer holds. |
-| Dependency-only finding at the bound, blocker still open | **Park, never escalate (#5664, #11861)** | `park-record apply --blocked-by <open blockers>` adds `loom:blocked` + one record per blocker (#11860); once they close and it is lifted (nothing lifts it automatically since #11301), the next pass re-evaluates (`REEVALUATE`). Pass 0's un-escalation of old `loom:operator` escalations is retired: `labels migrate --holds` moved them. |
-| Blocker is still **open**, but the issue declares a `## Startable Subset` — a part of its work stated to be independent of that blocker | **Sub-issue granularity carve-out ("recurred after closure", #5664)** | Criterion 2 does not fail on this dependency; promote (Step 3) scoped to the declared subset, directing the Builder to `Part of #<issue>` and leaving the remainder for a later pass. An escalation parked on `loom:operator` before #11861 is the migration's (`labels migrate --holds`). |
-| Fewer than 2 prior rejections | **Revise** | Post the "NEEDS REVISION" comment with `VERDICT_MARKER` and the revise marker; in one edit drop `loom:curated` and `loom:evaluating`, add `loom:triage` (#11860). |
+| A prior comment carries a `<!-- champion:dep-defer:<fp> -->` marker and `classify-dependency-block.sh --check-defer` still returns `DEFER` | **Dependency-Defer Fast Path — run FIRST** | Block on the open blockers (`park-record apply`, verdict `blocked`; #11860). Nothing else in this table runs; `REEVALUATE` falls through. |
+| A prior Champion verdict comment carries `VERDICT_MARKER` for the issue's **current** title+body hash | **Unrevised since last review** | The idempotency outcome in `champion-issue-promo.md` → "Issue Promotion Batch Processing" picks the next step (no silent skip, #11860): **Step 4's bound** (`UNREVISED=yes`), no action (`ALREADY_ROUTED=yes`), or a **fresh evaluation** (`OPERATOR_RULED=yes`: an operator released this body). A title/body edit changes the hash; comments and label churn do not. |
+| `loom:evaluating` present, claim younger than `LOOM_STALE_EVALUATING_MINUTES` | **Concurrent evaluation in progress** | Skip; do not stomp the claim |
+| `loom:evaluating` present, claim older than `LOOM_STALE_EVALUATING_MINUTES` | **Stale claim** (a prior pass likely died mid-evaluation) | Reclaim (add the label again), then evaluate normally |
+| At Step 4's bound and **every** recurring finding is tagged `premise-false` (a cited path/line-range/repo-state claim re-verified false against `origin/main`, on the **resolved** path and with **positive** evidence) | **Close, no human decision is needed (#7657)** | **Close, do not escalate**: comment with `<!-- champion:premise-false-closed:<main-sha> -->` naming the re-run checks, then `gh issue close --reason "not planned"`. No `loom:operator`. An inconclusive re-run (#8593) or a mixed finding set is not closed: the last row applies |
+| At the bound, **every** recurring finding names a dependency citing an open, non-cycle issue/PR | **Timing finding, not a merits finding (#5664)** | **Block, do not escalate** (#11860): `--check-defer` returns `DEFER`; `park-record apply` on the open blockers |
+| Same, but every recorded blocker has since **closed** | **Stale verdict (#5664)** | `--check-defer` returns `REEVALUATE`; re-run the 8 criteria instead of escalating on a finding that no longer holds |
+| Dependency-only finding at the bound, blocker still open | **Park, never escalate (#5664, #11861)** | `park-record apply --blocked-by <open blockers>` adds `loom:blocked` and one record per blocker (#11860); once they close and it is lifted (nothing lifts it automatically since #11301), the next pass re-evaluates. Pass 0's un-escalation of old `loom:operator` escalations is retired: `labels migrate --holds` moved them |
+| Blocker still **open**, but the issue declares a `## Startable Subset` (work stated to be independent of that blocker) | **Sub-issue granularity carve-out (#5664)** | Criterion 2 does not fail on this dependency: promote (Step 3) scoped to the declared subset, directing the Builder to `Part of #<issue>`; the remainder waits for a later pass |
+| A fresh evaluation fails and either Step 4's bound is not reached or `OPERATOR_RULED=yes` | **Revise** (a sole open dependency is **block**) | Post the "NEEDS REVISION" comment with `VERDICT_MARKER` and the revise marker; in one edit drop `loom:curated` and `loom:evaluating`, add `loom:triage` (#11860) |
+| At the bound, and no row above blocks, closes or re-evaluates it | **Step 4 decides the disposition** (#10753) | Follow its table: a final Curator round, then for factual findings a disposition round, and a ranked decision only where that table says so. Never a bare `loom:operator` hold |
 
-**Rationale**: This is the *same* idempotency-marker + escalation-marker + operator-routing shape as Edge Case 5b's Capped-PR Recovery Pass, applied to the proposal-evaluation side of Champion instead of the PR-merge side — a marker keyed to the thing whose change would invalidate it (here, the proposal's own title+body text; there, the latest Judge rejection comment ID) stops duplicate comments, and a bounded escalation threshold (here, N=2 identical verdicts; there, the Doctor-cycle cap) converts an infinite silent loop into a single human-visible routing decision.
+**The bound, its threshold and what follows it** are owned by `champion-issue-promo.md` →
+"Step 4: Reject". Reaching the bound does not by itself escalate.
 
-**Anchor discipline (#4966)**: neither half of this mechanism may key off the issue's aggregate `updatedAt` — Champion's own verdict comment bumps it, so a marker stamped with it can never match on the next pass and the skip never fires. Content staleness anchors on the title+body hash; claim staleness anchors on the `loom:evaluating` label's own `labeled` timeline event. Both are invisible to Champion's own comment writes. This is the same rule `judge.md`/`daemon-reference.md` already apply to `loom:reviewing`/`loom:treating` staleness.
+**Anchor discipline (#4966)**: neither half of this mechanism may key off the issue's
+aggregate `updatedAt` — Champion's own verdict comment bumps it, so a marker stamped
+with it can never match on the next pass and the skip never fires. Content staleness
+anchors on the title+body hash; claim staleness anchors on the `loom:evaluating` label's
+own `labeled` timeline event. Both are invisible to Champion's own comment writes, the
+same rule `judge.md`/`daemon-reference.md` already apply to
+`loom:reviewing`/`loom:treating` staleness.
 
 ---
 
@@ -346,10 +334,12 @@ A passing proposal is never held back with no verdict. Its idempotency classifie
 
 **Scenario**: PR body contains "Closes #123, Closes #456, Fixes #789".
 
-`champion-pr-merge.md` Step 4 checks each linked issue before unblocking its
-dependents. GitHub can auto-close an issue on “does not fix #N” (#1057). The
-daemon checks whether this merge closed it before reopening it (#8942). An
-affirmative reference to another issue in the same PR applies only to that issue.
+Each linked issue is gated independently: `champion-pr-merge.md` Step 4 checks
+each linked issue before unblocking its dependents, and the out-of-band AC gate
+(Edge Case 3b) applies to each one. GitHub can auto-close an issue on “does not
+fix #N” (#1057). The daemon checks whether this merge actually closed an issue
+before reopening it (#8942). An affirmative reference to another issue in the
+same PR applies only to that issue.
 
 ---
 
@@ -357,43 +347,61 @@ affirmative reference to another issue in the same PR applies only to that issue
 
 **Scenario**: Some checks pass, some pending, some skipped.
 
-**Handling**:
-```bash
-# A "fail" or "cancel" bucket blocks the merge; "pending" defers; "pass" and
-# "skipping" are acceptable. (gh buckets: pass, fail, pending, skipping, cancel.)
-FAILING=$(printf '%s\n' "$CHECKS" | jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | .name')
-if [ -n "$FAILING" ]; then
-  echo "FAIL: Some checks did not pass"
-fi
-```
-
-**Decision**: **Fail on any `fail`/`cancel` bucket; defer on `pending`** - conservative but not falsely blocking.
-
-**Rationale**: A `skipping` bucket (a conditionally-skipped job) is not a failure and does not block auto-merge; only `fail`/`cancel` block and `pending` defers.
+**Decision**: **Fail on any `fail`/`cancel` bucket; defer on `pending`** - conservative
+but not falsely blocking. A `skipping` bucket (a conditionally-skipped job) is not a
+failure and does not block auto-merge. The gh buckets are `pass`, `fail`, `pending`,
+`skipping`, `cancel` (`champion-pr-merge.md` → "`ci-green`: CI Status Check").
 
 ---
 
 ### Edge Case 10: Critical File Pattern Extensions
 
-**Scenario**: Repository adds new critical files not in pattern list (e.g., `auth.config.ts`).
+**Scenario**: Repository has critical files that the built-in pattern list does not name
+(e.g. `auth.config.ts`).
 
-**Handling**: Champion uses hardcoded patterns - will **not** catch new critical files.
+**Handling**: the built-in `CRITICAL_PATTERNS` list is hardcoded in
+`champion-pr-merge.md` → "`critical-files`: Critical File Exclusion Check" and
+will **not** catch a file it does not name.
 
-**Decision**: **Requires pattern update** - human must extend `CRITICAL_PATTERNS` array.
+- **Repo-declared critical paths (#13542)**: a separate, optional
+  `champion.extraCriticalPaths` array (e.g. `["infra/bot/**", "policy/*-policy.json"]`)
+  adds repo-specific critical paths to the `critical-files` criterion. Entries are
+  anchored bash globs on the full path (`*` crosses `/`), matched against `filename`
+  and `previous_filename`. It only adds: built-ins still hold, a non-array value or an
+  empty/non-string entry is skipped with a warning, and it holds on any edit. No
+  standing-authorization class, carve-out or merge-risk self-release can waive a
+  declared hit; only the human release of the critical-file hold does.
+- **A file in neither list is a miss**: the `critical-files` criterion passes it, which
+  is why the `merge-risk` criterion judges every PR independently of the list.
 
-**Maintenance**: Review and update critical file patterns periodically as codebase evolves.
-
-**Recommended**: Add repository-specific `.loom/champion-critical-files.txt` for custom patterns (future enhancement).
+**Maintenance**: Review the built-in patterns periodically as the codebase evolves; a
+change to them is a pattern update. Declare repo-specific paths through
+`champion.extraCriticalPaths`, not through a prompt edit.
 
 ---
 
 ### Edge Case 10b: Critical-File Match Is a Durable Hold, Not a Retry (#6879)
 
-**Scenario**: A PR touches a file matching `CRITICAL_PATTERNS` (e.g. a new `.github/workflows/*.yml` job), with no version-only carve-out applicable. Before #6879, this FAIL routed through the same generic "Transient failures — keep `loom:pr`, retry next tick" template as `label-check`/`size-check`/`ci-status`, even though nothing about a diff's critical-file-ness ever clears without a human decision or a force-push that narrows the diff — one fleet PR was re-evaluated and re-rejected ~59 times over 36 hours this way, at 200-300s per tick.
+**Scenario**: A PR touches a file matching `CRITICAL_PATTERNS` (e.g. a new
+`.github/workflows/*.yml` job), and nothing in the `critical-files` criterion admits it
+(version-only carve-out, protected-merge safeguards, a covering standing
+authorization). Retrying alone only re-rejects the same PR on every tick.
 
-**Handling**: The `critical-files` criterion now mirrors the `merge-risk` criterion's merge-risk-hold pattern (see Edge Case 11b below): on FAIL, comment once behind a `<!-- champion:critical-file-hold -->` idempotency marker and add `loom:blocked` with a reason-only park record (#11861; `loom:operator` before), instead of the shared transient-failure template. Unlike the `merge-risk` criterion it needs no sticky-hold precheck: the pattern match is deterministic, so a later re-read of the *same* diff cannot score it differently. Two releases (#9016): a later push narrowing the diff below every pattern (removes `loom:blocked`, posts `<!-- champion:critical-file-hold-cleared -->`), or the operator hand-removing `loom:blocked` at the held head — durable, so their own `merge-pr.sh` run does not race a tick past #8112; a moved head re-arms. `loom:auto-merge-ok` does **not** release it — scoped to the `merge-risk` criterion only (Edge Case 11).
+**Decision**: **Durable hold, not a retry.** On FAIL, comment once behind a
+`<!-- champion:critical-file-hold -->` idempotency marker and add `loom:blocked` with a
+reason-only park record (#11861) instead of the shared transient-failure template.
+`loom:blocked` joins the PR beside `loom:pr` (the janitor exception), and the Held-PR
+Census (keyed on that pair) counts it alongside merge-risk holds for free.
 
-**Decision**: **Durable hold, not a retry** — `loom:blocked` joins the PR beside `loom:pr` (the janitor exception), and the Held-PR Census (keyed on that pair) counts it alongside merge-risk holds for free. The exact commands live in `champion-critical-file-hold.md` (#9016).
+- **`champion-critical-file-hold.md` → "The state machine" alone decides** whether an
+  open hold stands, closes, is released or re-arms. Do not decide that from a list of
+  signals: a PASS can close the hold on an unchanged head (for example when the
+  protected-merge evidence arrives), and a moved head does not always re-arm an
+  operator's release.
+- `loom:auto-merge-ok` does **not** release it — that label is scoped to the
+  `merge-risk` criterion only (Edge Case 11).
+
+The exact commands live in that file (#9016).
 
 ---
 
@@ -409,53 +417,52 @@ fi
 - **Scenario A: allow merge** — green on all four axes (test-heavy composition, single-module blast radius, specific review, plain `git revert`).
 - **Scenario B: hold for a human** — red on blast radius (merge/guard automation the whole fleet depends on) *and* on review depth (a generic approval), with revertability weak because a bad guard can delete a branch before the revert lands. Comment names that concern, `loom:pr` stays, Champion retries next tick.
 
-**Rationale**: Size was never the risk; it was a proxy that inverted in both directions. The `champion.auto_merge_max_lines` knob that produced this edge case is retired — see the migration note in `champion-pr-merge.md` → "Safety Criteria → `merge-risk`: Merge-Risk Judgment". `loom:auto-merge-ok` still exists, repurposed: it is an explicit human/Judge override of a Champion merge-risk hold (it does not waive the critical-file check).
+**Rationale**: Size was never the risk; it was a proxy that inverted in both directions.
+The `champion.auto_merge_max_lines` knob that produced this edge case is retired — see
+the migration note in `champion-pr-merge.md` → "`merge-risk`: Merge-Risk Judgment".
+`loom:auto-merge-ok` still exists, repurposed: it is an explicit human/Judge override of
+a Champion merge-risk hold (it does not waive the critical-file check).
 
 ---
 
 ### Edge Case 11b: Prior Merge-Risk Hold, Later Tick Scores the Same Diff Green
 
-**Scenario**: An earlier Champion tick posted `<!-- champion:merge-risk-hold -->` on a red axis. A later tick re-reads the *same* diff and — axis scoring being a judgment call, not an arithmetic one — scores it green. Nothing external changed: no `loom:auto-merge-ok`, no new push, no new review. (Observed live on PR #4700, 2026-07-31: hold at 04:16Z, merge at 11:21Z, no override label, and no comment of any kind accompanying the merge — the last comment on the PR is still the hold notice. #4742.)
+**Scenario**: An earlier Champion tick posted `<!-- champion:merge-risk-hold -->` on a
+red axis. A later tick re-reads the *same* diff and — axis scoring being a judgment
+call, not an arithmetic one — scores it green. Nothing external changed: no
+`loom:auto-merge-ok`, no new push, no new review (#4742).
 
-**Handling**: The merge-risk hold is **sticky**. Before scoring the axes, the `merge-risk` criterion runs a precheck that looks for an existing hold marker and, if found, requires a durable release signal:
-
-```bash
-# Plain `gh` — merge-gating, so never "$GH_READ".
-PR_JSON=$(gh pr view "$PR_NUMBER" --json comments,commits,labels,headRefOid)
-HOLD_BODY=$(jq -r --arg m "<!-- champion:merge-risk-hold -->" \
-  '[.comments[] | select(.body | contains($m))] | last | .body // ""' <<<"$PR_JSON")
-# Released only by: loom:auto-merge-ok | an explicit operator clearing comment
-# posted after the hold (the instruction must OPEN the comment's leading clause
-# and not be a question — "do not merge anyway" / "is it ok to merge?" do NOT
-# release) | a new head SHA (recorded as `champion:hold-state head=<sha>` in the
-# hold comment) | a new Judge review after the hold | a human removing
-# `loom:blocked` after the hold (an `unlabeled` event; #11416, #11861).
-```
-
-**Decision**: **Hold stands** — skip the PR for this pass whatever the axes say this tick. A green re-read of an unchanged diff is not a release signal, and Champion's own comments never count as one.
+**Decision**: **Hold stands — the merge-risk hold is sticky.** A green re-read of an
+unchanged diff is not a release signal. Before scoring the axes, the `merge-risk`
+criterion runs the precheck in `champion-pr-merge.md` → "Sticky holds", and **its
+outcomes table alone decides** whether the hold stands or is released; do not decide
+that from a list of signals. A signal that releases one hold may not release another: an
+open operator release condition outlives label removal, and some releases are fresh
+decisions on a hold nobody has cleared. A held merge does not skip the PR: the
+**Held-PR Health Pass** still runs.
 
 **On release, one mandatory comment**: when a release signal *does* exist and the PR merges, the pre-merge comment must carry a `<!-- champion:merge-risk-hold-cleared -->` block naming what released the hold (which override was honored, or which axis flipped and why, citing the new commit/review). The `<!-- champion:merge-risk-hold -->` idempotency guard governs **repeat hold notices only** — it must never suppress a hold-to-merge transition, which is a distinct event that always produces exactly one new comment.
 
-**Rationale**: A hold that a later subjective re-read can silently evaporate is not a hold. Because every fleet agent acts under the operator's forge identity, `mergedBy` cannot distinguish a human override from a Champion tick that scored the axes differently — so the comment is the *only* audit trail, and the anti-spam guard that (correctly) suppresses repeat holds was suppressing precisely the comment that would have explained the reversal.
+**Rationale**: every fleet agent acts under the operator's forge identity, so `mergedBy`
+cannot distinguish a human override from a Champion tick that scored the axes
+differently — the comment is the *only* audit trail.
 
-**Action** (single authoritative policy — implemented in `champion-pr-merge.md` → "Safety Criteria → `merge-risk`: Merge-Risk Judgment → Sticky holds"): see that section for the precheck, its outcomes, and the reversal-comment template. Claim/label machinery is not red by itself; only the documented kept set is (#11416).
+**Policy** (single authoritative — implemented in `champion-pr-merge.md` → "Sticky
+holds"): see that section for the precheck, its outcomes, and the reversal-comment
+template. Claim/label machinery is not red by itself; only the
+documented kept set is (#11416).
 
 ---
 
 ### Edge Case 11c: Standing Operator Authorization for a Merge-Risk Class (#6850)
 
-**Scenario**: A repo's operator has repeatedly reviewed the same *class* of PR
-— e.g. any PR that only touches `.loom/hooks/guard-*.sh` /
-`defaults/hooks/guard-*.sh` — and made the same merge-risk call every time
-given Judge approval and green CI. Without a standing-authorization
-mechanism, every future PR in that class still needs its own individual
-merge-risk judgment (and, if scored red even once, its own individual human
-merge to clear the hold) even though the operator has effectively already
-decided the policy question for the whole class.
+**Scenario**: A repo's operator has repeatedly reviewed the same *class* of PR — e.g.
+any PR that only touches `.loom/hooks/guard-*.sh` / `defaults/hooks/guard-*.sh` — and
+made the same merge-risk call every time given Judge approval and green CI.
 
-**Handling**: An operator opts a repo in via an optional
-`.loom/config.json` → `champion.standingAuthorizations` block (absent by
-default — no config, no behavior change):
+**Handling**: An operator opts a repo in via an optional `.loom/config.json` →
+`champion.standingAuthorizations` block (absent by default — no config, no behavior
+change):
 
 ```json
 {
@@ -472,202 +479,195 @@ default — no config, no behavior change):
 }
 ```
 
-The `merge-risk` criterion consults this config **after** the sticky-hold precheck and the
-docs-only fast path (#6134), and **before** the four-axis table: if the PR's
-full changed-file list is an exact-glob-subset match against one class's
-`filePatterns` **and** every condition in that class's `conditions` array
-is mechanically re-verified true (not merely assumed from an earlier
-criterion), the `merge-risk` criterion passes without scoring the four axes — the same
-shape as the docs-only fast path, generalized to an operator-declared,
-per-repo class instead of a hardcoded, always-safe one.
+The `merge-risk` criterion consults this config **after** the sticky-hold precheck and
+the docs-only fast path (#6134), and **before** the four-axis table: if the PR's full
+changed-file list is an exact-glob-subset match against one class's `filePatterns`
+**and** every condition in that class's `conditions` array is mechanically re-verified
+true (not merely assumed from an earlier criterion), the `merge-risk` criterion passes
+without scoring the four axes — the same shape as the docs-only fast path, generalized
+to an operator-declared, per-repo class.
 
-**Repo-declared critical paths (#13542)**: a separate, optional `champion.extraCriticalPaths` array
-(e.g. `["infra/bot/**", "policy/*-policy.json"]`) adds repo-specific critical paths to the
-`critical-files` criterion. Entries are anchored bash globs on the full path (`*` crosses `/`),
-matched against `filename` and `previous_filename`. It only adds: built-ins still hold, a non-array
-value or an empty/non-string entry is skipped with a warning, and it holds on any edit. No
-standing-authorization class, carve-out or merge-risk self-release can waive a declared hit; only the
-human release of the critical-file hold does. See `champion-pr-merge.md` → `critical-files`.
+**Schema** (`champion-pr-merge.md` → "Safety Criteria → `merge-risk`: Merge-Risk
+Judgment → Standing operator authorization (#6850)"): that section documents every class
+key — `id`, `filePatterns`, `conditions`, `coversCriticalFiles`, `criticalFilesOnly`,
+`excludeFilePatterns`, `forbiddenDiffPatterns`, `privilegedContentPatterns`,
+`checkWorkflowWriteAll`, `checkWorkflowSecrets`, `additiveMigrations`, `lockedDepsOnly`
+— the matcher and the condition vocabulary. This file keeps the precedence rules, the
+kept set and the worked examples.
 
 **Precedence and interactions** (all preserved exactly):
 
-- **Sticky-hold precheck runs first, always.** A standing authorization
-  never releases or bypasses an existing hold on a specific PR — only the
-  precheck's own release signals do (`champion-pr-merge.md` → "Sticky
-  holds").
-- **`loom:auto-merge-ok` is untouched and orthogonal.** That label overrides
-  a hold already written on *one* PR; a standing authorization instead
-  prevents a hold from being written for a whole *class* of PR in the first
-  place. Neither reads the other, and this mechanism does not change
-  `loom:auto-merge-ok`'s semantics or its critical-file caveat.
-- **Fail-safe on malformed config.** A class entry missing `id`,
-  `filePatterns`, or `conditions`, or naming a condition outside the closed
-  vocabulary (today: `judgeApproval`, `greenCi`, `authorIsDependabot`, `noMajorBump`), is skipped — that entry
-  never authorizes anything, and a malformed entry never disables sibling
-  entries in the array. No config, or an empty array, is a full no-op.
-- **The `judge-approval`, `critical-files`, `mergeable`, `recency` and `ci-green` criteria still run independently.** A standing
-  authorization only ever waives the `merge-risk` criterion's four-axis judgment for a
-  matching PR — nothing else, **except** the `critical-files` criterion for a class that
-  opts in with `"coversCriticalFiles": true` (#12528, below). A PR that
-  matches a class but fails, say, the critical-file check (`critical-files`) on a class
-  without that flag, or CI (`ci-green`), still does not merge.
+- **Sticky-hold precheck runs first, always.** A standing authorization never releases
+  or bypasses an existing hold on a specific PR; only the precheck's own release signals
+  do (`champion-pr-merge.md` → "Sticky holds").
+- **`loom:auto-merge-ok` is untouched and orthogonal.** That label overrides a hold
+  already written on *one* PR; a standing authorization prevents a hold from being
+  written for a whole *class*. Neither reads the other.
+- **Fail-safe on malformed config.** A class entry missing `id`, `filePatterns` or
+  `conditions`, or naming a condition outside the closed vocabulary (today:
+  `judgeApproval`, `greenCi`, `authorIsDependabot`, `noMajorBump`), is skipped: it never
+  authorizes anything and never disables its sibling entries. No config, or an empty
+  array, is a full no-op.
+- **The `judge-approval`, `critical-files`, `mergeable`, `recency` and `ci-green`
+  criteria still run independently.** A standing authorization only ever waives the
+  four-axis judgment of the `merge-risk` criterion — nothing else, **except**
+  `critical-files` for a class that opts in with `"coversCriticalFiles": true` (#12528).
+  A PR that matches a class but fails `critical-files` on a class without that flag, or
+  fails CI, still does not merge.
 
 **Decision**:
-- Full changed-file list matches an authorized class's patterns and every
-  stated condition holds -> the `merge-risk` criterion **PASS** without judging the axes;
-  name the class `id` in the Step 2 rationale.
-- Any file outside every authorized class's patterns, or any stated
-  condition does not hold, or the config entry is malformed/unrecognized ->
-  fall through to the normal four-axis judgment, unchanged.
+- Full changed-file list matches an authorized class's patterns and every stated
+  condition holds -> the `merge-risk` criterion **PASS** without judging the axes; name
+  the class `id` in the Step 2 rationale.
+- Any file outside every authorized class's patterns, or any stated condition does not
+  hold, or the config entry is malformed/unrecognized -> fall through to the normal
+  four-axis judgment, unchanged. "Unsure on any axis -> HOLD" still applies to every PR
+  that does not cleanly match an authorized class.
 
-**Rationale**: This is additive to, not a replacement for, the existing
-conservative bias — "unsure on any axis -> HOLD" still applies to any PR
-that does not cleanly match an authorized class. It gives an operator a way
-to retire a whole class of recurring, already-decided merge-risk judgments
-without weakening review for anything outside that class, addressing the
-monotonically-growing held-PR backlog documented in #6848.
+**The kept set is never satisfiable by a class.** The kept set (irreversible migrations,
+the merge gate itself, credential/token selection, guard hooks, installers/updaters that
+rewrite installed files on roll) holds whatever a class says. Revertability is red only
+for a one-way effect that happens on merge or roll, not for one an operator later
+triggers by hand. Absent `coversCriticalFiles`, nothing changes.
 
-**Covering critical files (#12528)**: a class may add
-`"coversCriticalFiles": true`, `"excludeFilePatterns": [...]` (globs) and
-`"forbiddenDiffPatterns": [...]` (jq `test()` regexes over every added/removed line). Criterion
-`critical-files` then runs the class check before it emits FAIL. Worked examples, class
-`ci-steps` = `filePatterns: [".github/workflows/*.yml"]`, `coversCriticalFiles: true`,
+**Covering critical files (#12528)**: a class may add `"coversCriticalFiles": true`,
+`"excludeFilePatterns": [...]` (globs) and `"forbiddenDiffPatterns": [...]` (jq `test()`
+regexes over every added/removed line). Criterion `critical-files` then runs the class
+check before it emits FAIL. Worked example, class `ci-steps` =
+`filePatterns: [".github/workflows/*.yml"]`, `coversCriticalFiles: true`,
 `privilegedContentPatterns` (below), no name excludes,
-`forbiddenDiffPatterns: ["^\\s*permissions:", "id-token", "secrets\\.", "pull_request_target"]`,
-`conditions: ["judgeApproval", "greenCi"]`:
+`forbiddenDiffPatterns: ["^\\s*permissions:", "id-token", "secrets\\.", "pull_request_target"]`
+and `conditions: ["judgeApproval", "greenCi"]`:
 
-| PR | Result |
-|---|---|
-| `.github/workflows/ci.yml`, one added `run:` step, Judge-approved, CI green | `critical-files` **PASS**, rationale names `ci-steps`; no hold |
-| `ci.yml` plus `Cargo.toml` | `Cargo.toml` is outside the class: **FAIL**, today's hold |
-| `.github/workflows/publish.yml` holding `npm publish` or a non-`GITHUB_TOKEN` secret | privileged content: **FAIL**, hold |
-| `.github/workflows/claude-bot-deploy-plan.yml`, credential-free and read-only, a `runs-on` edit | no privileged content: `critical-files` **PASS**, whatever the name |
-| `ci.yml` with an existing `secrets.CLOUDFLARE_API_TOKEN` step, a `runs-on` edit | privileged content at the head SHA: **FAIL**, hold |
-| `ci.yml`, but its contents cannot be read at the head SHA | unreadable content: **FAIL**, hold |
-| `ci.yml` adding a `permissions:` block | forbidden diff line: **FAIL**, hold |
-| `ci.yml`, but the files API returns no patch for it | unreadable diff: **FAIL**, hold |
-| `ci.yml`, CI red or pending | `greenCi` does not hold: **FAIL**, hold |
-| same class without `coversCriticalFiles` | `critical-files` unchanged: **FAIL**, hold |
-| `defaults/hooks/guard-x.sh` under a class that lists it with the flag | kept set: **FAIL**, hold |
+- **PASS**, the rationale naming `ci-steps`: `.github/workflows/ci.yml` with one added
+  `run:` step; a credential-free, read-only workflow (e.g.
+  `claude-bot-deploy-plan.yml`), whatever its name.
+- **FAIL**, hold: a file outside the class (`ci.yml` plus `Cargo.toml`); privileged
+  content at the head SHA (`publish.yml` holding `npm publish` or a non-`GITHUB_TOKEN`
+  secret, or an existing `secrets.CLOUDFLARE_API_TOKEN` step), whatever the edit;
+  contents that cannot be read at the head SHA, or a file the files API returns no patch
+  for; a forbidden diff line (an added `permissions:` block); CI red or pending
+  (`greenCi` does not hold); the same class without `coversCriticalFiles`; a kept-set
+  file (`defaults/hooks/guard-x.sh`) even under a class that lists it with the flag.
 
-**Classify by capability, not by filename (#12954)**: `"privilegedContentPatterns": [...]`
-(jq `test()` regexes, matched line by line against each covered file's full
-contents at the PR head SHA) holds any file that carries a privilege and
-covers any file that does not, whatever it is called. `forbiddenDiffPatterns`
-still catches a PR that adds a privilege. Example list for `ci-steps`:
+**Classify by capability, not by filename (#12954)**:
+`"privilegedContentPatterns": [...]` (jq `test()` regexes, matched line by line against
+each covered file's full contents at the PR head SHA) holds any file that carries a
+privilege and covers any file that does not, whatever it is called;
+`forbiddenDiffPatterns` still catches a PR that adds a privilege. Example list for
+`ci-steps`:
 `["secrets\\.(?!GITHUB_TOKEN\\b)", "secrets:\\s*inherit", "^\\s*environment:", ":\\s*write\\b", "write-all", "id-token", "pull_request_target", "\\bworkflow_run\\b", "^\\s*release:", "types:.*released", "wrangler\\s+deploy", "npm\\s+publish", "gh\\s+release"]`.
-The `workflow_run` entry is word-bounded (#16412): the privileged thing is
-the `workflow_run` *event*, not the Actions API's plural `.workflow_runs[]`
-response field, which a read-only job may list under `actions: read`. A bare
-`workflow_run` regex matches that field and produced the six kicad-tools holds
-in #16412, each on one untouched jq line. JSON doubles the backslash; in the
-shell array it is `'\bworkflow_run\b'`. **Where the default matcher is supplied**:
-the built-in CI-workflow check uses `PRIVILEGED_CONTENT_PATTERNS` from
-`defaults/.claude/commands/loom/champion-pr-merge.md`.
-`./.loom/scripts/resync-installed.sh` updates that check in the installed
-`.claude/commands/loom/`. A standing-authorization class uses the example
-regexes only if its configuration supplies them in `privilegedContentPatterns`.
-An omitted or empty list supplies no regexes. A repository that copied the
-bare `workflow_run` pattern must update its own configuration to use the
-word-bounded pattern.
-For a class that covers only GitHub workflow YAML, set `"checkWorkflowWriteAll": true`
-to check `write-all` at workflow and job scope instead of matching that text
-in a test name or command. Keep exactly one literal `write-all` pattern as
-the older Champion's fallback. The opt-in requires the native YAML check and
-holds when that check cannot read or classify the file. Custom regexes keep
-their ordinary matching behavior.
-Set `"checkWorkflowSecrets": true` for the same substitution on the two
-secrets entries: an evaluated `${{ secrets.NAME }}` reference (other than the
-built-in `secrets.GITHUB_TOKEN`) or a `secrets: inherit` key holds, while
-literal text — a `deploy_secrets.py` path filter, a `secrets.sh tests` step
-name, a YAML comment naming either — clears (#14915). Keep at least one of
-the literal `secrets\\.(?!GITHUB_TOKEN\\b)` / `secrets:\\s*inherit` patterns
-as the fallback; other regexes are untouched. The vetted CI-workflow check
-uses this classifier for its own list unconditionally.
-Unreadable or empty content, an oversized or removed file, an invalid regex or
-a head SHA that moved fails closed. Whole-line YAML comments are not scanned
-(a comment grants nothing; the 2026-10-20 fixtures say "no id-token: write"
-in comments); trailing comments and every other line are. The fixture set in
-`defaults/scripts/tests/fixtures/champion-workflows/` (`cases.tsv`) pins the
-expected outcomes so an attended mirror can run the same cases.
 
-The kept set (irreversible migrations, the merge gate itself, credential/token
-selection, guard hooks, installers/updaters that rewrite installed files on
-roll) is never satisfiable by a class. Revertability is red only for a one-way
-effect that happens on merge or roll, not for one an operator later triggers
-by hand. Absent `coversCriticalFiles`, nothing changes.
+- **`workflow_run` is word-bounded (#16412)**: the privileged thing is the
+  `workflow_run` *event*, not the Actions API's plural `.workflow_runs[]` response
+  field, which a read-only job may list under `actions: read`. A bare `workflow_run`
+  regex matches that field and produced the six kicad-tools holds in #16412. JSON
+  doubles the backslash; in the shell array it is `'\bworkflow_run\b'`.
+- **Where the default matcher is supplied**: the built-in CI-workflow check uses
+  `PRIVILEGED_CONTENT_PATTERNS` from
+  `defaults/.claude/commands/loom/champion-pr-merge.md`, and
+  `./.loom/scripts/resync-installed.sh` updates that check in the installed
+  `.claude/commands/loom/`. A class uses this example list only if its configuration
+  supplies it in `privilegedContentPatterns`; an omitted or empty list supplies no
+  regexes. A repository that copied the bare `workflow_run` pattern must update its own
+  configuration to the word-bounded pattern.
+- **Structural opt-ins**: for a class covering only GitHub workflow YAML,
+  `"checkWorkflowWriteAll": true` checks `write-all` at workflow and job scope instead
+  of matching that text in a test name or command, and `"checkWorkflowSecrets": true`
+  does the same for the two secrets entries — an evaluated `${{ secrets.NAME }}`
+  reference other than the built-in `secrets.GITHUB_TOKEN`, or a `secrets: inherit` key,
+  holds, while literal text (a `deploy_secrets.py` path filter, a `secrets.sh tests`
+  step name, a YAML comment naming either) clears (#14915). Each requires the native
+  YAML check and holds when that check cannot read or classify the file; keep the legacy
+  literal pattern (`write-all`; at least one of `secrets\\.(?!GITHUB_TOKEN\\b)` /
+  `secrets:\\s*inherit`) as the older Champion's fallback. The vetted CI-workflow check
+  uses the secrets classifier for its own list unconditionally.
+- **Fails closed**: unreadable or empty content, an oversized or removed file, an
+  invalid regex or a head SHA that moved. Whole-line YAML comments are not scanned (a
+  comment grants nothing); trailing comments and every other line are. The fixture set
+  in `defaults/scripts/tests/fixtures/champion-workflows/` (`cases.tsv`) pins the
+  expected outcomes so an attended mirror can run the same cases.
 
-**Resync waiver (#13096)**: the one exception to the kept-set hold is not a
-class and has no config key. A `chore(loom): resync installed Loom to vX` PR
-passes the `merge-risk` kept-set entries when `resync_waiver_eval` (a call to `loom-daemon forge resync-waiver`, the one implementation the daemon's own landing shares, #13487) proves every
-changed kept-set file has the same blob SHA as its `defaults/` counterpart at
-tag `vX` (the title and `.loom/install-metadata.json` must both name `X`;
-`.loom/roles/<f>` maps to `defaults/roles/<f>` and `.agents/skills/<f>` to
-`defaults/.agents/skills/<f>`, #13665). A differing byte, a removed or renamed
-file, a kept-set file with no upstream counterpart, a missing tag or a failed
-read holds as before (the reason says `tag ... not found upstream` for a tag
-the release source lacks and `tag ... lookup unresolved upstream` for a lookup
-that did not complete, #17470, with a sanitized failure summary). So does any changed file outside `.loom/`,
-`.claude/` and `.agents/skills/`. A merge-gate file (the daemon's `GATE` list: `champion*`,
-`judge*`, `merge-pr.sh`, `merge_pr*`, `verdict*`, comment trust, `config.json`,
-#12945) is byte-checked like any kept-set file: a byte-identical one waives
-only when the tag is additionally a published, non-draft release upstream —
-fail closed if the release cannot be read (operator ruling 2026-11-17,
-#13982) — and a gate file that differs, is renamed or removed, or has no
-counterpart still holds, because the gate never waives a change to itself
-(#12945). Files under `.loom/scripts/tests/` are compared byte-for-byte rather
-than treated as gate paths (#13486). The same rule covers a Repo Skills bump PR (`Bump Repo Skills <from> -> <X.Y.Z>`, #13435)
-against the tag `vX.Y.Z` of `2AMLogic/repo`, the canonical Repo Skills release
-source (#17470: fixed by the PR's kind, never taken from the PR's own text),
-mapped through that installer's copy lines; a bump that changes
-`.claude/settings.json` holds, and its gate paths still hold outright (the ruling
-concerns Loom's own gate). After a resync PR merges, Step 3b closes open
-resync PRs for lower versions as superseded. The pre-merge
-comment lists the tag and each file's SHA. See `champion-pr-merge.md`
-"Resync waiver for the kept-set hold".
+**Resync waiver (#13096)**: the one exception to the kept-set hold is not a class and
+has no config key. A `chore(loom): resync installed Loom to vX` PR passes the
+`merge-risk` kept-set entries only when `resync_waiver_eval` (a call to
+`loom-daemon forge resync-waiver`, the one implementation the daemon's own landing
+shares, #13487) answers `ELIGIBLE`. **Use that answer and its reported reason**; never
+work out eligibility from the changed paths or bytes yourself, since the verb also
+proves cases such as the installer's own rewrite of a co-owned file (#16325). Any other
+answer holds as before, including a missing tag (`tag ... not found upstream`) and an
+incomplete lookup (`tag ... lookup unresolved upstream`, with a sanitized failure
+summary; #17470).
 
-**Critical files only (#12648)**: `"criticalFilesOnly": true` narrows a class
-to the critical-file hits. Its `filePatterns`, `excludeFilePatterns` and
-`forbiddenDiffPatterns` are applied to the files the `critical-files` criterion flags (and each
-one's `previous_filename`) and nothing else; the kept set still covers every
-changed file. It waives the `critical-files` criterion only and is never eligible for criterion
-`merge-risk`. Class `ci-only` = `ci-steps` above with `criticalFilesOnly: true`:
+- **Merge-gate files** (the daemon's `GATE` list: `champion*`, `judge*`, `merge-pr.sh`,
+  `merge_pr*`, `verdict*`, comment trust, `config.json`; #12945) are byte-checked like
+  any kept-set file and waive only when the tag is additionally a published, non-draft
+  release upstream — fail closed if the release cannot be read (operator ruling
+  2026-11-17, #13982). A gate file that differs, is renamed, is removed or has no
+  counterpart still holds: the gate never waives a change to itself. Files under
+  `.loom/scripts/tests/` are compared byte-for-byte instead (#13486).
+- **Repo Skills bump**: the same rule covers a `Bump Repo Skills <from> -> <X.Y.Z>` PR
+  (#13435), proved against tag `vX.Y.Z` of `2AMLogic/repo`,
+  the canonical Repo Skills release source (#17470; fixed by the PR's kind, never taken
+  from the PR's own text). A bump that changes `.claude/settings.json` holds; its gate
+  paths hold outright.
+- After a resync PR merges, Step 3b closes open resync PRs for lower versions as
+  superseded. The pre-merge comment lists the tag and each file's SHA.
 
-| PR | Result |
-|---|---|
-| `.github/workflows/ci.yml` plus `docs/guide.md`, Judge-approved, CI green | `critical-files` **PASS** under `ci-only`, naming `ci.yml`; the `merge-risk` criterion still judges the whole PR on the four axes and may hold it |
-| same PR, `ci.yml` adds a `permissions:` block | forbidden line in a critical file: `critical-files` **FAIL**, hold |
-| `ci.yml` plus `defaults/scripts/install-loom.sh` | kept set: `critical-files` **FAIL**, hold |
-| `src/ci.yml` renamed to `.github/workflows/ci.yml` | the previous name is outside the class: `critical-files` **FAIL**, hold |
-| `docs/guide.md` alone | no critical-file hit: the class does not apply, `critical-files` passes on its own |
-| `ci.yml` plus `package.json` scripts, classes `workflow-critical-only` and `package-scripts` (#13042) | each hit is covered by its own class: `critical-files` **PASS** naming both; a forbidden line in either hunk, or a third critical file neither covers, **FAIL**s |
+The title table, the install sets and the proof: `champion-pr-merge.md` → "Resync
+waiver for the kept-set hold (#13096)".
 
-**Opt-in critical-file verbs.** Two class keys make a `criticalFilesOnly`-shaped class conditional on a
-daemon verb that fails closed (any non-zero exit, forge error or older daemon keeps the hold). Neither is
-on by default and neither is eligible for `merge-risk`:
+**Critical files only (#12648)**: `"criticalFilesOnly": true` narrows a class to the
+critical-file hits. Its `filePatterns`, `excludeFilePatterns` and
+`forbiddenDiffPatterns` are applied to the files the `critical-files` criterion flags
+(and each one's `previous_filename`) and nothing else; the kept set still covers every
+changed file. It waives the `critical-files` criterion only and is never eligible for
+the `merge-risk` criterion. Worked example, class `ci-only` = `ci-steps` above with
+`criticalFilesOnly: true`:
+
+- **PASS** under `ci-only`, naming `ci.yml`: `.github/workflows/ci.yml` plus
+  `docs/guide.md` (Judge-approved, CI green) — while the `merge-risk` criterion still
+  judges the whole PR on the four axes and may hold it.
+- **FAIL**, hold: a forbidden line in a critical file (`ci.yml` adding a `permissions:`
+  block); a kept-set file (`defaults/scripts/install-loom.sh`); a rename whose previous
+  name is outside the class (`src/ci.yml` → `.github/workflows/ci.yml`); a third
+  critical file that no class covers.
+- `docs/guide.md` alone has no critical-file hit: the class does not apply, and
+  `critical-files` passes on its own.
+- With classes `workflow-critical-only` and `package-scripts` (#13042), `ci.yml` plus
+  `package.json` scripts **PASS**es naming both: each hit is covered by its own class,
+  and a forbidden line in either hunk **FAIL**s.
+
+**Opt-in critical-file verbs.** Two class keys make a `criticalFilesOnly`-shaped class
+conditional on a daemon verb that fails closed (any non-zero exit, forge error or older
+daemon keeps the hold). Neither is on by default and neither is eligible for
+`merge-risk`:
 
 - `"additiveMigrations": true` (#13102) lifts the `*migrations/*` kept-set entry when
-  `loom-daemon forge additive-migrations <pr>` exits 0 (only newly added additive `.sql` files).
-- `"lockedDepsOnly": true` (2am#6942) covers `Cargo.toml` hits when `loom-daemon forge locked-deps-only <pr>`
-  exits 0: no `Cargo.lock` hunk adds a `source =`/`checksum =` line or changes an existing package, no
-  changed manifest line names `git =`, `registry =`, `build =`, `links =`, `[patch.*]`, `[replace]` or an
-  out-of-repo `path =`, and a manifest change comes with a lock change. Every hit the class covers must be a
-  `Cargo.toml`. Example: a new `infra/<crate>/Cargo.toml` using `reqwest`/`serde` already locked passes; the
-  same crate adding a new registry dependency, or bumping a locked crate, holds.
+  `loom-daemon forge additive-migrations <pr>` exits 0 (only newly added additive `.sql`
+  files).
+- `"lockedDepsOnly": true` (2am#6942) covers `Cargo.toml` hits when
+  `loom-daemon forge locked-deps-only <pr>` exits 0: no `Cargo.lock` hunk adds a
+  `source =`/`checksum =` line or changes an existing package, no changed manifest line
+  names `git =`, `registry =`, `build =`, `links =`, `[patch.*]`, `[replace]` or an
+  out-of-repo `path =`, and a manifest change comes with a lock change. Every hit the
+  class covers must be a `Cargo.toml`. Example: a new `infra/<crate>/Cargo.toml` using
+  `reqwest`/`serde` already locked passes; the same crate adding a new registry
+  dependency, or bumping a locked crate, holds.
 
-**Dependabot bumps merge by default (#12948)**: operator direction 2026-10-20,
-"merge Dependabot and then fix things that break". Two more conditions express
-it, so no new config block is needed:
+**Dependabot bumps merge by default (#12948)**: operator direction 2026-10-20, "merge
+Dependabot and then fix things that break". Two more conditions express it, so no new
+config block is needed:
 
 - `authorIsDependabot`: the PR object's `user.login` is `dependabot[bot]` and
-  `user.type` is `Bot`, read live from the forge. A comment, title or label
-  claim never counts; a failed or empty read fails closed.
-- `noMajorBump`: opt-out for semver majors. Reads the version move from the
-  title Dependabot writes (`Bump X from A to B`); a changed first component
-  (second for `0.x`), or a title that does not parse (group bumps), holds.
+  `user.type` is `Bot`, read live from the forge. A comment, title or label claim never
+  counts; a failed or empty read fails closed.
+- `noMajorBump`: opt-out for semver majors. Reads the version move from the title
+  Dependabot writes (`Bump X from A to B`); a changed first component (second for
+  `0.x`), or a title that does not parse (group bumps), holds.
 
-Fleet-default class (set in the fleet tier, not in this repo's committed file;
-omit `noMajorBump` to merge majors, which is the default):
+Fleet-default class (set in the fleet tier, not in this repo's committed file; omit
+`noMajorBump` to merge majors, which is the default):
 
 ```json
 {
@@ -681,18 +681,18 @@ omit `noMajorBump` to merge majors, which is the default):
 }
 ```
 
-It sets no `forbiddenDiffPatterns`: that list is per class and optional, so
-version lines are not refused unless a class asks. A human PR with the same
-manifest diff fails `authorIsDependabot` (held); a Dependabot PR that also
-touches any file outside `filePatterns` is held; the kept set still applies.
-Fix forward: a red `main` after such a merge is Auditor or Builder work, not a
-reason to pre-hold. After a Dependabot merge, `champion-pr-merge.md` Step 3.5
-comments `@dependabot rebase` once on open Dependabot PRs that now conflict.
+It sets no `forbiddenDiffPatterns`: that list is per class and optional, so version
+lines are not refused unless a class asks. A human PR with the same manifest diff fails
+`authorIsDependabot` (held); a Dependabot PR that also touches any file outside
+`filePatterns` is held; the kept set still applies. Fix forward: a red `main` after such
+a merge is Auditor or Builder work, not a reason to pre-hold. After a Dependabot merge,
+`champion-pr-merge.md` Step 3.5 comments `@dependabot rebase` once on open Dependabot
+PRs that now conflict.
 
-**Action** (single authoritative policy — implemented in
-`champion-pr-merge.md` → "Safety Criteria → `merge-risk`: Merge-Risk Judgment →
-Standing operator authorization (#6850)"): see that section for the config
-schema, the matcher, and the condition vocabulary.
+**Action** (single authoritative policy — implemented in `champion-pr-merge.md` →
+"Safety Criteria → `merge-risk`: Merge-Risk Judgment → Standing operator authorization
+(#6850)"): see that section for the config schema, the matcher, and the condition
+vocabulary.
 
 ---
 
@@ -700,9 +700,10 @@ schema, the matcher, and the condition vocabulary.
 
 **Scenario**: Champion makes too many API calls and hits rate limit.
 
-**Handling**: `gh` commands will fail with rate limit error.
-
-**Current behavior**: Error handling workflow catches this, adds comment to PR, continues.
+**Handling**: `gh` commands fail with a rate-limit error. The error-handling workflow
+catches this, adds a comment to the PR and continues to the next PR
+(`champion-pr-merge.md` → "Error Handling"). A failed read is never a result: it skips
+that PR for this pass.
 
 **Recommendation**: Add exponential backoff or skip iteration if rate-limited (future enhancement).
 
@@ -730,26 +731,26 @@ Use Step 5.5 in `.claude/commands/loom/champion-pr-merge.md` after merge. For ex
 
 | Edge Case | Decision | Action |
 |-----------|----------|--------|
-| No CI checks | Allow | Continue to merge |
+| No CI checks | Allow | Continue to merge only on the confirmed "no checks reported" signature; an ambiguous empty read never merges (#6211) |
 | Pending CI checks | Skip | Defer to next iteration |
-| Force-push after approval | Allow | If criteria still pass |
+| Force-push after approval | Allow only if the approval is still fresh | Verdict-State Janitor Part 2 runs first: `STALE` or `UNVERIFIABLE` never merges, whatever recency and CI say |
 | Merge conflicts | Fail | Comment and skip |
 | Stale PR (>24h) | Route to Doctor | Comment once (idempotent marker), swap `loom:pr` → `loom:changes-requested` |
 | Doctor-cycle-capped PR (`loom:blocked` + `loom:changes-requested`) | Three-way on forward progress | Distinct new defects → grant a cycle (remove `loom:blocked` only); same-defect/ambiguous → keep parked with rationale; approach not viable → add `loom:operator`, recommend closing (never close it) |
-| Proposal already recorded as dependency-deferred | Dependency-Defer Fast Path (run FIRST) | `--check-defer` still `DEFER` → block on the open blockers (#11860); `REEVALUATE` → fall through to the Idempotency check |
-| Unrevised proposal re-entering the queue every cycle | Idempotency marker + `PRIOR_REJECTIONS` bound | Every evaluation ends in a verdict (#11860): an unchanged body goes straight to Step 4's bound (title+body hash marker, never `updatedAt`); revise → `loom:triage`; at the bound a final/disposition Curator round, then a ranked decision; `loom:evaluating` prevents double evaluation |
-| Proposal whose only recurring finding is an open, non-cycle dependency | Dependency-timing gate (`classify-dependency-block.sh --check-defer`) | **Block, never escalate** — it stays blocked until lifted once the blocker closes (nothing lifts it automatically since #11301); blocker already closed → re-evaluate rather than escalate on a stale finding (#5664) |
-| Proposal (parked or not) whose blocker is still open but that declares a `## Startable Subset` covering only part of its scope | Sub-issue granularity carve-out ("recurred after closure", #5664) | Criterion 2's dependency finding does not fail the whole issue; promote scoped to the declared subset (`Part of #<issue>`) — `detect-startable-subset.sh` |
+| Proposal already recorded as dependency-deferred | Dependency-Defer Fast Path (run FIRST) | `classify-dependency-block.sh --check-defer` still `DEFER` → block on the open blockers (#11860); `REEVALUATE` → fall through to the Idempotency check |
+| Unrevised proposal re-entering the queue every cycle | Idempotency marker + the owning outcome table | Every evaluation ends in a verdict (#11860): the outcome in `champion-issue-promo.md` picks Step 4's bound, no action, or, after an operator release, a fresh evaluation that can promote; Step 4 owns the bound; `loom:evaluating` prevents double evaluation (Edge Case 5c) |
+| Proposal whose only recurring finding is an open, non-cycle dependency | Dependency-timing gate | **Block, never escalate** until the blocker closes (nothing lifts it automatically since #11301); blocker already closed → re-evaluate rather than escalate on a stale finding (#5664) |
+| Proposal whose blocker is still open but that declares a `## Startable Subset` covering only part of its scope | Sub-issue granularity carve-out (#5664) | Criterion 2's dependency finding does not fail the whole issue; promote scoped to the declared subset (`Part of #<issue>`) — `detect-startable-subset.sh` |
 | Test-only changes | Allow | Standard criteria apply |
 | Human holds PR (removes `loom:pr`) | Skip | Not a merge candidate without `loom:pr` |
-| Multiple linked issues | Allow | Verify all closed (each is gated independently by the out-of-band AC gate below) |
-| Linked issue's AC names a live-source / real-run / over-time step, with no `loom:ac-verified` marker at the merged head | **Merge, but hold the issue's close** (#6883) | The daemon holds on `classify-ac-verification.sh` exit `12`/`13` only, notice first: comment quoting the unmet criterion verbatim (idempotent `<!-- champion:ac-hold pr=<N> sha=<head> -->`), then reopen if GitHub auto-closed, then add `loom:operator`; a notice that cannot be posted holds nothing — issue left as found, retried next tick (#17154). Exit `1` is no verdict: issue left as found, WARNING recorded, retried next tick — never held. Exits `0`/`10`/`11` close exactly as before — a body with no AC checklist is a byte-for-byte no-op |
+| Multiple linked issues | Allow | Each linked issue is gated independently, the out-of-band AC gate included |
+| Linked issue's AC names a live-source / real-run / over-time step, with no `loom:ac-verified` marker at the merged head | **Merge, but hold the issue's close** (#6883) | The daemon holds on `classify-ac-verification.sh` exit `12`/`13` only, notice first (`<!-- champion:ac-hold pr=<N> sha=<head> -->`), then reopen if GitHub auto-closed, then add `loom:operator`; a notice that cannot be posted holds nothing (#17154). Exit `1` is no verdict and never holds; exits `0`/`10`/`11` close exactly as before (Edge Case 3b) |
 | Mixed-state CI | Fail on `fail`/`cancel` | `pending` defers; `skipping` is OK |
-| Unknown critical file | Miss | Needs pattern update |
-| Critical file matched (no version-only carve-out) | **Durable hold, not a retry** (#6879) | Comment once behind `<!-- champion:critical-file-hold -->`, add `loom:blocked` (#11861), keep `loom:pr`; releases when a later push matches no pattern (removes `loom:blocked`, posts `<!-- champion:critical-file-hold-cleared -->`) or when the operator hand-removes it at the held head (#9016; a new head re-arms); `loom:auto-merge-ok` does not release it |
+| Unknown critical file | Miss | Declare it in `champion.extraCriticalPaths` (#13542); the built-in list needs a pattern update |
+| Critical file matched (not admitted by `critical-files`) | **Durable hold, not a retry** (#6879) | Comment once behind `<!-- champion:critical-file-hold -->`, add `loom:blocked` (#11861), keep `loom:pr`; `champion-critical-file-hold.md` → "The state machine" decides release and re-arm (Edge Case 10b); `loom:auto-merge-ok` does not release it |
 | Large but low-risk PR (e.g. mostly tests) | Allow | Judged on the 4 risk axes, not line count |
 | Small but high-blast-radius PR | Hold for human | Comment names the specific concern, keep `loom:pr`, retry next tick |
-| Prior merge-risk hold, later tick scores the same diff green | **Hold stands (sticky)** | Skip silently, post nothing (anti-spam guard already covers it). Release only on `loom:auto-merge-ok`, an explicit operator clearing comment after the hold (leading-clause instruction, not a negation or a question), a new head SHA, or a new Judge review |
+| Prior merge-risk hold, later tick scores the same diff green | **Hold stands (sticky)** | The outcomes table in `champion-pr-merge.md` → "Sticky holds" decides hold or release (Edge Case 11b); a held PR still gets the Held-PR Health Pass |
 | Prior merge-risk hold released, PR merges | Allow + **mandatory reversal comment** | Pre-merge comment carries `<!-- champion:merge-risk-hold-cleared -->` naming the override honored or the axis that flipped and why; never suppressed by the hold idempotency guard |
 | `loom:auto-merge-ok` present | Allow | Explicit human/Judge override of a merge-risk hold (does not waive critical files); a *previously posted* hold still requires the reversal comment |
 | PR matches an operator-declared standing authorization class (`champion.standingAuthorizations`, #6850) and every stated condition holds | Allow | The `merge-risk` criterion passes without the four-axis judgment; runs after the sticky-hold precheck and docs-only fast path, orthogonal to `loom:auto-merge-ok`; no config present = unchanged behavior |
@@ -808,31 +809,32 @@ gh api rate_limit
 
 ## Merge-risk self-release (#12950)
 
-Champion may clear a merge-risk hold itself when its confidence that a human
-would release the PR is at or above `champion.mergeRisk.selfReleaseConfidence`.
-The procedure is `champion-pr-merge.md` `merge-risk` criterion → "Self-release"; this is
-the reference for its knobs.
+Champion may clear a merge-risk hold itself when its confidence that a human would
+release the PR is at or above `champion.mergeRisk.selfReleaseConfidence`. The procedure
+is `champion-pr-merge.md` `merge-risk` criterion → "Self-release"; this is the reference
+for its knobs.
 
-- **Key**: `champion.mergeRisk.selfReleaseConfidence`, a number in (0, 1],
-  **absent = 0.9**. Resolved through the daemon's config tiers
-  (`loom-daemon config get champion.mergeRisk.selfReleaseConfidence --json`), so
-  it is settable per fleet and per repo. Absent, unreadable, a missing verb or a
-  non-numeric / out-of-range value means 0.9. **`1.0` disables self-release.**
-- **Kept set**: `KEPT_SET_PATTERNS` (hardcoded in `champion-pr-merge.md`: the
-  merge gate, tokens and credentials, guard hooks, installers and updaters,
-  worktree/branch deletion and cleanup, label-schema migrations, migrations,
-  account binding). It is checked **before** any confidence is formed, against
-  every changed `filename` and `previous_filename`. A hit, or an unreadable file
-  list, always holds, at any confidence. The `critical-files` criterion still runs afterwards.
+- **Key**: `champion.mergeRisk.selfReleaseConfidence`, a number in (0, 1], **absent =
+  0.9**. Resolved through the daemon's config tiers
+  (`loom-daemon config get champion.mergeRisk.selfReleaseConfidence --json`), so it is
+  settable per fleet and per repo. Absent, unreadable, a missing verb or a non-numeric /
+  out-of-range value means 0.9. **`1.0` disables self-release.**
+- **Kept set**: `KEPT_SET_PATTERNS` (hardcoded in `champion-pr-merge.md`: the merge
+  gate, tokens and credentials, guard hooks, installers and updaters, worktree/branch
+  deletion and cleanup, label-schema migrations, migrations, account binding) is checked
+  **before** any confidence is formed, against every changed `filename` and
+  `previous_filename`. A hit, or an unreadable file list, always holds, at any
+  confidence. The `critical-files` criterion still runs afterwards.
 - **Record**: the pre-merge comment carries `<!-- champion:merge-risk-self-release -->`
-  with the axis, confidence, evidence and head SHA; on a previously held PR it
-  sits beside the `champion:merge-risk-hold-cleared` reversal block.
-- **Telemetry**: `loom-daemon park-record decision --pr N --outcome
-  hold|self-release|pass [--confidence 0-1]` journals a `hold.transition` of
-  transition `decision` (`reason_code` `merge-risk-hold`,
-  `merge-risk-self-release` or `merge-risk-pass`) with `loom.hold.confidence_pct`.
-- **Calibration**: `loom-daemon champion-hold self-release-calibration [--min-age-days 7]`
-  (read-only, #12952) lists mature self-released PRs with a revert yes/no and the
-  hit rate per confidence bucket, so the 0.9 threshold can be judged.
-- **Not the shadow score**: the confidence is Champion's own, never the #8545
-  pre-score.
+  with the axis, confidence, evidence and head SHA; on a previously held PR it sits
+  beside the `champion:merge-risk-hold-cleared` reversal block.
+- **Telemetry**:
+  `loom-daemon park-record decision --pr N --outcome hold|self-release|pass [--confidence 0-1]`
+  journals a `hold.transition` of transition `decision` (`reason_code`
+  `merge-risk-hold`, `merge-risk-self-release` or `merge-risk-pass`) with
+  `loom.hold.confidence_pct`.
+- **Calibration**:
+  `loom-daemon champion-hold self-release-calibration [--min-age-days 7]` (read-only,
+  #12952) lists mature self-released PRs with a revert yes/no and the hit rate per
+  confidence bucket, so the 0.9 threshold can be judged.
+- **Not the shadow score**: the confidence is Champion's own, never the #8545 pre-score.

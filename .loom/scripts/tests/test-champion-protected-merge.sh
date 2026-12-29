@@ -186,6 +186,21 @@ assert_eq hold "$out" "a critical change with no established reversal is not adm
 out=$(bash -c 'if protected_merge_admits_critical x 7 2>/dev/null; then echo admit; else echo hold; fi')
 assert_eq hold "$out" "an older prompt without the function holds (the check-loop's elif)"
 
+# A batch pass shares one shell: PR 41's permission increase must not become PR 42's
+# disposition when PR 42's repository lookup fails.
+: >"$STUB_DIR/log"
+out=$(env -u EXPECTED_HEAD STUB_LOG="$STUB_DIR/log" STUB_GRANT_RC=1 \
+    STUB_GRANT_OUT=$'GRANT_WIDENING=1\nGRANT_WIDENING_REASON=x: token:contents: read -> write' \
+    PATH="$STUB_DIR:$PATH" bash -c "$(cat "$SRC")"'
+protected_merge_eval 41 "$0"; printf "%s\n" "$PROTECTED_MERGE_RESULT"
+git() { return 128; }
+if protected_merge_admits_critical package.json 42; then echo admit; else echo hold; fi
+printf "%s|%s|%s" "$PROTECTED_MERGE_RESULT" "$PROTECTED_MERGE_WHY" "$PROTECTED_MERGE_KEY"' "$HEAD")
+assert_eq $'OPERATOR\nhold\nWAIT|repository lookup failed|42@' "$out" \
+    "a failed lookup gives the second PR its own WAIT and reason, not the previous PR's"
+called "forge grant-widening 42" && fail "a failed lookup reads nothing for the PR" \
+    || pass "a failed lookup reads nothing for the PR"
+
 # ---------------------------------------------------------------------------
 # AC3: a previously held PR, driven through the REAL self-release block and the
 # REAL Step 3 block extracted from champion-pr-merge.md, against stubbed forge.
@@ -356,6 +371,9 @@ assert_doc_contains "$CHAMPION_MD" 'kept set, protected-merge `ADMIT` (#16712)' 
 # The kept set still never self-releases on confidence.
 assert_doc_contains "$CHAMPION_MD" "A kept-set PR is never self-released at any confidence" \
     "self-release still never reaches the kept set"
+# champion-reference.md leaves release and re-arm to the hold's state machine.
+assert_doc_contains "$PROMPT_DIR/champion-reference.md" '"The state machine" alone decides' \
+    "champion-reference.md defers critical-file release to the state machine"
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

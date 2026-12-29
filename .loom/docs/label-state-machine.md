@@ -234,7 +234,7 @@ the migration table in `priority-model.md`.
 |---|---|---|
 | Champion (PR merge) | Posts a merge-risk hold (`champion:merge-risk-hold`) because a safety axis is red (the `merge-risk` criterion) | `loom:blocked` (#11861) — `champion-pr-merge.md`, "Hold behavior" |
 | Champion (PR merge) | Posts a critical-file hold (`champion:critical-file-hold`) because the `critical-files` criterion matched a critical-file pattern | `loom:blocked` (#11861) — `champion-critical-file-hold.md` |
-| Champion (issue close) | Holds a merged PR's linked **issue** open because one of its acceptance criteria needs out-of-band verification and no `loom:ac-verified` marker attests it | `loom:operator` (#6883) — `champion-pr-merge.md`, Step 4; per-repo off switch `champion.outOfBandAcGate=false` (#12703, first use: 2AMLogic/loom-ui) |
+| Champion (issue close) | Holds a merged PR's linked **issue** open because one of its acceptance criteria needs out-of-band verification and no `loom:ac-verified` marker attests it | `loom:operator` (#6883), when a person is needed; else `loom:issue` or `loom:triage` (#18044) — `out-of-band-ac-gate.md`; per-repo off switch `champion.outOfBandAcGate=false` (#12703, first use: 2AMLogic/loom-ui) |
 | Champion (promotion) | A proposal's only recurring finding is an open dependency | `loom:blocked` + one park record per blocker (#11860, #11861) — Step 4 `park-record apply --blocked-by` |
 | Curator / Builder / Doctor / Judge | Encounters work that needs a ruling or a human's hands | `loom:operator` (#11795) — "Routing to a human" above |
 | Daemon (the per-head bound, #15967) | A PR's no-change review passes at one head (Judge without a verdict, Doctor without a change) reach `rework.noChangePassesPerHead`; `lease pr release` / `reap` writes the evidence comment and the label | `loom:operator` — `lease-record.md` § "The per-head bound"; lifted by a new head, a CI state change, `backstop-clear` or a human |
@@ -487,14 +487,20 @@ so a second pass finds the episode routed and writes nothing.
 
 ### The out-of-band AC hold on an issue (#6883)
 
-Champion's Step 4 gate applies `loom:operator` to an **issue** whose acceptance
-criteria include a step CI structurally cannot perform, when nothing attests it
-was performed (`champion-pr-merge.md` → "Out-of-Band Acceptance-Criteria Gate").
-A human clears it: by performing the step, posting a comment ending
-`<!-- loom:ac-verified sha=<head> -->` and closing the issue, or by rewording a
-criterion that was never really out-of-band. There is no automated release,
-deliberately: the PR that would re-evaluate it is already merged, and "a human
-must observe something in the world" cannot be discharged by an engine re-read.
+After a merge the daemon holds open an **issue** whose acceptance criteria
+include a step CI structurally cannot perform, when nothing attests it was
+performed. It routes by kind of step (#18044, rule in
+[`out-of-band-ac-gate.md`](out-of-band-ac-gate.md)): a batch or simulation job
+returns to `loom:issue` for that step only, a doubtful match goes to
+`loom:triage`, and `loom:operator` is left for a step a person must do, a route
+that cannot be established, or two worker passes with no evidence.
+
+Whoever performs a step (a Builder on a returned issue, or a human) posts a
+comment ending `<!-- loom:ac-verified sha=<head> -->` and closes the issue; a
+criterion that was never really out-of-band is reworded. The `loom:operator`
+route has no automated release, deliberately: the PR that would re-evaluate it
+is already merged, and "a human must observe something in the world" cannot be
+discharged by an engine re-read.
 
 ### The author gate on promotion (#10827)
 

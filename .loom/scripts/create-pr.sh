@@ -112,7 +112,7 @@
 # Gitea has no GitHub App installation tokens, so it has no equivalent
 # failure mode.
 
-set -euo pipefail
+set -euo pipefail; export LOOM_GH_SANCTIONED_SCRIPT=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=./lib/forge-helpers.sh

@@ -44,6 +44,8 @@ bash -n "$TMP/step3.sh" || { echo "FAIL: Step 3 block is not valid bash"; exit 1
 
 cat > "$TMP/bin/git" <<'S'
 #!/usr/bin/env bash
+# Step 3 refuses to merge when it cannot resolve the repository (#17033).
+[ "$*" = "rev-parse --path-format=absolute --git-common-dir" ] && echo /fixture/.git
 exit 0
 S
 # gh: head read prints $FAKE_HEAD; `pr comment` appends to $TMP/comments;

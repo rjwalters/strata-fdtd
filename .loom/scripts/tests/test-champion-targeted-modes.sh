@@ -66,17 +66,24 @@ bash -n "$TMP/step3.sh" || { echo "FAIL: Step 3 block is not valid bash"; exit 1
 # git: only `rev-parse --path-format=absolute --git-common-dir` answers (it keys the
 # temp dir where the --pr pin file lives, #13200).
 mkdir -p "$TMP/gitdir"
-PIN_DIR="/tmp/loom-champion/$(printf '%s\n' "$TMP/gitdir" | sha256sum | cut -c1-12)"
+PIN_KEY="$(printf '%s\n' "$TMP/gitdir" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-12)"
+# An empty key would aim the cleanup trap at the shared /tmp/loom-champion/.
+[[ "$PIN_KEY" =~ ^[0-9a-f]{12}$ ]] || { echo "FAIL: could not derive the pin key"; exit 1; }
+PIN_DIR="/tmp/loom-champion/$PIN_KEY"
 mkdir -p "$PIN_DIR"; trap 'rm -rf "$TMP" "$PIN_DIR"' EXIT
 cat > "$TMP/bin/git" <<S
 #!/usr/bin/env bash
+[ -n "\${FAKE_GIT_FAIL:-}" ] && { echo "git \$*" >>"$TMP/git-failed"; exit 128; }
 [ "\$*" = "rev-parse --path-format=absolute --git-common-dir" ] && echo "$TMP/gitdir"
 exit 0
 S
 cat > "$TMP/bin/gh" <<S
 #!/usr/bin/env bash
 case "\$*" in
-  "api repos/"*"/pulls/"*) printf '%s' "\${FAKE_PR_JSON:-}" ;;
+  "api --paginate repos/"*"/commits?per_page=100") echo '[]' ;;
+  "api repos/"*"/pulls/"*)
+    [ "\${FAKE_UNREAD_PR:-}" = "\${2##*/}" ] && exit 1
+    printf '%s' "\${FAKE_PR_JSON:-}" ;;
   *"--json headRefOid"*) echo HEAD_READ >> "$TMP/gh-calls"; echo "\${FAKE_HEAD:-1111111111111111111111111111111111111111}" ;;
 esac
 exit 0
@@ -84,6 +91,7 @@ S
 cat > "$TMP/bin/loom-daemon" <<S
 #!/usr/bin/env bash
 case "\$*" in
+  "forge trusted-comments --fetch "*) echo '[]'; exit 0 ;;
   "forge merge-queue step "*) printf '%s\n' "\$*" >> "$TMP/queue-argv"; echo LOOM-MERGE-QUEUE-DIRECT; exit 0 ;;
   "champion-hold classify "*) echo "LOOM-CHAMPION-HOLD state=clear pr=42 detail=-"; exit 0 ;;
 esac
@@ -171,6 +179,48 @@ check "a fresh pin with a recorded pid reads the SHA alone" \
 kill "$LIVE_PID" 2>/dev/null; wait "$LIVE_PID" 2>/dev/null
 rm -f "$PIN_FILE"
 
+echo "--- 1b2. a host with shasum and no sha256sum (macOS without GNU coreutils) ---"
+# A PATH holding only what the blocks call, with shasum as the one SHA-256 tool.
+mkdir -p "$TMP/shasum-only"
+for t in bash cat cut date env find grep head jq mkdir mktemp rm sed tr; do ln -s "$(command -v "$t")" "$TMP/shasum-only/$t"; done
+if command -v shasum >/dev/null 2>&1; then
+  ln -s "$(command -v shasum)" "$TMP/shasum-only/shasum"
+else
+  printf '#!%s\n[ "$1 $2" = "-a 256" ] && exec %s\nexit 1\n' "$(command -v bash)" "$(command -v sha256sum)" > "$TMP/shasum-only/shasum"
+  chmod +x "$TMP/shasum-only/shasum"
+fi
+awk '/^   CHAMPION_GIT_DIR=/{on=1} on{sub(/^   /,""); print} on && /^echo "EVALUATED_SHA=/{exit}' "$TARGETED_MD" | sed 's/pin-pr-N/pin-pr-42/g' > "$TMP/pin-write.sh"
+rm -f "$PIN_FILE"
+out=$( cd "$TMP" && EVALUATED_SHA="$EVAL_SHA" PATH="$TMP/bin:$TMP/shasum-only" bash "$TMP/pin-write.sh" 2>&1 ); rc=$?
+check "shasum only: step 1 writes the pin under the same key" \
+  eval '[[ $rc -eq 0 && "$(cat "$PIN_FILE" 2>/dev/null)" == "$EVAL_SHA "* ]]'
+rm -f "$TMP/merge-argv" "$TMP/queue-argv"
+out=$( cd "$TMP" && env -u EXPECTED_HEAD PATH="$TMP/bin:$TMP/shasum-only" bash "$TMP/step3.sh" 42 2>&1 )
+check "shasum only: Step 3 reads that pin back" \
+  eval '[[ ! -e "$TMP/merge-argv" ]] && has "CHAMPION-PIN-MISSING pr=42: set EXPECTED_HEAD=$EVAL_SHA"'
+rm -f "$PIN_FILE"
+
+echo "--- 1c. a failed repository lookup stops before any state access ---"
+export FAKE_GIT_FAIL=1
+run_step3 "$EVAL_SHA"
+check "Step 3: no repository, no merge and no queue call" \
+  eval '[[ ! -e "$TMP/merge-argv" && ! -e "$TMP/queue-argv" ]] && has "CHAMPION-PIN-UNREADABLE pr=42" && has "CHAMPION-MERGE-OUTCOME pr=42 rc=9"'
+awk '/^   CHAMPION_GIT_DIR=/{on=1} on{sub(/^   /,""); print} on && /^echo "EVALUATED_SHA=/{exit}' "$TARGETED_MD" > "$TMP/pin.sh"
+awk '/^### 0\. PR facts:/{on=1} on&&/^```bash$/{inb=1;next} inb&&/^```$/{exit} inb{print}' "$PR_MERGE_MD" | sed 's/<number>/42/g' > "$TMP/facts.sh"
+# The key an unchecked lookup would derive: the hash of empty input.
+EMPTY_DIR="/tmp/loom-champion/$({ sha256sum 2>/dev/null || shasum -a 256; } </dev/null | cut -c1-12)"
+for b in pin facts; do
+  [[ -s "$TMP/$b.sh" ]] || { echo "FAIL: could not extract the $b block"; exit 1; }
+  bash -n "$TMP/$b.sh" || { echo "FAIL: the $b block is not valid bash"; exit 1; }
+  before="$(ls -A "$EMPTY_DIR" 2>/dev/null)"
+  rm -f "$TMP/git-failed"
+  out=$( cd "$TMP" && PR_NUMBER=42 EVALUATED_SHA="$EVAL_SHA" PATH="$TMP/bin:$PATH" bash "$TMP/$b.sh" 2>&1 ); rc=$?
+  check "$b block: reaches git, exits 1, reports no evaluated SHA, writes nothing" \
+    eval '[[ $rc -eq 1 && -s "$TMP/git-failed" && "$(ls -A "$EMPTY_DIR" 2>/dev/null)" == "$before" ]] && hasnt "EVALUATED_SHA="'
+  [[ $b != facts ]] || check "facts block: names the failed lookup" has "SKIP #42: repository lookup failed"
+done
+unset FAKE_GIT_FAIL
+
 # ---------------------------------------------------------------------------
 echo "--- 2. champion.md routing ---"
 check "champion.md reads \$ARGUMENTS" doc_has "$CHAMPION_MD" '**Arguments**: `$ARGUMENTS`'
@@ -191,12 +241,24 @@ check "every mode ends with one CHAMPION-STEP line" \
 check "an unknown or doubled argument refuses and touches nothing" \
   doc_has "$TARGETED_MD" 'Error: /loom:champion takes --pr N, --issue N or --non-item'
 # --pr N
-check "--pr: writes the pin file only for an eligible PR" doc_has "$TARGETED_MD" '[ -n "$EVALUATED_SHA" ] && printf'
 check "--pr: the pin records the step's agent process (#11902)" doc_has "$TARGETED_MD" '"$EVALUATED_SHA" "$PPID" > "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N"'
 check "--pr: Step 3 must carry the SHA literally (env does not survive tool calls)" \
   doc_has "$TARGETED_MD" 'first line must be `EXPECTED_HEAD=<that SHA, written out literally>`'
 check "--pr: a lost pin is outcome requeued, never merged" doc_has "$TARGETED_MD" '9 (`CHAMPION-PIN-MISSING`): not merged, still approved, no "Merge Failed"'
-check "--pr: the pin file is removed at the end of every step, by a literal command" doc_has "$TARGETED_MD" '`rm -f "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N"`'
+# #17033: the removal is `rm --` behind an existence test, never `rm -f`. The Codex CLI's
+# command review refuses force-style rm, so the first block of a --pr step was rejected on
+# that runtime and approved PRs ended `skipped reason=guard_refused` before any criterion ran.
+PIN_CLEANUP='if [ -e "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" ] || [ -L "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" ]; then rm -- "/tmp/loom-champion/$CHAMPION_KEY/pin-pr-N" || exit 1; fi'
+check "--pr: the pin file is removed at the end of every step, by a literal command" \
+  doc_has "$TARGETED_MD" "\`$PIN_CLEANUP\`"
+check "--pr: the step-1 block clears a stale pin the same way, never with rm -f (#17033)" \
+  doc_has "$TARGETED_MD" "   $PIN_CLEANUP"
+check "--pr: no Champion state file is removed with rm -f, which a runtime's command review refuses (#17033)" \
+  doc_lacks "$TARGETED_MD" 'rm -f "/tmp/loom-champion/'
+check "PR facts: no Champion state file is removed with rm -f (#17033)" \
+  doc_lacks "$PR_MERGE_MD" 'rm -f "/tmp/loom-champion/'
+check "PR merge checks and queue step clean up their temporary files without force (#17033)" \
+  doc_lacks "$PR_MERGE_MD" 'rm -f "$'
 check "batch Step 3 never reads a pin it was not given: the guard is a no-op without a pin file" \
   doc_has "$PR_MERGE_MD" 'if [ -n "$PIN" ] && [ "${EXPECTED_HEAD:-}" != "$PIN" ]; then MERGE_RC=9'
 check "--pr: full criteria, sticky holds, merge-risk axes, health pass" \
@@ -242,7 +304,7 @@ awk '/^## `--pr N`: one merge decision/{on=1} on&&/^ *```bash$/{inb=1;next} inb&
 bash -n "$TMP/step1.sh" || { echo "FAIL: --pr step 1 block is not valid bash"; exit 1; }
 run_step1() { # FAKE_PR_JSON
   out=$( cd "$TMP" && FAKE_PR_JSON="$1" PATH="$TMP/bin:$PATH" bash "$TMP/step1.sh" 2>&1 )
-  rm -f "$PIN_DIR"/pin-pr-*
+  pin_rc=$?
 }
 # HEAD_REPO (a JSON value: the head repo object, or null for a deleted fork)
 # and ASSOC (author_association) default to a same-repo PR by the owner.
@@ -265,8 +327,113 @@ for l in loom:pr loom:review-requested loom:changes-requested loom:sequenced loo
 done
 run_step1 "$(pr_json closed false)"
 check "a closed PR is not a triage" has "TRIAGE=no"
-run_step1 "$(pr_json open false loom:pr)"
-check "a loom:pr PR still takes the merge path, pinned" eval 'has "TRIAGE=no" && has "EVALUATED_SHA=$EVAL_SHA"'
+eligible_pr="$(pr_json open false loom:pr)"
+pin="$PIN_DIR/pin-pr-N"
+run_step1 "$eligible_pr"
+check "a loom:pr PR still takes the merge path, pinned" \
+  eval '[[ "$pin_rc" -eq 0 && $(cat "$pin") == "$EVAL_SHA "* ]] && has "TRIAGE=no" && has "EVALUATED_SHA=$EVAL_SHA"'
+
+echo "--- Pin and facts cleanup before writing (#17033) ---"
+run_step1 "$(pr_json closed false)"
+check "an ineligible PR clears the previous pin and succeeds without a new SHA" \
+  eval '[[ "$pin_rc" -eq 0 && ! -e "$pin" ]] && has "EVALUATED_SHA=none"'
+ln -s "$TMP/missing-pin-target" "$pin"
+run_step1 "$eligible_pr"
+check "the pin replaces a dangling symlink with the evaluated SHA" \
+  eval '[[ "$pin_rc" -eq 0 && -f "$pin" && ! -L "$pin" && ! -e "$TMP/missing-pin-target" && $(cat "$pin") == "$EVAL_SHA "* ]]'
+rm -- "$pin"
+mkdir "$pin"
+run_step1 "$eligible_pr"
+check "failed pin cleanup exits before reporting an evaluated SHA" \
+  eval '[[ "$pin_rc" -eq 1 && -d "$pin" ]] && hasnt "EVALUATED_SHA="'
+rmdir "$pin"
+
+# Allow the redirection to create the file, but make the actual write fail,
+# even when the suite runs as root. Ignoring SIGXFSZ lets printf return an error.
+out=$(cd "$TMP" && trap '' XFSZ && ulimit -f 0 &&
+  FAKE_PR_JSON="$eligible_pr" PATH="$TMP/bin:$PATH" bash "$TMP/step1.sh" 2>&1)
+pin_rc=$?
+check "a failed write to a new pin exits before reporting an evaluated SHA" \
+  eval '[[ "$pin_rc" -ne 0 && ! -s "$pin" ]] && hasnt "EVALUATED_SHA="'
+rm -f "$pin"
+
+rmdir "$PIN_DIR"
+touch "$PIN_DIR"
+run_step1 "$(pr_json closed false)"
+check "failed directory setup stops the step even when no pin write is needed" \
+  eval '[[ "$pin_rc" -ne 0 ]] && hasnt "EVALUATED_SHA="'
+rm -- "$PIN_DIR"
+mkdir "$PIN_DIR"
+
+awk '/^### 0\. PR facts:/{on=1} on&&/^```bash$/{inb=1;next} inb&&/^```$/{exit} inb{print}' "$PR_MERGE_MD" > "$TMP/facts-template"
+sed 's/<number>/42/g' "$TMP/facts-template" > "$TMP/facts-standalone.sh"
+check "single-PR facts caller checks the operation status" \
+  doc_has "$TARGETED_MD" 'read_pr_facts || exit 1'
+check "batch facts caller continues past a failed operation" \
+  doc_has "$PR_MERGE_MD" 'read_pr_facts || continue'
+{
+  sed 's/^read_pr_facts$/read_pr_facts || exit 1/' "$TMP/facts-standalone.sh"
+  echo 'echo "PR facts ready #$PR_NUMBER"'
+} > "$TMP/facts.sh"
+{
+  # The guard requires literal PR numbers in the paths, so render each row
+  # independently inside one shell loop.
+  echo 'for number in 42 43; do'
+  echo '  case "$number" in'
+  for number in 42 43; do
+    echo "    $number)"
+    sed "s/<number>/$number/g; /^read_pr_facts$/d" "$TMP/facts-template"
+    echo '      ;;'
+  done
+  echo '  esac'
+  echo '  read_pr_facts || continue'
+  echo '  echo "PR facts ready #$PR_NUMBER"'
+  echo 'done'
+} > "$TMP/facts-batch.sh"
+for script in "$TMP/facts-standalone.sh" "$TMP/facts.sh" "$TMP/facts-batch.sh"; do
+  bash -n "$script" || { echo "FAIL: PR facts block is not valid bash"; exit 1; }
+done
+run_facts() { # script [unread PR number]
+  out=$(cd "$TMP" && FAKE_PR_JSON="$eligible_pr" FAKE_UNREAD_PR="${2:-}" PATH="$TMP/bin:$PATH" bash "$1" 2>&1)
+  facts_rc=$?
+}
+facts="$PIN_DIR/facts-pr-42.json"
+second_facts="$PIN_DIR/facts-pr-43.json"
+ln -s "$TMP/missing-facts-target" "$facts"
+run_facts "$TMP/facts.sh"
+check "the facts write replaces a dangling symlink with the current PR facts" \
+  eval '[[ "$facts_rc" -eq 0 && -f "$facts" && ! -L "$facts" && ! -e "$TMP/missing-facts-target" ]] &&
+        has "PR facts ready #42" &&
+        jq -e --arg sha "$EVAL_SHA" ".headRefOid == \$sha" "$facts" >/dev/null'
+rm -- "$facts"
+mkdir "$facts"
+run_facts "$TMP/facts.sh"
+check "failed facts cleanup stops the single-PR caller before using facts" \
+  eval '[[ "$facts_rc" -eq 1 && -d "$facts" ]] && has "stale PR facts could not be removed" && hasnt "PR facts ready"'
+run_facts "$TMP/facts-batch.sh"
+check "failed facts cleanup skips only the affected batch row and visits the healthy row" \
+  eval '[[ "$facts_rc" -eq 0 && -d "$facts" ]] &&
+        has "SKIP #42: stale PR facts could not be removed" && hasnt "PR facts ready #42" &&
+        has "PR facts ready #43" &&
+        jq -e --arg sha "$EVAL_SHA" ".headRefOid == \$sha" "$second_facts" >/dev/null'
+rmdir "$facts"
+rm -- "$second_facts"
+
+printf 'stale\n' > "$facts"
+run_facts "$TMP/facts-standalone.sh" 42
+check "a failed forge read returns nonzero from the standalone facts operation" \
+  eval '[[ "$facts_rc" -eq 1 && ! -e "$facts" ]] && has "SKIP #42: PR facts unread"'
+printf 'stale\n' > "$facts"
+run_facts "$TMP/facts.sh" 42
+check "a failed forge read stops the single-PR caller before using facts" \
+  eval '[[ "$facts_rc" -eq 1 && ! -e "$facts" ]] && has "SKIP #42: PR facts unread" && hasnt "PR facts ready"'
+printf 'stale\n' > "$facts"
+run_facts "$TMP/facts-batch.sh" 42
+check "a failed forge read skips only the affected batch row and visits the healthy row" \
+  eval '[[ "$facts_rc" -eq 0 && ! -e "$facts" ]] &&
+        has "SKIP #42: PR facts unread" && hasnt "PR facts ready #42" &&
+        has "PR facts ready #43" &&
+        jq -e --arg sha "$EVAL_SHA" ".headRefOid == \$sha" "$second_facts" >/dev/null'
 
 run_step1 "$(pr_json open false)"
 check "a same-repo PR by the owner is not an untrusted fork" has "UNTRUSTED_FORK=no"

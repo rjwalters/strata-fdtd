@@ -566,6 +566,8 @@ assert_project_scope "a direct generic launch prefers LOOM_WORKSPACE to the call
 
 # The real worker selects a fixture pool key. The CLI's home is isolated,
 # while the machine defaults and default peak store live in the caller's home.
+# The home is made under the step's own TMPDIR, which replaces the caller's
+# (#18035).
 AGY_WS="$T/agy-ws"
 CALLER_HOME="$T/caller-home"
 MACHINE_CONFIG="$CALLER_HOME/.local/share/loom/config/defaults.json"
@@ -593,7 +595,7 @@ for memory_max in 192 auto; do
         SYSTEMD_RUN_LOG="$SYSTEMD_RUN_LOG" LOOM_SYSTEMD_FORCE=1 LOOM_SWEEP_NICE=0 \
         "$LOOM_DAEMON_SELF_BIN" spawn-worker -- -p hi 2>&1)" \
             && [[ "$(last_call)" == *"-p MemoryMax=${expected_mb}M "*"-- agy "* \
-            && "$OUT" == *"agy home=<$T/agy-homes/loom-agy-"* ]]; then
+            && "$OUT" == *"agy home=</tmp/loom-st/"*"/loom-agy-"* ]]; then
         ok "Antigravity keeps its isolated home and applies ${expected_mb} MiB from the caller's home (mode $memory_max)"
     else bad "Antigravity mode $memory_max: $(last_call) / $OUT"; fi
 done

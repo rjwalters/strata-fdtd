@@ -2017,6 +2017,16 @@ There is **no toggle**: those per-command forms are the way out. It is not a mem
 
 **Where it lives.** The logic is `loom-daemon command-analysis disk-wide-find --command <cmd>` on the shared command lexer (`loom-daemon/src/role_tool_policy/command_match_find.rs`), so `sudo`, `timeout`, `bash -c`, `eval` and `$( … )` are seen through. It is not in `guard-destructive-generic.sh`, whose [read-only fast path](#read-only-fast-path-guard-toggle-guardsreadonlyfastpath--loom_guard_readonly_fastpath) admits a plain `find` before any deny rule. `guard-loom-workflow.sh` is Loom-owned, so the rule also applies where the Repo Skills guard is the generic engine, and it stays when `loom-guard` replaces the bash guard (#17177). A `loom-daemon` without the verb leaves the rule inert.
 
+### `gh` Worker & Shim Bypass Deny (`loom:gh-worker-bypass`, #18048)
+
+`guard-loom-workflow.sh` **denies** Bash commands that bypass Loom's `agent_gh` front (`loom-daemon/src/agent_gh/`) and Cloudflare Workers (`github-proxy` / `github-write`) or extract raw tokens for direct `curl` / `urllib` calls against `api.github.com`:
+
+- **Direct binary paths**: `/usr/bin/gh`, `/usr/local/bin/gh`, `/opt/homebrew/bin/gh`, `command -p gh`
+- **Shim opt-out**: `LOOM_GH_SHIM=0`
+- **Raw token extraction**: `gh auth token`, `gh auth status --show-token`, `gh auth status -t` (`-at`, `-ta`)
+
+The check scans the hook's masked command buffer (`GH_PR_MERGE_SCAN_TEXT`), so commit messages, PR/issue bodies, search strings, and `grep`/`echo` narration mentioning those phrases never trip it, while live invocations (`bash -c`, `eval`, `$( … )`, piped commands) are denied with guidance to use plain `gh`, `loom-daemon forge …`, or `./.loom/scripts/{create-issue,create-pr,post-comment,merge-pr}.sh` (and to defer on `EX_TEMPFAIL` exit 75 rather than extracting a token). `LOOM_GH_UNSAFE=1` is the operator-only break-glass override, matching `agent_gh::guard`.
+
 ### Workspace Registry Guard (`guards.workspaceRegistry` / `LOOM_GUARD_WORKSPACE_REGISTRY`)
 
 `guard-loom-workflow.sh` (issue #4326) ASKS for confirmation before a `loom-daemon workspace add|remove|set-weight` command runs — these mutate the machine-level workspace registry (Issue #3926), normally the operator's **real** `~/.loom/workspaces.json`, a file shared across every repo and session on the host. The hazard it backstops: an ad-hoc verification step (a builder/auditor sweep exercising registry behavior) that calls the real CLI directly leaves dangling or incorrect entries in the operator's actual registry. Issue #4326 found exactly this — a leaked `/private/tmp/mig-test` entry sat at explicit dispatch priority `3`, ahead of every real managed repo, for most of a day, because the scratch directory was deleted without a matching `workspace remove`. `loom-daemon workspace list` is read-only and is **never** matched by this guard.

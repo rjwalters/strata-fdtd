@@ -86,7 +86,8 @@ read_ci_checks() {
     err_file=$(mktemp)
     out=$(gh pr checks "$number" --json bucket,name 2>"$err_file")
     rc=$?
-    err=$(cat "$err_file"); rm -f "$err_file"
+    err=$(cat "$err_file")
+    if [ -f "$err_file" ]; then rm -- "$err_file"; fi
 
     if [ -n "$out" ] && [ "$(printf '%s\n' "$out" | jq 'length')" != "0" ]; then
       CHECKS="$out"; NO_CHECKS="false"

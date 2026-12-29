@@ -324,7 +324,7 @@ if ! printf '%s\n' "$VERIFY_JSON" | jq -e '.labels[] | select(.name=="loom:issue
   exit 13
 fi
 
-gh issue comment "$ISSUE" --repo "$WRITE_REPO" --body "<!-- champion:promotion-landed-completed -->
+LOOM_GH_SANCTIONED_SCRIPT=1 gh issue comment "$ISSUE" --repo "$WRITE_REPO" --body "<!-- champion:promotion-landed-completed -->
 **Champion: Promotion completed — reconciled a missing label write**
 
 This issue carried a \`Champion Review: APPROVED\` verdict comment, but \`loom:issue\` had never been applied — the label write that was supposed to accompany that verdict silently did not land (#6862). This reconciliation pass applied \`loom:issue\` and confirmed it is present via a read-back.

@@ -295,7 +295,7 @@ git push origin HEAD:$child_branch
 ---
 *Posted once per parent tip by rebase-stacked-children.sh (#9808)*
 $marker"
-        gh pr comment "$child_pr" --repo "$REPO_NWO" --body "$comment" >/dev/null 2>&1 || warn "Could not post the conflict comment on PR #$child_pr"
+        LOOM_GH_SANCTIONED_SCRIPT=1 gh pr comment "$child_pr" --repo "$REPO_NWO" --body "$comment" >/dev/null 2>&1 || warn "Could not post the conflict comment on PR #$child_pr"
         return 0
     fi
 
@@ -418,7 +418,7 @@ Parent branch \`$parent_branch\` advanced (amended/pushed) after this child bran
 
 ---
 *Deferred by rebase-stacked-children.sh (#3747) at $ts*"
-        if ! run gh pr comment "$child_pr" --repo "$REPO_NWO" --body "$comment"; then
+        if ! LOOM_GH_SANCTIONED_SCRIPT=1 run gh pr comment "$child_pr" --repo "$REPO_NWO" --body "$comment"; then
             warn "Could not post deferred-rebase comment on PR #$child_pr"
         fi
         return 0

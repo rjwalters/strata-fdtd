@@ -641,3 +641,24 @@ When a criterion calls for a real browser, external payload, credentialed endpoi
 If the live resource is unavailable, leave that criterion unchecked. In the Test Plan or Acceptance Criteria Verification, describe the missing resource, the scope of offline coverage, and the exact live check still due. Link the tracking issue for the live run, filing one if necessary.
 
 A named live criterion remains open until a trusted author posts the observations and the `<!-- loom:ac-verified sha=<head> -->` marker. Stamp only a check you performed. See the Out-of-Band Acceptance-Criteria Gate in `champion-pr-merge.md`.
+
+### Step-only pass on a merged issue (#18044)
+
+A daemon comment opening `<!-- loom:ac-route ... -->` means the PR merged and
+the quoted criteria are still unmet. Do not stop because the PR is merged, and
+do not rebuild it or open a PR for it.
+
+1. Perform only the quoted criteria, on the current default branch. No issue
+   branch is needed, and `worktree.sh` refuses a merged one (#8280): use
+   `git worktree add --detach .loom/worktrees/ac-step-<N> origin/<default>` and
+   remove it afterwards.
+2. Comment on the issue with what you ran and observed, ending
+   `<!-- loom:ac-verified sha=<merged head> -->`.
+3. Run `./.loom/scripts/classify-ac-verification.sh --issue <N> --pr <PR>`. Only
+   on exit `11`: `gh issue close <N> --reason completed`, then remove
+   `loom:building`.
+
+If the step was not performed, post no marker: comment why and release the claim
+to `loom:issue`, or to `loom:operator` if it needs a person. Two passes without
+evidence end in `loom:operator`. If the step shows the code is wrong, fix it
+through the normal PR flow.
