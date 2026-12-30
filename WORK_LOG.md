@@ -1,7 +1,11 @@
 # Work Log
 
+## Entries
+
 ### 2026-12-29
 
+- **PR #162**: feat(em): total-field/scattered-field plane wave, checked on a cylinder
+- **Issue #160** (closed): Add a total-field/scattered-field plane wave and check scattering from a cylinder
 - **PR #165**: chore(loom): resync installed Loom to v0.20.203
 - **PR #163**: feat(em): compiled kernels for the electromagnetic solver
 - **PR #132**: chore: refresh lockfiles and require Python 3.11
