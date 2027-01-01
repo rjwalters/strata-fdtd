@@ -1974,8 +1974,8 @@ workspace's default branch (never the working tree) and classifies it:
 
 | State | Meaning | What the pass does |
 |---|---|---|
-| `W0` | the installed files equal this daemon's payload | nothing |
-| `W1` | compatible, but the files differ | tries the claim |
+| `W0` | nothing is owed: the installed files equal this daemon's payload, and the recorded `requires_daemon` covers the payload's | nothing |
+| `W1` | compatible, and a write is owed: the files differ, or only `requires_daemon` is below the payload's | tries the claim |
 | `W3` | too old for this daemon or the floor, and the files differ | as `W1`, first. Dispatch is held only if nothing vouches for the files (see "Dispatch holds") |
 | `W4` | the installed files need a newer daemon, or record a version that cannot be ordered | reports only |
 | `repo-ahead` | installed by a newer daemon, and still compatible with this one | reports only |
@@ -1994,10 +1994,32 @@ workspace's default branch (never the working tree) and classifies it:
   over it either way; `install.sh --link` repairs it. Its marker holds no
   dispatch; a checkout whose links dangle on this host is still held
   `link-root-missing` (#16408, see "Dispatch holds").
-- **An empty payload diff is `W0`, whatever the stamp says.** A resync that
-  changes no installed file writes nothing, so a daemon-only release makes no
-  claim and no commit, and a stamp that is old or lacks `requires_daemon` over
-  matching files is left alone.
+- **Matching files and a sufficient floor are `W0` once any pending resync
+  is complete.** A daemon-only release makes no claim or commit for that
+  workspace. An old `loom_version` over matching files stays in place.
+- **The floor travels with the files (#17974).** The one field a resync
+  writes over matching files is `requires_daemon`. Installed files that equal
+  the payload need exactly the payload's
+  [`REQUIRES_DAEMON`](release-cadence.md#compatibility-contract-10716),
+  whoever wrote the stamp: a workspace copied together with a stale floor, or
+  stamped by a resync that predates the contract (no `requires_daemon` at
+  all), is otherwise `W0` for good while a daemon between the recorded floor
+  and the payload's can clear the compatibility check and be dispatched into
+  files it cannot run, a possible cause of #17966. When no installed file
+  differs, no payload tree is held and the recorded floor is absent or below the
+  payload's, the workspace is `W1` and the pass makes one metadata-only
+  commit: `requires_daemon` is raised to the payload's, no installed file is
+  touched, and any retired manifest entries are pruned in the same commit.
+  The version stamp advances only when completing an interrupted resync.
+  The next pass finds nothing owed. A floor above the payload's is the
+  repo's own claim and stays. Check mode names the repair and writes
+  nothing. The repair is never a hold on this host, whose payload the files
+  already are; it holds daemons *below* the floor. The one gap: a repo whose
+  ignore rules exclude a payload file that differs from the payload has a
+  non-empty diff and no floor repair until that file matches again. Where the
+  default branch refuses a direct push, the repair is proposed from
+  `chore/loom-resync-v<version>-floor`, so a branch left behind by a squash
+  merge never blocks that version's file resync.
 - **Never a downgrade.** `W4` and `repo-ahead` are never claimed or written.
   `W4` holds dispatch and asks for a host roll; `repo-ahead` does neither,
   except that an interrupted resync to a newer release is held (and asks for
@@ -2041,6 +2063,7 @@ cannot work with this daemon. The checkout copy is
 | installed by a newer daemon, `requires_daemon` at or below this one (`repo-ahead`) | not held | | no |
 | a linked consumer (metadata `"mode": "linked"`, #16392): its files are the host's, not this payload's, and no resync of this daemon's would ever clear a hold on it. Its links are judged first (`link-root-missing`, above) | not held by its metadata, layout intact or not | | no |
 | compatible, or a resync owed (no `requires_daemon`) | not held | | no |
+| files equal to the payload and `requires_daemon` below it (`W1`, the floor repair of #17974 is owed) | not held: this daemon runs these files; the floor it raises holds daemons below it | | no |
 | could not be read this pass | the previous verdict stands | | as before |
 
 - **`maintain-only` is the operator's hold (#11186).** A workspace whose
@@ -2285,7 +2308,11 @@ The record is the default branch itself: the last 300 commits are searched for
 `Loom-Resync-Version`. A workspace that is stale again at a version it was
 already resynced to is left alone, reported as `resync-loop`, and alerted once.
 The next release resyncs it. There is no wait between resyncs to different
-versions: a host never installs a version older than the repo's.
+versions: a host never installs a version older than the repo's. The floor
+repair (#17974) is bound the same way, once per version: its commit carries
+`Loom-Resync-Floor` as well, a stamp put back by hand is not repaired again
+at that version, and the version's file resync is still made after it, since
+the floor commit installed no file.
 
 | Outcome | Result |
 |---|---|
@@ -2313,7 +2340,10 @@ does that.
 One table in the daemon (`loom-daemon/src/init/payload/surfaces.rs`) names every
 surface. All of them are diffed against the default branch together, so a
 release that changes none of them makes no claim and no commit in any repo, and
-a second resync at the same release writes nothing.
+a second resync at the same release writes nothing. The one exception is the
+recorded floor (#17974, under "Workspace resync"): a workspace whose
+`requires_daemon` is below what those unchanged files need gets one
+metadata-only commit, and nothing more at that release.
 
 | Surface | Rule |
 |---|---|
@@ -5673,7 +5703,7 @@ repository is now the parallelism boundary:
   next admission after `eventTriggers.maxQuietSecs` (default 24 hours) has
   elapsed since its last successful pass for that repository. This lets
   Champion check rollout markers on closed issues and Guide inspect stack
-  roots and maintain living documents when the label queues are empty.
+  roots and backlog holds when the label queues are empty.
   With event triggers enabled, Guide's existing backlog-change trigger and
   quiet ceiling decide its full passes. Hermit and Architect keep their idle
   trigger.
@@ -6192,14 +6222,18 @@ The shell pattern tables were deleted; the Rust suite and
 start another *simultaneous* session right now). This is a **capacity** signal,
 not quota exhaustion, so `classify-error.sh` classifies it distinctly as
 `SESSION_LIMIT` (checked *before* `TOKEN_EXHAUSTED` so the "session limit" wording
-is not swallowed by the exhaustion regex). `claude-wrapper.sh` responds by
-re-selecting a **different** account and retrying **without** appending the
-current token to `.bad_tokens` — a capacity fault must never poison the healthy
-pool. Re-selection advances the rotation cursor so a healthy sibling is preferred,
-which backs off stacking for the saturated account; a bounded
-`LOOM_MAX_SESSION_LIMIT_RETRIES` (default 10) guards a fully-saturated pool from
-spinning, after which it falls through to normal transient backoff (still without
-marking the token bad).
+is not swallowed by the exhaustion regex). A capacity fault never adds a
+token to `.bad_tokens`. If any Claude seat is registered, `claude-wrapper.sh`
+returns the fault to the host even for accounts running outside a seat.
+The host rotates unpinned dispatches with the pool cursor so it can choose
+a sibling in the same epoch. Resume pins still require the named account.
+
+On other hosts, `claude-wrapper.sh` selects a different account and retries.
+Each launch tries unvisited eligible accounts before revisiting a sibling.
+This also applies when the active window is disabled. The egress proxy keeps
+this history on the host. After `LOOM_MAX_SESSION_LIMIT_RETRIES` retries
+(default 10), the wrapper returns to normal transient backoff without marking
+the token bad.
 
 **Per-model limit handling + one retry verdict (#4501).** The CLI also emits a
 **per-model** ceiling — `You've reached your Fable 5 limit. Run /usage-credits to
@@ -9937,12 +9971,15 @@ the reaping and cleaning passes and the read path above.
   and a `304`-served body are discovery; none of them is the last word
   before data is destroyed (ADR-0021: a read that gates an action never
   comes from a held cache, and the store is writable by any process of the
-  same uid). Immediately before a quarantine or a removal the pass makes ONE
+  same uid). Immediately before a quarantine or a removal the pass makes an
   unconditional read (no `If-None-Match`, nothing read from or written to the
   store) of the numbered item the decision rested on: the issue for an
   `issue-<N>` worktree or branch (`hygiene.confirm_issue` in the ledger), the
   PR for a `pr-<N>` worktree (`hygiene.confirm_pr`; status and head SHA must
-  both match). If the answer differs from what the pass held, or is unknown
+  both match). Before removing a registered finished-PR checkout on a
+  branch, the scheduled pass also reads the branch listing to verify the PR
+  head and check for open PRs. On the no-PR issue route it confirms that
+  the branch still has no PR. If the answer differs from what the pass held, or is unknown
   or gone (a transferred or missing item included), the worktree is kept,
   `hygiene.confirm_downgrade` is bumped, a `warn` line names both answers,
   and what was held is forgotten; a contradicted merged entry is deleted.
@@ -9971,7 +10008,7 @@ the reaping and cleaning passes and the read path above.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LOOM_HYGIENE_MEMO` | on | `0` restores the pre-PR2 behaviour: nothing is held for the pass except the reaper's `pr-<N>` probe (which predates this), no merged entry is read or written, no confirm read is made, and `clean`'s issue-keyed probes go back to `gh issue view` / `gh pr list`. Read at the start of each pass. |
+| `LOOM_HYGIENE_MEMO` | on | `0` disables discovery reuse except for the reaper's per-pass numbered PR probe, and disables the persisted merge cache. Scheduled finished-PR removals and registered no-PR issue removals still require fresh evidence. Interactive `clean` reverts to its earlier reads. Read at the start of each pass. |
 
 ### Merged-PR worktree reaper (#4876)
 
@@ -9993,35 +10030,25 @@ daemon-side covered the gap. Observed on 2026-08-01: **44** stale worktrees on
 `loom-worker-1` (54G under `.loom/`, disk at 81%) and 35 on studio — 16 on each
 were merged-PR worktrees eligible for removal.
 
-**What it does.** On a cadence (default 15 minutes) the daemon walks every
-registered workspace, enumerates `issue-<N>` directories under that repo's
-worktree root, and removes the ones whose issue is closed and whose PR merged
-outside the grace period. The decision comes from *forge state*, not from
-observing a merge event, so it does not matter which host merged or whether any
-merge script ran.
+**Finished PRs.** Every 15 minutes by default, the daemon checks managed
+`issue-<N>` and `pr-<N>` worktrees under each registered workspace's resolved
+worktree root. An issue worktree needs a closed backing issue and a matching
+PR on its issue branch. A review worktree names its PR directly and can have
+a detached HEAD. A merge becomes eligible after the configured grace period
+(default 600 seconds). A PR closed without merge must be closed for over
+30 days and its checked-out commit must be reachable from a remote-tracking
+ref. This includes a detached commit. File modification times cannot establish
+either grace period.
 
-**It can only ever remove a subset of `clean --safe`.** The gate chain is
-`worktree_ops::clean::classify_worktree` — the same function the interactive
-`loom-daemon clean` CLI uses, so there is no second copy to drift. The reaper
-runs it with `safe: true, force: false`, which preserves a worktree on any of:
-a live spawn-loop task or claim-lock, a `.loom-in-use` marker, a process whose
-cwd is inside it, an editable pip install pointing into it, an open issue, an
-open/absent PR, an unreadable forge probe, a merge still inside the grace
-period, or any uncommitted change. It adds **one gate the CLI does not have**:
-the `.loom-managed` sentinel is *required*. An unattended remover has nobody at
-the keyboard to say no, so a user-provisioned worktree is never touched.
-
-**A closed-without-merge PR's worktree eventually reclaims too (#6418).**
-Unlike a merged PR, `main` never holds a closed-without-merge branch's
-commits, so this case is gated by two conditions layered on top of the
-grace-period check: its own 30-day grace period since the PR **closed**
-(`CLOSED_NO_MERGE_GRACE_PERIOD_SECS`, deliberately much longer than the
-10-minute merged-PR default — not currently configurable), and proof that
-every commit on the branch is reachable from some remote ref (`git rev-list
---count <branch> --not --remotes` returning `0`) — the same check `clean
---safe`'s stale-branch pass (#5737) already uses. Either gate failing (no
-resolvable close timestamp, or an unpushed/partially-pushed branch) keeps the
-worktree indefinitely, same as before this issue.
+The scheduled pass requires the managed sentinel and honors live claims,
+processes and editable installs. Before removing a registered checkout it
+refreshes the forge evidence and checks the local HEAD against the PR head.
+A branch with a newer open PR, a changed head, an unverifiable read,
+tracked edits or non-ignored untracked files keeps the tree in place. Git
+removes an eligible finished-PR tree without force, including ignored run
+output. After Git succeeds, the reaper can delete an unheld branch at the
+verified tip. Integration branches are preserved. The pass log lists the
+preserved worktrees. Its debug lines give the reason for each skip.
 
 **REST, not GraphQL.** The forge probes use `gh api repos/{owner}/{repo}/...`
 rather than `gh issue view` / `gh pr list`. GraphQL quota exhaustion under
@@ -10844,7 +10871,7 @@ re-walk `.loom/claude-config/*/tmp` every 60 seconds.
 | `LOOM_SCRATCH_RECLAIM_CLONE_MAX_AGE_HOURS` | `autonomous.worktreeReaper.scratchReclaim.cloneMaxAgeHours` | env > config > default | `168` (7 days); `0` = off |
 | `LOOM_SCRATCH_RECLAIM_CLONE_REMOVE_AFTER_HOURS` | `autonomous.worktreeReaper.scratchReclaim.cloneRemoveAfterHours` | env > config > default | `720` (30 days); `0` = off |
 | `LOOM_SCRATCH_RECLAIM_MIN_INTERVAL_SECS` | `autonomous.worktreeReaper.scratchReclaim.minIntervalSecs` | env > config > default | `1800` (30 min) |
-| `LOOM_SCRATCH_RECLAIM_DRY_RUN` | `autonomous.worktreeReaper.scratchReclaim.dryRun` | env > config > default | `true` (preview for per-ticket scratch roots) |
+| `LOOM_SCRATCH_RECLAIM_DRY_RUN` | `autonomous.worktreeReaper.scratchReclaim.dryRun` | env > config > default; explicit config `true` always previews session scratch | `true` (preview for ticket and session scratch roots) |
 | `LOOM_SCRATCH_RECLAIM_MAINTENANCE_WINDOW_SECS` | `autonomous.worktreeReaper.scratchReclaim.maintenanceWindowSecs` | env > config > off | `0` (off); at most the seat verb's own 600 s exec budget |
 | `LOOM_SCRATCH_RECLAIM_MAINTENANCE_MIN_INTERVAL_SECS` | `autonomous.worktreeReaper.scratchReclaim.maintenanceMinIntervalSecs` | env > config > pass cooldown | `minIntervalSecs` (`1800`, 30 min) |
 | `LOOM_SCRATCH_RECLAIM_SEAT_WALK_INTERVAL_SECS` | `autonomous.worktreeReaper.scratchReclaim.seatWalkIntervalSecs` | env > config > default; floored at `minIntervalSecs`, capped at `604800` (7 days) | `21600` (6 h) |
@@ -10989,6 +11016,11 @@ the scan runs. The eager report shows the pending scan. The worker publishes
 each eligible-root event and logs a summary when the scan finishes.
 
 See `loom-daemon/src/scratch_root_reaper.rs`.
+
+The host worker also scans marked session directories under the default
+`~/.cache/loom/session-scratch` or a configured scratch root. See
+[session scratch cleanup](guard-hooks.md#session-owned-scratch-directories-8460)
+for the shared-root policy, eligibility checks and preview event.
 
 #### Aborted-fetch `.git/objects` temp-file reclaim (#10995)
 

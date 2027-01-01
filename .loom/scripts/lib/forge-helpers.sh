@@ -409,6 +409,11 @@ forge_merge_pr() {
   local nwo="$1" pr_number="$2"
   # #9548: refuse (and name the vetted repo) unless this installation may write there.
   local expected_head_sha="${3:-}" merge_method="${4:-merge}"; nwo="$(loom_write_repo "$nwo")" || return 1
+  # #18111: merge.treeChecks must pass again before a credential retry's PUT.
+  local _LOOM_PERM_RETRY_GUARD=""
+  if [[ -n "${LOOM_MERGE_RETRY_GUARD:-}" ]]; then
+    _LOOM_PERM_RETRY_GUARD="$LOOM_MERGE_RETRY_GUARD --head-sha $(printf '%q' "$expected_head_sha")"
+  fi
 
   if [[ "$FORGE_TYPE" == "gitea" ]]; then
     forge_split_nwo "$nwo"
@@ -1301,6 +1306,64 @@ _forge_cmd_attempt() {
 # Stdout: the wrapped call's stdout.
 # Returns the last attempt's exit code; stderr carries the last attempt's error
 # text so an outer rate-limit/head-mismatch check still sees what it said.
+# A caller whose write was gated on something that can go stale sets
+# _LOOM_PERM_RETRY_GUARD (#18111): that command must pass immediately before
+# every repeat, or the ladder stops without sending it.
+_forge_cmd_retry() {
+  if [[ -n "${_LOOM_PERM_RETRY_GUARD:-}" ]]; then
+    # The guard is its own operation: it must not inherit the write's booking.
+    if ! (unset LOOM_GH_BOOKED LOOM_GH_SANCTIONED_SCRIPT; eval "$_LOOM_PERM_RETRY_GUARD") >/dev/null 2>&1 </dev/null; then
+      # The merge loop's moved-base wording: it holds (exit 5) on every executor.
+      echo "Base branch was modified or could not be re-verified; credential retry not sent." >"$3"
+      : >"$4"
+      return 1
+    fi
+  fi
+  _forge_cmd_attempt "$@"
+}
+
+# Read the settings once and emit only the config that tree-checks consumes.
+# Empty output means checks are unset or empty. A bad read fails closed.
+_forge_tree_checks_config() {
+  jq -cs '
+    if length == 1 then .[0] else error("expected one config document") end
+    | .merge
+    | select(.treeChecks != null and .treeChecks != [])
+    | {merge: {treeChecks, treeChecksTimeoutSecs}}
+  ' "$1"
+}
+
+# _forge_tree_checks_retry_guard CONFIG SNAPSHOT NWO PR BASE_REF CMD...
+# Check the captured settings, then verify they are still live and read the PR
+# last so a base advance or retarget during the checks holds the retry (#18111).
+# fd 9 is merge-pr.sh's stderr, even when the executor captures helper output.
+_forge_tree_checks_retry_guard() {
+  local config="$1" snapshot="$2" nwo="$3" pr="$4" base_ref="$5"
+  local result receipt verdict base_sha live_config pr_json
+  shift 5
+  { true >&9; } 2>/dev/null || exec 9>/dev/null
+  if ! result="$("$@" --report-base-sha <<<"$snapshot" 2>&9)"; then
+    [[ -z "$result" ]] || printf '%s\n' "$result" >&9
+    return 1
+  fi
+  [[ "$result" == *$'\n'* ]] || return 1
+  receipt="${result%%$'\n'*}"
+  verdict="${result#*$'\n'}"
+  [[ "$receipt" =~ ^LOOM-TREE-CHECKS-BASE\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  base_sha="${BASH_REMATCH[1]}"
+  case "$verdict" in
+    LOOM-TREE-CHECKS-CLEAN) ;;
+    LOOM-TREE-CHECKS-BYPASSED*) printf 'WARNING: credential retry: %s\n' "$verdict" >&9 ;;
+    *) return 1 ;;
+  esac
+  live_config="$(_forge_tree_checks_config "$config")" || return 1
+  [[ -n "$snapshot" && "$live_config" == "$snapshot" ]] || return 1
+  pr_json="$(forge_get_pr_nocache "$nwo" "$pr" "${GH:-gh}")" || return 1
+  # Slurp: jq 1.6 `-e` exits 0 on an empty read; require exactly one document.
+  jq -es --arg ref "$base_ref" --arg sha "$base_sha" \
+    'length == 1 and (.[0] | .base.ref == $ref and .base.sha == $sha)' <<<"$pr_json" >/dev/null
+}
+
 forge_cmd_perm_safe() {
   local out_file err_file rc=0
   out_file=$(mktemp)
@@ -1316,7 +1379,7 @@ forge_cmd_perm_safe() {
     if token=$(_forge_gh_app_fresh_token "$nwo"); then
       echo "forge: 403 'not accessible by integration' — retrying with a freshly minted installation token (#6074)" >&2
       rc=0
-      _forge_cmd_attempt app-token "$token" "$out_file" "$err_file" "$@" || rc=$?
+      _forge_cmd_retry app-token "$token" "$out_file" "$err_file" "$@" || rc=$?
     fi
 
     # Rung 3: a personal token. Only worth trying when it is actually a
@@ -1326,11 +1389,11 @@ forge_cmd_perm_safe() {
       if [[ -n "${LOOM_PERSONAL_GH_TOKEN:-}" ]]; then
         echo "forge: still 403 after a fresh mint — falling back to LOOM_PERSONAL_GH_TOKEN (#6074)" >&2
         rc=0
-        _forge_cmd_attempt personal-token "$LOOM_PERSONAL_GH_TOKEN" "$out_file" "$err_file" "$@" || rc=$?
+        _forge_cmd_retry personal-token "$LOOM_PERSONAL_GH_TOKEN" "$out_file" "$err_file" "$@" || rc=$?
       elif [[ -n "${GH_CONFIG_DIR:-}${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]]; then
         echo "forge: still 403 after a fresh mint — falling back to the ambient personal gh credential (#6074)" >&2
         rc=0
-        _forge_cmd_attempt personal-ambient "" "$out_file" "$err_file" "$@" || rc=$?
+        _forge_cmd_retry personal-ambient "" "$out_file" "$err_file" "$@" || rc=$?
       fi
     fi
   fi

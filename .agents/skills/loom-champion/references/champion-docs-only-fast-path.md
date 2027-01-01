@@ -223,7 +223,7 @@ docs_only_fast_path_plan_check() {
     if [ -f "$guide" ]; then
       grep -Fq 'WORK_PLAN check' "$guide" 2>/dev/null || grep_status=$?
       if [ "$grep_status" -eq 1 ]; then
-        echo "NOT ELIGIBLE: installed Guide (.loom/roles/guide.md) lacks the #14204 receipt emitter — resync installed surfaces with ./.loom/scripts/resync-installed.sh; do NOT hand-type the receipt (#15220)"
+        echo "NOT ELIGIBLE: installed Guide (.loom/roles/guide.md) has no WORK_PLAN receipt emitter (retired in #18124), so a changed plan-body region takes the full review; do NOT hand-type the receipt (#15220)"
         return 0
       fi
     fi

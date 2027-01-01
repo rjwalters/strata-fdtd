@@ -1630,6 +1630,7 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `daemon.exit` | observability/daemon_exit.rs | daemon | logs |  |
 | `daemon.run_state_request` | observability/run_state_request.rs | daemon | logs |  |
 | `scope.memory` | observability/ops/scope_memory.rs | daemon | logs |  |
+| `scope.orphans` | observability/collector.rs | daemon | logs | [Listed orphan scopes](telemetry-schema.md#scopeorphans) on each measured host census, including empty lists. |
 | `host.status` | observability/collector.rs | daemon | metrics (gauges) |  |
 | `checkout.freshness` | fleet_sync/checkout_ff/freshness.rs, daemon_root_freshness.rs | daemon | logs |  |
 | `merge_queue.event` | forge_merge_queue/events.rs | daemon | logs |  |
@@ -1693,36 +1694,9 @@ of them ever emit `sweep.*` records; their token spend falls into
 `loom-ui:docs/token-analytics.md`'s "unattributed" bucket, reported as a
 single undifferentiated total with no per-role breakdown.
 
-Guide's Document Maintenance phase (the WORK_LOG.md/WORK_PLAN.md/README.md
-docs PRs) closes a **narrow slice** of that gap with its own small, decoupled
-local telemetry surface — deliberately **not** wired into the
-`loom-daemon`/Cloudflare pipeline above, since attaching a role prompt to the
-`SweepRegistry` machinery would be a much larger change than this issue's
-visibility-only scope:
-
-- **Emission**: `loom-daemon guide create-docs-pr` (Step 5, #15851) calls
-  `./.loom/scripts/guide-docs-telemetry.sh record --pr <N> --duration-sec <N>
-  --files <csv>` right before releasing the docs-guide lock, appending one
-  JSON line — `{schema_version, emitted_at, emitted_at_epoch, host_id,
-  record: {kind: "guide.docs_maintenance", repo, pr_number, duration_sec,
-  files_changed}}` — to `.loom/logs/guide-docs-telemetry.jsonl` (gitignored,
-  host-local, same directory `sweep-outcome-telemetry.jsonl` already lives
-  in). `duration_sec` is the phase's elapsed lock-hold time
-  (`docs-guide-lock.sh age`, read before release) — a proxy for agent/token
-  spend, not a real token count (no token-usage API is available to a role
-  prompt's shell environment).
-- **Query**: `./.loom/scripts/guide-docs-telemetry.sh report --since 7d`
-  (accepts `7d`/`24h`/`30m`/`90s`/a bare integer of seconds; `--json` for a
-  machine-readable summary) prints doc-maintenance PR count and total/average
-  phase time over the window, from one command — a zero-activity window
-  renders "No doc-maintenance PRs in this window." rather than erroring.
-- **What this does NOT do**: it does not add a `guide.*` kind to the wire
-  schema in `.loom/docs/telemetry-schema.md`, does not export anywhere, and
-  does not appear in the Cloudflare-backed dashboard — it is a purely local,
-  single-host-at-a-time journal an operator queries directly on whichever
-  host is running Guide. A fleet-wide, dashboard-integrated version of this
-  (real per-account token attribution, multi-host aggregation) is a natural
-  follow-up, not required by #6136's acceptance criteria.
+Guide's former Document Maintenance phase (`guide-docs-telemetry.sh`, #6136)
+was retired with `WORK_LOG.md` / `WORK_PLAN.md` generation (#18124); role-tick
+and transcript token ingest now cover per-role spend directly.
 
 ## 5d. Non-daemon emitters onto the same backend (2am elastic compute, Issue #8304)
 
@@ -1830,7 +1804,6 @@ capture, and why) so you can produce the equivalent for your own instance.
 | `loom-ui:docs/query-api.md` | `/api/*` vs `/public/*` routes, redaction policy, live tail |
 | `defaults/observability/cycle-time-questions.md` | Cycle-time analytics on the OTLP sinks: the canonical question set (CT1–CT8), the rollup-vs-raw-TTL retention decision, and what it deliberately cannot answer |
 | `loom-ui:docs/token-analytics.md` | Burn curves, forecasting, per-repo attribution |
-| `defaults/scripts/guide-docs-telemetry.sh` | Local doc-maintenance throughput telemetry (§5b) — record + report, no daemon/Cloudflare involvement |
 | `loom-ui:migrations/0003_ephemeral_compute.sql` | `ephemeral_compute` schema decision + hostless-ingest provisioning rationale (§5d) |
 | `loom-ui:docs/reference-deployment.md` | Generic guidance/template for recording your own instance's deployment identity in your own infrastructure repo — carries no operator identity here |
 | `loom-daemon/src/observability/mod.rs` | Config resolution, collector/queue/exporter/sender source of truth |

@@ -203,6 +203,17 @@ worktree. It keeps branch refs and refuses primary, locked, out-of-volume,
 or unpublished worktrees. Publish or save any local commits before retrying.
 Use a separate call for `--branch` or `--issue` discards.
 
+A seat walk remembers this refusal per seat and repository (#18060), in
+`dirty-clones.json` in the seat's state directory, and offers that seat only
+after every other eligible one. It still tries it when no other seat can be
+prepared, and a seat named or pinned by the caller is unaffected. The entry is
+dropped when the seat prepares that repository, a job that ran on it there
+ends, a recovery publishes or discards in that clone, a maintenance turn
+removes anything from the seat, or 30 minutes pass. After cleaning a clone by
+hand, expect its normal order back within that time. Skips are logged per walk
+(`skipped N seat(s) remembered dirty`) and counted on the dispatch tick span
+(`loom.dispatch.dirty_seats_skipped`).
+
 Untracked files under `.loom/lease-renew/` and the worktree-root `.cache/`
 are ignored. Tracked changes in those directories are reported.
 Preparation can remove an unlocked linked worktree when its commits are

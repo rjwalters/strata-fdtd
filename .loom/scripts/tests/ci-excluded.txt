@@ -14,14 +14,6 @@
 
 test-install-reinstall-safety.sh  Already wired in the "Installer Integration Tests" job (#4188); excluded here to avoid double-running it.
 tests/install/test-guard-first-resync.sh  Runs in Lint, whose full-history checkout includes the v0.20.146 resync script.
-
-# #15851: Guide's Step 5 is `loom-daemon guide create-docs-pr`, so the suites that pin
-# what Step 5 produces drive the real verb (lib/guide-docs-pr-fixture.sh). Wired in the
-# "Native Port Suites" job, which downloads the shared build first. Each calls
-# loom_test_require_daemon_bin, so it must FAIL, never SKIP, without a binary.
-test-guide-docs-pr-race.sh  Needs a built loom-daemon (#15851): the Step 5 half of every race scenario is the real `guide create-docs-pr`, not an extracted line.
-test-guide-post-stage-hook.sh  Needs a built loom-daemon (#15851): the post-stage hook runs inside `guide create-docs-pr`, so its eleven cases drive the verb.
-test-guide-work-plan-receipt.sh  Needs a built loom-daemon (#15851): the docs-PR body under test, receipt line and footer, is rendered by `guide create-docs-pr`.
 test-check-labels-drift.sh  Needs a built loom-daemon with `labels` (#10013); wired in the "Installer Integration Tests" job beside check-labels-drift.sh itself, which downloads the shared build first. It calls `loom_test_require_daemon_bin`, so it must FAIL, never SKIP, without a binary.
 test-spawn-codex.sh  Already wired in the "Codex Adapter Smoke (mocked)" job (#4468), which adds adapter-specific hermeticity guards; excluded here to avoid double-running it.
 

@@ -53,6 +53,11 @@ ROLE_DIR="$(pick_dir .claude/commands/loom defaults/.claude/commands/loom)"
 DOCS_DIR="$(pick_dir .loom/docs defaults/docs)"
 
 CHAMPION_MD="$ROLE_DIR/champion.md"
+skill_path=".agents/skills/loom-champion/SKILL.md"
+CHAMPION_SKILL="$REPO_ROOT/$skill_path"
+if [[ ! -f "$CHAMPION_SKILL" ]]; then
+    CHAMPION_SKILL="$REPO_ROOT/defaults/$skill_path"
+fi
 PROMO_MD="$ROLE_DIR/champion-issue-promo.md"
 TARGETED_MD="$ROLE_DIR/champion-targeted.md"
 CURATOR_RAW_MD="$ROLE_DIR/curator.md"
@@ -185,7 +190,7 @@ fi
 # block. `defaults/roles/champion.md` is a symlink to the commands copy the
 # extraction above ran; the .agents skill copy is generator output whose
 # byte-sync CI checks, pinned here so a hand-edited copy cannot drift.
-assert_contains "$(cat "$REPO_ROOT/defaults/.agents/skills/loom-champion/SKILL.md")" \
+assert_doc_contains "$CHAMPION_SKILL" \
     'IN("loom:evaluating","loom:issue","loom:building","loom:curated","loom:triage")' \
     "the generated loom-champion skill copy carries the same loom:triage exclusion (#13906)"
 

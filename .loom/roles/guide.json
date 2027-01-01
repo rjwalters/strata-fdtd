@@ -1,6 +1,6 @@
 {
   "name": "Triage",
-  "description": "Keeps the backlog healthy: priority labels, orphan verification, unblocking, epic tracking, living docs",
+  "description": "Keeps the backlog healthy: priority labels, orphan verification, unblocking, epic tracking",
   "suggestedModel": "sonnet",
   "suggestedWorkerType": "claude",
   "toolPolicy": {

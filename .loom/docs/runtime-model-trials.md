@@ -376,9 +376,10 @@ dispatcher resolves it in this order: explicit environment (unchanged from
 the single-key trial path above) > pool selection for the profile's provider
 > fail closed. Pool selection excludes disabled and bad-marked accounts, then
 prefers a `.allowlist` pin (falling back to the full eligible set if the pin
-is stale), then round-robins across what remains using the same rotation
-cursor `spawn-claude.sh`'s selection ladder uses — consecutive spawns
-alternate accounts. The chosen account's **name** (never the key) is recorded
+is stale), then — when a workspace repository identity resolves — narrows to
+accounts tied for the lowest live in-flight count (`0` = idle preferred first)
+and selects deterministically by repository affinity hash (#18122), falling
+back to the rotation cursor when no repo identity resolves. The chosen account's **name** (never the key) is recorded
 in the `LOOM_LAUNCH` record's `credentialAccount`/`credentialProvider`/
 `credentialSource` fields and in the sweep log; a host with no accounts
 registered for the provider is not an error (the harness is left to its own

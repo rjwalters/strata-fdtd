@@ -1497,6 +1497,105 @@ for mode in host macOS; do
 done
 rm -rf "$R35_PARENT"
 
+# #18092: upgrade the previous settings, then run the installed command through
+# the real dispatcher. The guard prints one line per call, including its root.
+echo "Test 36: launch project hooks from a checkout with separate Git metadata"
+R36_BASE=$(mktemp -d)
+R36_BASE="$(cd "$R36_BASE" && pwd -P)"
+R36="$R36_BASE/main checkout"
+git init -q --separate-git-dir "$R36_BASE/metadata" "$R36"
+git init -q "$R36_BASE/other"
+mkdir -p "$R36/sub" "$R36/.loom/hooks" "$R36/.claude"
+HOOKS36="$R36/.loom/hooks"
+S36="$R36/.claude/settings.json"
+cat > "$HOOKS36/hook-wiring.sh" <<'HOOK'
+printf '%s %s %s\n' "$1" "$2" "$LOOM_PROJECT_ROOT"
+exec bash "$TEST_DISPATCHER" "$@"
+HOOK
+cat > "$HOOKS36/guard-destructive.sh" <<'HOOK'
+#!/usr/bin/env bash
+printf '%s %s\n' "$0" "$LOOM_PROJECT_ROOT"
+HOOK
+chmod +x "$HOOKS36/guard-destructive.sh"
+touch "$HOOKS36/guard-background-subagents.sh"
+old_guard="$(_phook_prior_16817_project_cmd PreToolUse guard-destructive.sh)"
+old_stop="$(_phook_prior_16817_project_cmd Stop guard-background-subagents.sh)"
+jq -n --arg guard "$old_guard" --arg stop "$old_stop" --arg edited "$old_guard " '
+    {hooks: {PreToolUse: [{matcher:"Bash", hooks: [{type:"command",command:$guard}, {type:"command",command:$edited}]}],
+             Stop: [{matcher:"", hooks: [{type:"command",command:$stop}]}]}}' > "$S36"
+ensure_project_hook_wiring "$R36" >/dev/null
+CMD36="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$S36")"
+assert_eq "$CMD36" "$(_phook_project_cmd PreToolUse guard-destructive.sh)" "upgrade the exact #16817 guard command"
+assert_eq "$(jq -r '.hooks.PreToolUse[0].hooks[1].command' "$S36")" "$old_guard " "preserve the operator's one-byte edit"
+assert_eq "$(jq -r '.hooks.Stop[0].hooks[0].command' "$S36")" "$(_phook_project_cmd Stop guard-background-subagents.sh)" "upgrade the exact #16817 Stop command"
+before36="$(cat "$S36")"
+ensure_project_hook_wiring "$R36" >/dev/null
+assert_eq "$(cat "$S36")" "$before36" "reinstall leaves the upgraded settings byte-identical"
+
+run36() (
+    cd "$1" || exit 1
+    shift
+    unset LOOM_PROJECT_ROOT CLAUDE_PROJECT_DIR
+    env TEST_DISPATCHER="$REPO_ROOT/defaults/hooks/hook-wiring.sh" "$@" bash -c "$CMD36" </dev/null ||
+        printf 'launcher exited %s\n' "$?"
+)
+inline36="$HOOKS36/guard-destructive.sh $R36"
+expected36="PreToolUse guard-destructive.sh $R36
+$inline36"
+assert_eq "$(run36 "$R36/sub")" "$expected36" "unset project directory resolves the separate-git-dir checkout from a subdirectory"
+# The same harmless path-printing stub would report a different $0 here.
+mkdir -p "$R36_BASE/.loom/hooks"
+cp "$HOOKS36/guard-destructive.sh" "$R36_BASE/.loom/hooks/hook-wiring.sh"
+assert_eq "$(run36 "$R36_BASE/other" CLAUDE_PROJECT_DIR="$R36/sub")" "$expected36" "project anchor selects the checkout dispatcher and guard exactly once"
+mv "$HOOKS36/hook-wiring.sh" "$HOOKS36/hook-wiring.saved"
+assert_eq "$(run36 "$R36_BASE/other" CLAUDE_PROJECT_DIR="$R36/sub")" "$inline36" "inline guard receives the checkout root when the dispatcher is absent"
+
+git -C "$R36" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m fixture
+git -C "$R36" worktree add -q --detach "$R36_BASE/linked"
+git --git-dir="$R36_BASE/metadata" config core.worktree "$R36"
+assert_eq "$(run36 "$R36_BASE/linked")" "$inline36" "linked worktree uses the primary checkout recorded in separate metadata"
+git config --file "$R36_BASE/explicit.gitconfig" safe.bareRepository explicit
+for main36 in "$R36" "../main checkout"; do
+    git --git-dir="$R36_BASE/metadata" config core.worktree "$main36"
+    assert_eq "$(run36 "$R36_BASE/linked" GIT_CONFIG_GLOBAL="$R36_BASE/explicit.gitconfig")" \
+        "$inline36" "explicit discovery honors linked worktree core.worktree=$main36"
+done
+
+# git < 2.31 has no --path-format. Its rev-parse echoes an option it does not
+# know; also cover a git that rejects it. Neither may cost the guard (#18092).
+mkdir -p "$R36_BASE/oldgit" "$R36/sub/deeper"
+cat > "$R36_BASE/oldgit/git" <<'SHIM'
+#!/usr/bin/env bash
+args=()
+for a in "$@"; do
+    case "$a" in
+        --path-format=*)
+            [[ "$OLD_GIT_MODE" == reject ]] && exit 129
+            printf '%s\n' "$a" ;;
+        *) args+=("$a") ;;
+    esac
+done
+exec "$REAL_GIT" "${args[@]}"
+SHIM
+chmod +x "$R36_BASE/oldgit/git"
+REAL_GIT36="$(command -v git)"
+ln -s "$R36/sub/deeper" "$R36_BASE/shortcut"
+for mode36 in echo reject; do
+    for dir36 in "$R36" "$R36/sub/deeper" "$R36_BASE/shortcut" "$R36_BASE/linked"; do
+        assert_eq "$(run36 "$dir36" PATH="$R36_BASE/oldgit:$PATH" REAL_GIT="$REAL_GIT36" OLD_GIT_MODE="$mode36")" \
+            "$inline36" "guard runs under git without --path-format ($mode36) from ${dir36#"$R36_BASE"/}"
+    done
+done
+# A checkout reached through a symlink keeps the caller's spelling (#4495).
+ln -s "$R36_BASE" "$R36_BASE/alias"
+alias36="$R36_BASE/alias/main checkout"
+for dir36 in "$alias36" "$alias36/sub/deeper"; do
+    assert_eq "$(run36 "$R36_BASE/other" CLAUDE_PROJECT_DIR="$dir36")" \
+        "$alias36/.loom/hooks/guard-destructive.sh $alias36" \
+        "symlinked checkout path stays logical from ${dir36#"$R36_BASE"/}"
+done
+rm -rf "$R36_BASE"
+
 echo ""
 echo "======================================"
 echo "test-provision-hooks.sh: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

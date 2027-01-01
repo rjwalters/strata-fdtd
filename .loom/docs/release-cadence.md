@@ -388,7 +388,7 @@ are constants in `loom-daemon/src/install_compat.rs`:
 | Constant | Meaning | Recorded where |
 |---|---|---|
 | `SUPPORTS_INSTALLED` | the oldest installed Loom (`loom_version`) this daemon works with | in the daemon only |
-| `REQUIRES_DAEMON` | the oldest daemon the installed files this release ships work with | `.loom/install-metadata.json` `requires_daemon`, written by `loom-daemon init` and `scripts/install-loom.sh` |
+| `REQUIRES_DAEMON` | the oldest daemon the installed files this release ships work with | `.loom/install-metadata.json` `requires_daemon`, written by `loom-daemon init` and `scripts/install-loom.sh`, re-stamped by every resync (below) |
 
 **They move only when a change breaks compatibility**, in the PR that breaks
 it, never at release time:
@@ -396,9 +396,10 @@ it, never at release time:
 - Raise `REQUIRES_DAEMON` when shipped shell starts needing something an older
   daemon lacks: a new `loom-daemon` subcommand, or a hard
   `# requires-daemon: <sub> >= <version>` floor above the current value. The
-  same goes for a shipped prompt (`defaults/.claude/commands/loom/*.md`) that
-  starts calling a verb an older daemon lacks (#15644), and for one that
-  starts depending on a verb's new output, a new `action=` value or column:
+  same goes for a shipped prompt (`defaults/.claude/commands/loom/*.md` or
+  `defaults/roles/minimal/*.md`) that starts calling a verb an older daemon
+  lacks (#15644), and for one that starts depending on a verb's new output, a
+  new `action=` value or column:
   the compat step proves a verb exists in the floor release, not what it
   prints. That is how `champion-hold ratification`'s `doctor` answer (#16715)
   shipped in v0.20.93 through v0.20.98 with `requires_daemon` 0.20.92, and a
@@ -437,6 +438,41 @@ it, never at release time:
   half applied (a `claim_lost` is how that showed). Raising the value holds
   such a repo until its resync lands. `loom-daemon status` and a once-per-repo
   INFO line show which repos are in that state, but nothing holds them.
+
+### Where `requires_daemon` is written, and who keeps this repo's own (#17974)
+
+`requires_daemon` is a property of the installed files, so it moves with
+them, whoever writes the stamp:
+
+- `loom-daemon init` and `scripts/install-loom.sh` write it at install time.
+- A daemon resync writes it with every file change
+  (`loom-daemon/src/init/payload.rs`), and over files that already equal the
+  payload it writes that field alone, raised to `REQUIRES_DAEMON` and never
+  lowered, as one metadata-only commit
+  ([Workspace resync](daemon-reference.md#workspace-resync-10718)). A
+  workspace can match a release byte for byte and still carry the floor an
+  older resync left behind, or none at all. Without that repair such a
+  workspace is `W0` for good while a daemon between the recorded floor and
+  the payload's clears the compatibility check and is dispatched into files
+  it cannot run. This failure mode could explain #17966's `facts_unread`;
+  the affected worker's prompt source and dispatch decision were unverified.
+- `resync-installed.sh` rewrites it from the source tree's
+  `install_compat.rs` on every run, a run that changed nothing included
+  (#11680).
+
+**The PR raising `REQUIRES_DAEMON` also raises Loom's own stamp (#17966).**
+The daemon skips its source repo during workspace resync. The fleet publisher
+allows `scripts/version.sh` to change only the `loom_version` value in
+`.loom/install-metadata.json`. A bump that also changes `requires_daemon`
+is refused as `not_version_only`.
+
+Raise the source stamp's `requires_daemon` to the new claim in the same PR,
+keeping any higher floor. The install compatibility test checks that the
+stamp covers the claim, including after a rebase where the `merge=ours`
+driver can discard the edit. For a dependency on a new daemon verb, ship
+the verb first and adopt it once the fleet has a release that provides it.
+Recording a provisional next patch in the source stamp would hold every
+older worker out of Loom until that release ships.
 
 The `Compatibility contract across adjacent releases` step of CI's
 `Install Surface Checks` job (`loom-daemon install-compat check`) proves both

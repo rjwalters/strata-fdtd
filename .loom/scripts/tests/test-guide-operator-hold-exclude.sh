@@ -12,7 +12,7 @@
 #
 # #9244 retired that duty with the urgent label itself. Since #11103 the
 # priority signal is two labels, `loom:important` and `loom:very-important`,
-# which Guide itself applies and removes (and renders in WORK_PLAN).
+# which Guide itself applies and removes.
 #
 # Verifies that:
 #   1. The "Finding Work" ready-queue search still excludes loom:building,
@@ -23,11 +23,8 @@
 #      of the retired urgent label anywhere.
 #   3. guide.md names no retired priority/tier label, states that Guide
 #      applies and removes both priority labels, and labels blockers itself.
-#   4. render_plan_body() renders "Very Important" and "Important"
-#      sections, executed against a stubbed $GH_READ.
 #
-# Hermetic: `gh` is stubbed with fixture JSON; only the real `jq` binary is
-# invoked — no forge/network calls.
+# Hermetic: grep assertions only — no forge/network calls.
 
 set -uo pipefail
 
@@ -83,65 +80,6 @@ assert_grep 'You add and remove `loom:important` / `loom:very-important`' "$GUID
     "guide.md states Guide applies and removes both priority labels"
 assert_grep 'label the blocker yourself' "$GUIDE_MD" \
     "guide.md labels a priority issue's blocker itself (no daemon inheritance)"
-
-# ---------------------------------------------------------------------------
-echo ""
-echo "Test 4: render_plan_body() renders one section per priority level"
-
-GUIDE_DOCS="$(dirname "$GUIDE_MD")/guide-documents.md"
-RPB_BODY="$(awk '/^render_plan_body\(\) \{/{flag=1} flag{print} /^\}/{if(flag){exit}}' "$GUIDE_DOCS")"
-HELPERS_BODY="$(awk -f "$SCRIPT_DIR/lib/guide-plan-helpers.awk" "$GUIDE_DOCS")" || exit 1
-if [[ -z "$RPB_BODY" ]]; then
-    fail "could not extract render_plan_body() from guide.md"
-elif ! command -v jq >/dev/null 2>&1; then
-    echo "  SKIP: jq not available"
-else
-    TMPROOT="$(mktemp -d)"
-    trap 'rm -rf "$TMPROOT"' EXIT
-    GH_STUB="$TMPROOT/gh"
-    cat > "$GH_STUB" <<'STUB'
-#!/usr/bin/env bash
-# Serves $LOOM_FIXTURE_DIR/<kind>-<label with ':' -> '_'>.json, or [].
-set -uo pipefail
-kind="${1:-}"; shift || true
-label=""; jqexpr=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --label) label="${2:-}"; shift 2 ;;
-    --jq)    jqexpr="${2:-}"; shift 2 ;;
-    *)       shift ;;
-  esac
-done
-fixture="$LOOM_FIXTURE_DIR/${kind}-${label//:/_}.json"
-if [[ -f "$fixture" ]]; then json="$(cat "$fixture")"; else json='[]'; fi
-if [[ -n "$jqexpr" ]]; then printf '%s' "$json" | jq -r "$jqexpr"; else printf '%s' "$json"; fi
-STUB
-    chmod +x "$GH_STUB"
-    FIX="$TMPROOT/fixtures"
-    mkdir -p "$FIX"
-    printf '%s' '[{"number":8191,"title":"Important issue B"},{"number":4765,"title":"Important issue A"}]' \
-        > "$FIX/issue-loom_important.json"
-    printf '%s' '[{"number":9001,"title":"Very important issue"}]' \
-        > "$FIX/issue-loom_very-important.json"
-
-    RENDER="$(LOOM_FIXTURE_DIR="$FIX" GH_READ="$GH_STUB" HELPERS_SRC="$HELPERS_BODY" RPB_SRC="$RPB_BODY" bash -c 'eval "$HELPERS_SRC"; eval "$RPB_SRC"; render_plan_body')"
-    SECTION="$(awk '/^## Important$/{f=1;next} f && /^## /{exit} f' <<<"$RENDER")"
-    if grep -q '^- \*\*#4765\*\*: Important issue A$' <<<"$SECTION" && grep -q '^- \*\*#8191\*\*: Important issue B$' <<<"$SECTION"; then
-        pass "the Important section lists every loom:important issue"
-    else
-        fail "expected both important issues in the Important section (got: $SECTION)"
-    fi
-    FIRST="$(grep -m1 '^- ' <<<"$SECTION")"
-    assert_eq "- **#4765**: Important issue A" "$FIRST" "important issues render in stable number order"
-    VSECTION="$(awk '/^## Very Important$/{f=1;next} f && /^## /{exit} f' <<<"$RENDER")"
-    assert_eq "- **#9001**: Very important issue" "$(grep -m1 '^- ' <<<"$VSECTION")" \
-        "the Very Important section lists the loom:very-important issue"
-    if grep -q '^| Important | 2 |$' <<<"$RENDER" && grep -q '^| Very important | 1 |$' <<<"$RENDER"; then
-        pass "the Backlog Balance table counts both levels"
-    else
-        fail "expected '| Very important | 1 |' and '| Important | 2 |' in the Backlog Balance table"
-    fi
-fi
 
 # ---------------------------------------------------------------------------
 echo ""

@@ -1190,7 +1190,7 @@ INSTALLER_GENERATED="$(sed -n '/^agent_skill_is_generated() {$/,/^}$/p' "$RESYNC
 LANDING_GENERATED="$(sed -n '/^generated_skill_md() {$/,/^}$/p' "$LAND_RESYNC")"
 CLASSIFIER_GENERATED="$(printf '%s' "$SHARED_FN" | sed -n '/^_resync_generated() {$/,/^}$/p')"
 for extracted in "$INSTALLER_GENERATED" "$LANDING_GENERATED" "$CLASSIFIER_GENERATED"; do
-    [[ -n "$extracted" ]] || { echo "FATAL: could not read the generated-skill predicate from every script" >&2; exit 1; }
+    [[ -n "$extracted" ]] || { echo "FATAL: could not read agent_skill_is_generated, generated_skill_md or _resync_generated" >&2; exit 1; }
 done
 # Each script's own marker constant goes with its function.
 INSTALLER_MARKER="$(sed -n '/^AGENT_SKILL_MARKER=/p' "$RESYNC")"
@@ -1217,15 +1217,23 @@ assert_eq no "$(shopt -s nocasematch; eval "$LANDING_MARKER"; eval "$LANDING_GEN
 assert_eq no "$(shopt -s nocasematch; eval "$CLASSIFIER_GENERATED"; quote_shape upper | _resync_generated SKILL.md && echo yes || echo no)" "the classifier rejects an uppercase marker under nocasematch"
 # The same bytes under a lowercase filename are a page. Exercise the paths,
 # since testing only the marker readers would bypass the filename checks.
-LANDING_SKILL_RESYNC="$(sed -n '/^is_agent_skill_resync() {$/,/^}$/p' "$LAND_RESYNC")"
-LANDING_KEEPS="$(sed -n '/^checkout_keeps_bytes() {$/,/^}$/p' "$LAND_RESYNC")"
-[[ -n "$LANDING_SKILL_RESYNC" ]] || { echo "FATAL: could not read is_agent_skill_resync" >&2; exit 1; }
+# is_agent_skill_resync calls source_index_names under `!`, where a missing
+# function's status 127 reads as "no" (#18075). So a function that cannot be
+# read is fatal, and any other command these cases cannot find is recorded and
+# asserted on after the last of them.
+LANDING_UNFOUND="$WORKDIR/landing-unfound"
+LANDING_SKILL_RESYNC='command_not_found_handle() { echo "$1" | tee -a "$LANDING_UNFOUND" >&2; return 127; }'
+for fn in is_agent_skill_resync source_index_names checkout_keeps_bytes; do
+    body="$(sed -n "/^$fn() {\$/,/^}\$/p" "$LAND_RESYNC")"
+    [[ -n "$body" ]] || { echo "FATAL: could not read $fn from the landing script" >&2; exit 1; }
+    LANDING_SKILL_RESYNC+=$'\n'"$body"
+done
 i="$(shopt -s nocasematch; eval "$INSTALLER_MARKER"; eval "$INSTALLER_GENERATED"
     agent_skill_is_generated "${LOWER##*/}" < "$CS/$LOWER" && echo yes || echo no)"
 rm "$CS/$LOWER"
 l="$(shopt -s nocasematch; set -o pipefail
-    eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; eval "$LANDING_KEEPS"; eval "$LANDING_SKILL_RESYNC"
-    REPO_ROOT="$CS" RELEASE_DEFAULTS="$REL7/defaults" is_agent_skill_resync "$LOWER" ' D' && echo yes || echo no)"
+    eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; eval "$LANDING_SKILL_RESYNC"
+    REPO_ROOT="$CS" RELEASE_DEFAULTS="$REL7/defaults" SOURCE_OVERRIDE="" is_agent_skill_resync "$LOWER" ' D' && echo yes || echo no)"
 git -C "$CS" restore -- "$LOWER"
 c="$(shopt -s nocasematch; sk_cls $'removed\t'"$LOWER" "$LOWER")"
 assert_eq no "$i" "the installer treats a lowercase skill.md as a page under nocasematch"
@@ -1267,8 +1275,8 @@ rm "$ENC/$OLD"
 ENC_BASE="$(git -C "$ENC" rev-parse HEAD)"
 check_skill_removal() {
     local base="$1" landing="$2" classifier="$3" scenario="$4"
-    assert_eq "$landing" "$(eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; eval "$LANDING_KEEPS"; eval "$LANDING_SKILL_RESYNC"
-        REPO_ROOT="$ENC" RELEASE_DEFAULTS="$REL7/defaults" is_agent_skill_resync "$OLD" ' D' && echo yes || echo no)" "landing $scenario"
+    assert_eq "$landing" "$(eval "$LANDING_MARKER"; eval "$LANDING_GENERATED"; eval "$LANDING_SKILL_RESYNC"
+        REPO_ROOT="$ENC" RELEASE_DEFAULTS="$REL7/defaults" SOURCE_OVERRIDE="" is_agent_skill_resync "$OLD" ' D' && echo yes || echo no)" "landing $scenario"
     assert_eq "$classifier" "$(_resync_retired_skill "$REL7" "$ENC" "$base" "$OLD" "" && echo yes || echo no)" "classifier $scenario"
 }
 check_skill_removal "$ENC_BASE" no no "refuses a checkout-converted skill"
@@ -1322,6 +1330,7 @@ git -C "$ENC" restore -- .gitattributes
 PATH="$LEGACY_GIT_BIN:$PATH" check_skill_removal "$CLEAN_BASE" yes yes "accepts a genuine retirement on Git before 2.40"
 PATH="$LEGACY_GIT_BIN:$PATH" check_skill_removal "$ENC_BASE" yes no "uses the selected commit's attributes on Git before 2.40"
 assert_eq "$STAGED_TREE" "$(git -C "$ENC" write-tree)" "attribute proofs preserve the consumer's staged changes"
+assert_eq "" "$(cat "$LANDING_UNFOUND" 2>/dev/null)" "the landing cases found every command they ran"
 
 rm -rf "$REL7_QUOTED"
 

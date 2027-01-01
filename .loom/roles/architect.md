@@ -42,7 +42,7 @@ The discovery example used to miss `docs/ROADMAP.md`, and nothing stopped an una
 4. A direction document that `CLAUDE.md` or `AGENTS.md` names. It can be one named section of a file, such as a README heading.
 5. An open forge milestone, earliest due date first.
 
-`WORK_PLAN.md` is Guide's backlog snapshot, and a README overview describes the project. Neither is direction. See [Guide's roadmap convention](guide-documents.md#work_planmd-vs-a-hand-written-roadmapmd-14009).
+`WORK_PLAN.md` is a backlog snapshot, and a README overview describes the project. Neither is direction.
 
 - **Cite it.** A feature proposal states the goal and where you read it on a `direction-source:` line directly below the premise record, whichever record applies.
 - **Stale direction.** Date a document by the status date it states, or by its last commit when it states none. `architect.directionStaleDays` in `.loom/config.json` sets the limit in days (default `30`). Past the limit, give the age on the `direction-source:` line. Where the document and the open `loom:very-important` or `loom:important` issues disagree, follow the labels.

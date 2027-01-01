@@ -95,7 +95,7 @@ The claim belongs on the issue. Add `loom:review-requested` to a new PR at creat
 ```bash
 loom-daemon park-record apply --issue <number> --blocked-by <N> --by builder --remove-label loom:building
 ```
-The body record gives Guide and `merge-pr.sh` the release condition. Use an open numbered blocker. The command refuses a closed blocker. If waiting for a release or a date, park on the issue or PR whose closing is the signal. For a cross-repository dependency, capability request or exceptional reason-only park, follow the exact recording and release rules in `.loom/docs/label-state-machine.md` → "Routing to a human". Never invent a blocker.
+The body record gives Guide and `merge-pr.sh` the release condition. Use an open numbered blocker. The command refuses a closed blocker. If waiting for a release or a date, park on the issue or PR whose closing is the signal. For a cross-repository dependency or exceptional reason-only park, follow the exact recording and release rules in `.loom/docs/label-state-machine.md` → "Routing to a human". A capability this session lacks is not a park: add the `<!-- loom:capability=<name> -->` marker to the issue body and release the claim (`builder-workflow.md`, #17963). Never invent a blocker.
 
 **Cause clears by itself (`batch_no_capacity`)?** Park with `loom-daemon park-record apply --issue <number> --transient capacity:batch --by builder --remove-label loom:building` (no `--blocked-by`/`--reason`). It records `attempt` and a retry time (30 min doubling to 24 h); Guide releases it once that passes. Do not use it for a cause a person must fix. Nothing needs clearing after a later successful run: the old record is harmless once the issue is no longer `loom:blocked`.
 

@@ -53,7 +53,6 @@ source "$SCRIPT_DIR/lib/assert.sh"
 ENTRY_POINTS=(
     "$SCRIPTS_DIR/worktree.sh"
     "$SCRIPTS_DIR/pr-worktree.sh"
-    "$SCRIPTS_DIR/docs-worktree.sh"
     "$SCRIPTS_DIR/cleanup-branches.sh"
     "$SCRIPTS_DIR/check-shutdown.sh"
 )

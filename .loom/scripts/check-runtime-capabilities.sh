@@ -52,12 +52,10 @@
 set -euo pipefail
 
 RED='\033[0;31m'
-YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 
 log_info() { echo -e "${BLUE}[check-runtime-capabilities]${NC} $*" >&2; }
-log_warn() { echo -e "${YELLOW}[check-runtime-capabilities] WARN${NC} $*" >&2; }
 log_error() { echo -e "${RED}[check-runtime-capabilities] ERROR${NC} $*" >&2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
