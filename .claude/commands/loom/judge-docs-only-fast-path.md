@@ -11,7 +11,7 @@ Primary Queue step 4b decision point in `judge.md`. Moved out of `judge.md`
 no fast path: the Judge takes the full evaluation.
 
 Parent #6107's telemetry showed the dominant cost of a docs-only
-`WORK_LOG.md`/`WORK_PLAN.md`/`README.md` PR (e.g. Guide's `loom-daemon guide create-docs-pr`)
+`WORK_LOG.md`/`WORK_PLAN.md`/`README.md` PR
 is not CI compute — `.github/workflows/ci.yml`'s `dorny/paths-filter` already
 skips every build/test job for this diff shape — it is the Judge review +
 Champion merge **agent/token cycle**: a full code evaluation (Evaluation
@@ -472,7 +472,7 @@ docs_only_fast_path_plan_check() {
     if [ -f "$guide" ]; then
       grep -Fq 'WORK_PLAN check' "$guide" 2>/dev/null || grep_status=$?
       if [ "$grep_status" -eq 1 ]; then
-        echo "NOT ELIGIBLE: installed Guide (.loom/roles/guide.md) lacks the #14204 receipt emitter — resync installed surfaces with ./.loom/scripts/resync-installed.sh; do NOT hand-type the receipt (#15220)"
+        echo "NOT ELIGIBLE: installed Guide (.loom/roles/guide.md) has no WORK_PLAN receipt emitter (retired in #18124), so a changed plan-body region takes the full review; do NOT hand-type the receipt (#15220)"
         return 0
       fi
     fi

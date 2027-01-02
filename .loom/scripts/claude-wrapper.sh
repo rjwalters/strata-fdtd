@@ -1955,9 +1955,8 @@ is_account_session_limit() { _retry_classify_bool session-limit "$1" "${2:-1}"; 
 # Re-select a DIFFERENT rotation account WITHOUT marking the current one bad
 # (#3947). Used for concurrent-session-limit faults: the account isn't broken,
 # it just can't take another simultaneous session, so we spread to a sibling
-# and retry. Advances the rotation cursor (native `loom-daemon tokens select`,
-# cut over from `loom_tools.tokens.select` in issue #4228) so a healthy
-# sibling is preferred over re-picking the saturated account. Returns 0 when a
+# and retry. Prefer accounts this launch hasn't tried, even when repository
+# affinity would keep picking a saturated one (#18122). Returns 0 when a
 # new token was exported, 1 when selection yielded nothing (including "no
 # loom-daemon binary resolved" — the same observable failure a broken Python
 # selector used to produce).
@@ -1970,6 +1969,7 @@ reselect_account_no_mark() {
         log_warn "No loom-daemon binary resolved — cannot re-select an OAuth account"
         return 1
     fi
+    _resolve_active_token_name "${ws}" "${daemon_bin}"
     _select_rotation_account "${ws}" "${daemon_bin}" || return 1
     log_info "Re-selected OAuth account → '${ACTIVE_TOKEN_NAME}' after concurrent-session limit (token NOT marked bad)"
     return 0
@@ -1999,12 +1999,16 @@ reselect_account_no_mark() {
 # role it was running. The prompt-cache account affinity that once made this
 # load-bearing (#8146: it named the very account being rotated away from, and
 # reselect_account_no_mark does not bad-mark) was removed by #17518;
-# test-token-cache-affinity.sh still guards the unset.
+# test-token-cache-affinity.sh still guards the unset. Pass only this launch's
+# retry history to the selector. Its reply updates the local _rotation_history
+# along with the new account. Neither selector input reaches the child.
 _select_rotation_account() {
     local ws="$1" daemon_bin="$2" sel_output _sel_rc
     set +e
     # shellcheck disable=SC2046
-    sel_output="$(env -u LOOM_ROLE "${daemon_bin}" tokens select --workspace "${ws}" --export $(declare -F loom_daemon_model_select_flag >/dev/null 2>&1 && loom_daemon_model_select_flag "${daemon_bin}" "${LOOM_MODEL:-}" || true) 2>/dev/null)"
+    sel_output="$(LOOM_TOKEN_ROTATE_FROM="${ACTIVE_TOKEN_NAME}" \
+        LOOM_TOKEN_ROTATE_HISTORY="${_rotation_history:-}" \
+        env -u LOOM_ROLE "${daemon_bin}" tokens select --workspace "${ws}" --export $(declare -F loom_daemon_model_select_flag >/dev/null 2>&1 && loom_daemon_model_select_flag "${daemon_bin}" "${LOOM_MODEL:-}" || true) 2>/dev/null)"
     _sel_rc=$?
     set -e
     [[ ${_sel_rc} -eq 0 && -n "${sel_output}" ]] || return 1
@@ -2059,7 +2063,7 @@ _exhaustion_phrase() {
     echo "${m:-usage limit}"
 }
 
-# Resolve the workspace whose .loom/tokens/ holds the account pool. Mirrors
+# Resolve the workspace for the native account pool lookup. Mirrors
 # spawn-claude.sh: LOOM_WORKSPACE wins, else the canonical repo root (so a
 # worktree shares the main checkout's token pool), else the wrapper's WORKSPACE.
 _resolve_token_workspace() {
@@ -2076,24 +2080,12 @@ _resolve_token_workspace() {
     printf '%s\n' "${WORKSPACE}"
 }
 
-# Fallback identification of the active account when LOOM_TOKEN_NAME is unset:
-# content-match the exported token against .loom/tokens/*.token. Deterministic
-# (exact content compare) — deliberately avoids lean-genius's `ls -t | head -1`
-# mtime heuristic, which mispicks the wrong account under concurrent spawns.
-_derive_token_name() {
-    local ws="$1" tok="$2"
-    [[ -n "${tok}" ]] || return 1
-    local tokens_dir="${ws}/.loom/tokens" f content
-    [[ -d "${tokens_dir}" ]] || return 1
-    for f in "${tokens_dir}"/*.token; do
-        [[ -e "${f}" ]] || continue
-        content="$(cat "${f}" 2>/dev/null)"
-        if [[ "${content}" == "${tok}" ]]; then
-            basename "${f}" .token
-            return 0
-        fi
-    done
-    return 1
+# An unnamed launch may be using the shared pool. Let the daemon resolve
+# the effective directory and match the inherited token without argv or logs.
+_resolve_active_token_name() {
+    if [[ -z "${ACTIVE_TOKEN_NAME}" && -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+        ACTIVE_TOKEN_NAME="$("$2" tokens current-name --workspace "$1" 2>/dev/null || true)"
+    fi
 }
 
 # Mark the active account exhausted in .loom/tokens/.bad_tokens, then re-run
@@ -2121,15 +2113,12 @@ rotate_exhausted_account() {
     ws="$(_resolve_token_workspace)"
     daemon_bin="$(declare -F loom_locate_daemon_bin >/dev/null 2>&1 && loom_locate_daemon_bin "${ws}" || true)"
 
-    if [[ -z "${ACTIVE_TOKEN_NAME}" ]]; then
-        ACTIVE_TOKEN_NAME="$(_derive_token_name "${ws}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" || true)"
-    fi
-
     if [[ -z "${daemon_bin}" ]]; then
         log_warn "No loom-daemon binary resolved — cannot mark '${ACTIVE_TOKEN_NAME:-unknown}' bad or re-select"
         return 1
     fi
 
+    _resolve_active_token_name "${ws}" "${daemon_bin}"
     if [[ -n "${ACTIVE_TOKEN_NAME}" ]]; then
         # The `[model-class:...]` suffix (#8058) still rides inside the existing
         # free-form reason field, so `tokens mark-bad` needs no new flag and
@@ -2152,7 +2141,7 @@ rotate_exhausted_account() {
     fi
 
     _select_rotation_account "${ws}" "${daemon_bin}" || return 1
-    log_info "Rotated OAuth account → '${ACTIVE_TOKEN_NAME}' (token tail=…${CLAUDE_CODE_OAUTH_TOKEN: -4})"
+    log_info "Rotated OAuth account → '${ACTIVE_TOKEN_NAME}'"
     return 0
 }
 
@@ -2174,15 +2163,12 @@ rotate_auth_dead_account() {
     ws="$(_resolve_token_workspace)"
     daemon_bin="$(declare -F loom_locate_daemon_bin >/dev/null 2>&1 && loom_locate_daemon_bin "${ws}" || true)"
 
-    if [[ -z "${ACTIVE_TOKEN_NAME}" ]]; then
-        ACTIVE_TOKEN_NAME="$(_derive_token_name "${ws}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" || true)"
-    fi
-
     if [[ -z "${daemon_bin}" ]]; then
         log_warn "No loom-daemon binary resolved — cannot mark '${ACTIVE_TOKEN_NAME:-unknown}' bad or re-select"
         return 1
     fi
 
+    _resolve_active_token_name "${ws}" "${daemon_bin}"
     if [[ -n "${ACTIVE_TOKEN_NAME}" ]]; then
         if "${daemon_bin}" tokens mark-bad "${ACTIVE_TOKEN_NAME}" \
             --reason "auth-dead: ${reason}" --workspace "${ws}" >/dev/null 2>&1; then
@@ -2195,7 +2181,7 @@ rotate_auth_dead_account() {
     fi
 
     _select_rotation_account "${ws}" "${daemon_bin}" || return 1
-    log_info "Rotated OAuth account → '${ACTIVE_TOKEN_NAME}' (token tail=…${CLAUDE_CODE_OAUTH_TOKEN: -4})"
+    log_info "Rotated OAuth account → '${ACTIVE_TOKEN_NAME}'"
     return 0
 }
 
@@ -2695,6 +2681,7 @@ run_with_retry() {
     # healthy but cannot start another simultaneous session), so we re-select a
     # DIFFERENT account WITHOUT marking the current one bad and retry. Bounded by
     # its own cap so a fully-saturated pool doesn't spin forever.
+    local _rotation_history=""
     local session_limit_retries=0
     local max_session_limit_retries="${LOOM_MAX_SESSION_LIMIT_RETRIES:-10}"
 
@@ -3185,9 +3172,7 @@ main() {
     # masked line so post-mortem debugging can confirm which spawn path was
     # used (env-token vs Keychain) without leaking secret material to logs.
     if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
-        local _tok_len=${#CLAUDE_CODE_OAUTH_TOKEN}
-        local _tok_tail="${CLAUDE_CODE_OAUTH_TOKEN: -4}"
-        log_info "OAuth auth mode: env-token (CLAUDE_CODE_OAUTH_TOKEN set, len=${_tok_len}, tail=…${_tok_tail})"
+        log_info "OAuth auth mode: env-token (CLAUDE_CODE_OAUTH_TOKEN set)"
     else
         log_info "OAuth auth mode: keychain (CLAUDE_CODE_OAUTH_TOKEN not set)"
     fi

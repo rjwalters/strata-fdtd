@@ -646,14 +646,22 @@ A named live criterion remains open until a trusted author posts the observation
 
 A daemon comment opening `<!-- loom:ac-route ... -->` means the PR merged and
 the quoted criteria are still unmet. Do not stop because the PR is merged, and
-do not rebuild it or open a PR for it.
+do not rebuild it or open a PR for it. These steps replace any checkout the
+notice itself gives: an older one says `origin/<default>`, which you must not
+use.
 
-1. Perform only the quoted criteria, on the current default branch. No issue
-   branch is needed, and `worktree.sh` refuses a merged one (#8280): use
-   `git worktree add --detach .loom/worktrees/ac-step-<N> origin/<default>` and
-   remove it afterwards.
-2. Comment on the issue with what you ran and observed, ending
-   `<!-- loom:ac-verified sha=<merged head> -->`.
+1. Read the PR number and full merged PR head SHA from the route notice.
+   Fetch the PR head with `git fetch origin refs/pull/<PR>/head`, which works
+   even if the source branch was deleted after a squash merge. Use that SHA
+   for `git worktree add --detach .loom/worktrees/ac-step-<N> <head>`.
+   Verify that `git -C .loom/worktrees/ac-step-<N> rev-parse HEAD` prints
+   the full SHA from the notice. If the fetch, checkout or verification fails,
+   keep the criterion open and post no marker. Never substitute a branch tip.
+2. Run only the quoted criteria from the verified worktree. For a batch or
+   simulation job, check that the job used that revision. Remove the worktree
+   afterwards. If every quoted criterion passed on that head, comment on the
+   issue with what you ran and observed, ending
+   `<!-- loom:ac-verified sha=<head> -->`.
 3. Run `./.loom/scripts/classify-ac-verification.sh --issue <N> --pr <PR>`. Only
    on exit `11`: `gh issue close <N> --reason completed`, then remove
    `loom:building`.

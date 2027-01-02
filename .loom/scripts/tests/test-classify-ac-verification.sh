@@ -305,18 +305,35 @@ case "\$*" in
   *) printf '<!-- loom:ac-verified sha=$SHA21 -->\n' ;;
 esac
 STUB
-# loom-daemon stub: prints the listing in \$T21_LISTING, or fails.
+# loom-daemon stub: serve the trusted issue and PR listings independently.
 cat > "$T21/loom-daemon" <<'STUB'
 #!/usr/bin/env bash
-[[ -n "${T21_LISTING:-}" ]] || exit 1
-printf '%s\n' "$T21_LISTING"
+case "$*" in
+  "forge trusted-comments --fetch 5 "*) listing=$T21_ISSUE_LISTING ;;
+  "forge trusted-comments --fetch 6 --with-body "*) listing=$T21_PR_LISTING ;;
+  *) exit 1 ;;
+esac
+[[ -n "$listing" ]] || exit 1
+printf '%s\n' "$listing"
 STUB
 chmod +x "$T21/gh" "$T21/loom-daemon"
-run21() { PATH="$T21:$PATH" LOOM_DAEMON_BIN="$T21/loom-daemon" T21_LISTING="$1" \
+run21() { PATH="$T21:$PATH" LOOM_DAEMON_BIN="$T21/loom-daemon" T21_ISSUE_LISTING="$1" T21_PR_LISTING="${2:-[]}" \
     "$CLASSIFY_SCRIPT" --issue 5 --pr 6 --repo o/r >/dev/null 2>&1; echo $?; }
 assert_eq "12" "$(run21 '[]')" "no trusted marker -> 12, whatever raw comments say"
 assert_eq "12" "$(run21 '')" "filter unavailable -> 12 (held open, fail safe)"
 assert_eq "11" "$(run21 "[{\"body\":\"ran it <!-- loom:ac-verified sha=$SHA21 -->\"}]")" "a trusted marker for the head -> 11"
+
+# Old notices quote the criterion verbatim. Only a separate observation can
+# verify it, even when that observation refers back to the routing decision.
+for header in "<!-- loom:ac-route route=queue pr=6 sha=$SHA21 -->" "<!-- champion:ac-hold pr=6 sha=$SHA21 -->"; do
+    marker="<!-- loom:ac-verified sha=$SHA21 -->"
+    notice=$(jq -n --arg h "$header" --arg m "$marker" '[{body: ($h + "\n> - [ ] Confirm on the next real run and post " + $m)}]')
+    attested=$(jq --arg h "$header" --arg m "$marker" '. + [{body: ("Ran the requested check for\n" + $h + "\nObserved four results.\n" + $m)}]' <<<"$notice")
+    assert_eq "12" "$(run21 "$notice")" "stored issue notice alone leaves the criterion open ($header)"
+    assert_eq "12" "$(run21 '[]' "$notice")" "stored PR notice alone leaves the criterion open ($header)"
+    assert_eq "11" "$(run21 "$attested")" "a separate trusted issue observation verifies the head ($header)"
+    assert_eq "11" "$(run21 "$notice" "$attested")" "a separate trusted PR observation verifies the head ($header)"
+done
 echo ""
 
 # -------- Test 22: phrase matching is boundary-anchored (#13900) --------

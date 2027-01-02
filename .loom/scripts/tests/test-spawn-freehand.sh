@@ -62,6 +62,8 @@ source "$EXPANDER"
 MIN_BUILDER="$(loom_expand_role_prompt "/loom:builder 42" "$REPO_ROOT" "minimal")"
 STOCK_BUILDER="$(loom_expand_role_prompt "/loom:builder 42" "$REPO_ROOT" "stock")"
 assert_contains "minimal builder expands target argument" "$MIN_BUILDER" "Target: \`42\`"
+assert_contains "minimal builder records a missing capability before the no-code exit" "$MIN_BUILDER" \
+    'mark the body (outsider-opened: comment line too) `<!-- loom:capability=<name> -->`; use the no-code exit, no park'
 if (( ${#MIN_BUILDER} < 3000 && ${#STOCK_BUILDER} > 4 * ${#MIN_BUILDER} )); then
     PASS=$((PASS + 1))
     printf '  PASS: minimal builder is %d B vs stock %d B (>4x smaller)\n' "${#MIN_BUILDER}" "${#STOCK_BUILDER}"
@@ -176,6 +178,13 @@ echo "=== 4. All 9 minimal role contracts, config resolution, auto-tier routing,
 for _role in builder judge curator doctor champion guide auditor architect hermit; do
     _exp="$(loom_expand_role_prompt "/loom:${_role} 123" "$REPO_ROOT" "minimal")"
     assert_contains "minimal ${_role} carries #11863 invocation header" "$_exp" "This session was invoked as \`/loom:${_role} 123\`"
+    case "$_role" in
+        builder|judge|doctor)
+            # shellcheck disable=SC2016
+            assert_contains "minimal ${_role} preserves the assigned Cargo target on both seat types" "$_exp" \
+                'Keep inherited `$CARGO_TARGET_DIR` under `<repo>/.loom/targets/` or `/workspace/cache/`.'
+            ;;
+    esac
     # Champion alone has a higher ceiling (#17869): its contract states the
     # merge-risk and recency merge gates, the steps stay in the long file.
     _max=3500
@@ -188,6 +197,9 @@ for _role in builder judge curator doctor champion guide auditor architect hermi
         printf '  FAIL: minimal %s unexpected size %d B\n' "$_role" "${#_exp}" >&2
     fi
 done
+assert_contains "minimal curator marks credentialed acceptance work" \
+    "$(loom_expand_role_prompt "/loom:curator 123" "$REPO_ROOT" "minimal")" \
+    'add `<!-- loom:capability=<name> -->` to the body'
 
 CFG_WS="$TMP_ROOT/cfg-ws"
 mkdir -p "$CFG_WS/.loom"

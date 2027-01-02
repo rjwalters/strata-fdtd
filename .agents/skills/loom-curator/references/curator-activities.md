@@ -354,7 +354,7 @@ Put exactly one `<!-- loom:points=N -->` on its own line, in the issue body or y
 **Every curation:** follow `curator-estimate.md` before applying `loom:curated`.
 Estimates never change approval, consolidation, dependencies or readiness.
 
-**Related but distinct**: `<!-- loom:capability=<name> -->` (#6892, on a held item only) is a separate convention, no Curator action — see `.loom/docs/label-state-machine.md` → "Capability marker" (#6885/#6893).
+**Related but distinct**: `<!-- loom:capability=<name> -->` (#6892) names a host credential the work needs — `cloud-profile:<name>` for a cloud batch run, `host-sudo`, `tailnet-access`, `forge-admin-token`. When an issue's acceptance needs a cloud run or another such credential, Curator adds the marker to the issue body during curation, and on an issue an outsider opened (whose body is not believed) also as its own line in a comment (one per capability, from the closed vocabulary in `.loom/docs/label-state-machine.md` → "Capability marker"): dispatch then draws the item only on a runtime that holds it (#17963), instead of starting a Builder that cannot submit and parks the issue. On a held item the marker is the capability lane's input (#6885/#6893); on an unmarked issue it is a non-blocking finding, never a reason to hold.
 
 ## Where to Add Enhancements
 

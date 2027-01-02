@@ -31,19 +31,21 @@ reproduced it from an isolated build.
 
 Decide once, before your first verdict-bearing build:
 
-1. **`$CARGO_TARGET_DIR` is set to a Loom-owned dir**: a path under
-   `<repo>/.loom/targets/`, or the per-worktree dir named in your worktree's
-   `.loom-cargo-target-dir`. Use it as given. Loom created it for this run
-   and reclaims it (see Cleanup). Do not export another or delete it.
-2. **Otherwise** (unset, a shared cache, an operator value, or you are one of
-   several agents building concurrently in one session, which all inherit the
-   same value): build into your worktree's own `target/`.
+1. **`$CARGO_TARGET_DIR` is set to a Loom-owned per-run dir**: a path under
+   `<repo>/.loom/targets/`, `/workspace/cache/` (a private seat's per-step
+   target), or the per-worktree dir named in your worktree's
+   `.loom-cargo-target-dir`. **Use `$CARGO_TARGET_DIR` as given** — do **not**
+   override it to `$PWD/target`, export another, or delete it. Loom isolated it
+   for this run and reclaims it automatically (see Cleanup).
+2. **Otherwise** (`$CARGO_TARGET_DIR` is unset, points to a host-wide shared
+   cache outside those Loom-owned per-run roots, or multiple agents share one
+   attended session and inherit the same dir): build into `$WORKTREE_ABS/target`.
 
    ```bash
    CARGO_TARGET_DIR="$WORKTREE_ABS/target" cargo test -p loom-daemon --test the_test_you_need
    ```
 
-   Nobody else builds there, and it is removed with the worktree.
+   Nobody else builds there, and Loom strips or removes it when the step or worktree ends.
 3. **Only if the build must live outside the repo** — the operator's build
    policy puts it on another volume (which is also where `guards.scratchRoot` /
    `LOOM_GUARD_SCRATCH_ROOT` then point the scratch root), or a multi-GB tree
@@ -83,22 +85,20 @@ rebuild. Only a result from one of the dirs above is verdict-bearing.
 
 ## Cleanup
 
-A case-1 dir is removed at run end only on a role-runner tick (the daemon's
-periodic `/loom:<role>` dispatch), once the harness and its process group have
-exited. For a daemon sweep spawn or a manual `spawn-worker.sh` nothing waits on
-the run, so the daemon's orphan sweep collects the dir 3 h or more after its
-owner exits. A case-2 dir goes with the worktree. **A case-3 dir is yours to
-remove**: `rm -rf` its printed path once your build has exited and before you
-finish. Removal is proved per session, by the session id that session's own
-hooks carry, so each agent removes what **it** created: do not assume another
-agent in the same sweep — a subagent or its orchestrator — can remove it for
-you.
-Do not background a build and end your run: it keeps the dir until the sweep. If
-you find a leftover dir that an earlier
-run created under `/tmp` (from before this recipe), remove it by its literal
-printed path (`rm -rf /tmp/cargo-target-123`). The `rmScope` guard
-(`defaults/docs/guard-hooks.md`) allows `/tmp` and `$TMPDIR` literals and
-denies an `rm -rf "$VAR"` it cannot resolve. Do not work around it.
+Loom removes a case-1 dir automatically when the step or sweep exits once its
+process group drains (both host-native `.loom/targets/` runs and private-seat
+`/workspace/cache/` step targets; the orphan/seat reapers collect anything left
+by an abrupt kill). A case-2 dir has its generated Cargo profile folders
+stripped at step exit and is removed whole with the worktree. **A case-3 dir is
+yours to remove**: `rm -rf` its literal printed path once your build has exited
+and before you finish. Removal is proved per session by the session id that
+session's hooks carry, so each agent removes what **it** created — do not assume
+a subagent or orchestrator can remove it for you.
+Do not background a build and end your run: it holds the dir open. If you find
+an older leftover dir under `/tmp`, remove it by its literal path
+(`rm -rf /tmp/cargo-target-123`); `rmScope` (`defaults/docs/guard-hooks.md`)
+allows `/tmp` literals and denies unresolvable `rm -rf "$VAR"`. Do not work
+around it.
 
 ## Not the same fix as `require-daemon-bin.sh` or a per-worktree target dir
 

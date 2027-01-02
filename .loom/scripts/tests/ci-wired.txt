@@ -122,9 +122,7 @@ test-default-branch.sh
 test-dependency-parse.sh
 test-detect-unlabeled-epics.sh
 test-disk-headroom.sh
-test-docs-guide-lock.sh
 test-docs-only-fast-path.sh
-test-docs-worktree.sh
 test-epic-label-preserved-on-escalation.sh
 test-extract-capability-markers.sh
 test-filing-lock.sh
@@ -140,43 +138,14 @@ test-github-app-token.sh
 test-gitignore-guard.sh
 test-guard-codex-bridge.sh
 test-guard-hook-schema.sh
-test-guide-docs-pinned-paths.sh
-test-guide-docs-pr-exclude-refresh.sh
-test-guide-docs-telemetry.sh
-test-guide-operator-attention-fold.sh
 test-guide-awaiting-revision-park.sh
 test-guide-blocked-unblock-limit.sh
 test-guide-pr-unblock-conflict-handoff.sh
 test-guide-operator-hold-exclude.sh
-test-guide-plan-body-stable-sort.sh
-test-guide-pool-pressure-defer.sh
-# #13892: Guide docs tick runs a repo-provided post-stage hook and stages its
-# printed paths by exact path; any hook failure is fail-closed. Hermetic.
 test-guide-superseding-block-merge-state.sh
-test-guide-work-log-rotation.sh
 test-guide-unblock-open-crossrepo.sh
 test-guide-split-parent-unblock.sh
 test-guide-stack-roots.sh
-test-guide-skip-docs.sh
-test-guide-work-log-debounce.sh
-test-guide-work-log-issue-out-of-order.sh
-test-guide-work-log-issue-pagination.sh
-test-guide-work-log-out-of-order-merge.sh
-test-guide-work-log-pr-pagination.sh
-test-guide-work-log-provenance.sh
-test-guide-work-log-self-loop.sh
-test-guide-work-plan-approved-review-label-fidelity.sh
-test-guide-work-plan-debounce.sh
-test-guide-work-plan-held-approved-reason.sh
-test-guide-work-plan-held-issue-suffix.sh
-test-guide-work-plan-held-unbucketed-count.sh
-test-guide-work-plan-inventory-read-guard.sh
-test-guide-work-plan-never-list.sh
-test-guide-work-plan-operator-hold-exclude.sh
-test-guide-work-plan-provenance.sh
-test-guide-work-plan-ready-open-pr-exclude.sh
-test-guide-work-plan-roadmap-convention.sh
-test-guide-work-plan-stamp.sh
 test-hard-exclusion-labels.sh
 test-hermit-backlog-candidates.sh
 test-host-sleep-config.sh
@@ -330,7 +299,6 @@ tests/hooks/test-guard-destructive-session-scratch.sh
 tests/hooks/test-guard-destructive-stash-scope.sh
 tests/hooks/test-guard-destructive-verdict-telemetry.sh
 tests/hooks/test-guard-destructive-write-confinement.sh
-tests/hooks/test-guard-guide-step3-admissible.sh
 tests/hooks/test-guard-confinement-evidence.sh
 tests/hooks/test-guard-loom-workflow.sh
 tests/hooks/test-guard-worktree-edit-bash-parity.sh
@@ -404,6 +372,9 @@ tests/hermit/test-stateless-ceremony.sh
 # scripts/ — repo-root tooling suites. Hermetic: builds a disposable git
 # repo under mktemp -d with its own identity, no network, no gh.
 scripts/test-changelog.sh
+# #17974: the version bump preserves the source floor. Hermetic:
+# a disposable tree with cargo and npm stubbed on PATH; no network.
+scripts/test-version-requires-daemon.sh
 
 # #11790: spawn-claude.sh's container gh credentials and
 # `gh-shim container-mount` sink mount. Hermetic: stub docker + stub daemon

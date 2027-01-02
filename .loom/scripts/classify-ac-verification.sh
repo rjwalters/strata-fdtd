@@ -55,8 +55,8 @@
 #   --head-sha <sha>     Override the head SHA the marker is checked against.
 #                        Required in hermetic mode when an evidence file is given.
 #   --body-file <path>   Read the issue body from a file instead of the forge.
-#   --evidence-file <path>  Read the marker-search text (comments, PR body) from
-#                        a file instead of the forge.
+#   --evidence-file <path>  Read trusted evidence bodies from a file. Callers
+#                        exclude route and hold notices before joining bodies.
 #   --help,-h            Show this help.
 #
 # Output (stdout, one tab-separated line per OUT-OF-BAND criterion; silent when
@@ -383,6 +383,15 @@ _classify_ac() {
     return "$verdict"
 }
 
+# Filter whole records before flattening the trusted listing. A route or hold
+# notice quotes criteria, and older notices can contain a literal marker.
+_fetch_ac_evidence() {
+    # requires-daemon: forge optional   An unavailable trust filter supplies no evidence.
+    "${LOOM_DAEMON_BIN:-loom-daemon}" forge trusted-comments --fetch "$@" 2>/dev/null |
+        jq -r '.[] | .body | strings |
+            select(startswith("<!-- loom:ac-route ") or startswith("<!-- champion:ac-hold ") | not)'
+}
+
 # ---- arg parsing ----
 ISSUE=""
 PR=""
@@ -432,11 +441,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         # Evidence may live on the issue's comments OR on the merged PR (body or
         # comments), and counts only from a TRUSTED author (#9548: an outsider's
         # marker is prose; the PR body only when the PR's author is trusted).
-        # requires-daemon: forge optional   Without `trusted-comments --fetch` (absent or older binary) there is no evidence: exit 12, the issue stays held open (the fail-safe answer).
-        EVIDENCE="$("${LOOM_DAEMON_BIN:-loom-daemon}" forge trusted-comments --fetch "$ISSUE" "${REPO_ARGS[@]}" 2>/dev/null | jq -r '.[].body' || echo '')"
+        EVIDENCE="$(_fetch_ac_evidence "$ISSUE" "${REPO_ARGS[@]}" || echo '')"
         if [[ -n "$PR" ]]; then
             EVIDENCE="$EVIDENCE
-$("${LOOM_DAEMON_BIN:-loom-daemon}" forge trusted-comments --fetch "$PR" --with-body "${REPO_ARGS[@]}" 2>/dev/null | jq -r '.[].body' || echo '')"
+$(_fetch_ac_evidence "$PR" --with-body "${REPO_ARGS[@]}" || echo '')"
             if [[ -z "$HEAD_SHA" ]]; then
                 HEAD_SHA="$(gh pr view "$PR" "${REPO_ARGS[@]}" --json headRefOid -q '.headRefOid' 2>/dev/null || echo '')"
             fi

@@ -60,7 +60,7 @@ When invoked with `/imagine <description>`, you guide the user through:
 3. [Name]      → Brainstorm and select project name
 4. [Create]    → Initialize local repo and GitHub
 5. [Install]   → Run Loom installation
-6. [Seed]      → Create README.md, WORK_PLAN.md, WORK_LOG.md
+6. [Seed]      → Create README.md
 7. [Issues]    → Create starter GitHub issues at loom:triage
 8. [Complete]  → Report success and next steps
 ```
@@ -331,105 +331,15 @@ cd {{PROJECT_NAME}}
 MIT
 ```
 
-### WORK_PLAN.md Template
-
-```markdown
-# Work Plan
-
-Backlog snapshot from current GitHub label state, maintained by the Guide role.
-
-The body below is a snapshot of GitHub label state as of the last merged docs-maintenance PR — it may lag live labels until the next one merges. The `_Generated:` stamp at the top of the generated region dates the snapshot; `git log -1 -- WORK_PLAN.md` finds the merge that wrote it.
-
-<!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
-
-## Very Important
-
-`loom:very-important` (one counts per workspace); every stage takes these first.
-
-*None.*
-
-## Important
-
-`loom:important`; taken before unlabelled work.
-
-*None.*
-
-## Ready
-
-Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues closed by an open `loom:pr` PR (listed under Approved).
-
-*None yet.*
-
-## In Progress
-
-Issues actively being worked (`loom:building`).
-
-*No issues currently being built.*
-
-## Proposed
-
-Issues under evaluation (`loom:triage`, `loom:architect`, `loom:hermit`, `loom:curated`).
-
-- **#1**: Project scaffolding and build setup
-- **#2**: Core {{CORE_COMPONENT}} implementation
-- **#3**: {{FEATURE_1}}
-- **#4**: {{FEATURE_2}}
-- **#5**: {{FEATURE_3}}
-
-## Epics
-
-Active epics with progress tracking.
-
-*No active epics.*
-
-## Backlog Balance
-
-| Bucket | Count |
-|------|-------|
-| Very important | 0 |
-| Important | 0 |
-| Ready (`loom:issue`, net of holds/building/merge-pending) | 0 |
-
-**Note:** Initial backlog seeded from project bootstrapping. Issue numbers above are placeholders — update after GitHub issues are created.
-```
-
-When generating `WORK_PLAN.md`, if the repo already keeps a hand-written roadmap (`ROADMAP.md` / `docs/ROADMAP.md` / `docs/roadmap.md`), add a line `Direction lives in the hand-written roadmap — see <path>.` right after the first preamble sentence. A freshly bootstrapped repo usually has none; then omit the line entirely (the Guide's convention).
-
-### WORK_LOG.md Template
-
-```markdown
-# Work Log
-
-Chronological record of completed work in this repository, maintained by the Guide role.
-
-Entries are grouped by date, newest first. Each entry references the merged PR or closed issue.
-
-<!-- Maintained automatically by the Guide triage agent. Manual edits are fine but may be overwritten. -->
-
-## Archives
-
-## Entries
-
-### {{TODAY_DATE}}
-
-- **Project bootstrapped** with Loom orchestration
-  - Project type: {{PROJECT_TYPE}}
-  - Tech stack: {{TECH_STACK}}
-  - Visibility: {{VISIBILITY}}
-  - Initial issues seeded: {{ISSUE_COUNT}}
-```
-
 ### Commit Documentation
 
 ```bash
 # Add documentation
-git add README.md WORK_PLAN.md WORK_LOG.md
+git add README.md
 git commit -m "$(cat <<'EOF'
-Add initial README, WORK_PLAN, and WORK_LOG
+Add initial README
 
 - Project vision and description with milestone markers
-- Work plan with seeded backlog for Guide role
-- Work log with bootstrapping entry
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 EOF
@@ -495,8 +405,6 @@ BODY
   --body "## Summary\n\n{{FEATURE_3_DESCRIPTION}}\n\n## Acceptance Criteria\n\n- [ ] Feature implemented\n- [ ] Tests passing"
 ```
 
-After creating issues, update the WORK_PLAN.md `## Ready` section with the actual issue numbers.
-
 ## Phase 8: Completion Report
 
 Provide a clear summary and next steps:
@@ -512,8 +420,6 @@ Provide a clear summary and next steps:
 - GitHub repository ({{VISIBILITY}})
 - Loom orchestration installed and configured
 - README.md with project vision and milestone markers
-- WORK_PLAN.md with seeded backlog for Guide
-- WORK_LOG.md with bootstrapping entry
 - {{ISSUE_COUNT}} GitHub issues at `loom:triage`
 
 ### Next steps:
@@ -639,7 +545,7 @@ Creating project...
 - Created GitHub repo: username/dotweave
 - Installed Loom orchestration
 - Merged Loom PR
-- Created README.md, WORK_PLAN.md, and WORK_LOG.md
+- Created README.md
 - Created 5 starter issues at loom:triage
 - Ready for development!
 

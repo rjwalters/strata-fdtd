@@ -429,35 +429,18 @@ process). Cron example (probe every 10 minutes):
 */10 * * * * cd /path/to/repo && ./.loom/scripts/probe-tokens.sh --ranking >> .loom/logs/probe-tokens.log 2>&1
 ```
 
-### Consumer: Guide's pool-pressure backoff (#6135)
+### Retired consumer: Guide's pool-pressure backoff (#6135, retired #18124)
 
-Guide's Document Maintenance phase consults pool pressure (a read of the
-already-refreshed ranking, **never** its own `tokens check --ranking` probe)
-before filing a WORK_LOG/WORK_PLAN docs-maintenance PR, so it can defer to a
-later tick when the pool is under pressure instead of competing with
-substantive Builder/Judge/Doctor work for the fleet's scarcest capacity — the
-sweep queue tends to run dry at exactly the moments the pool is most
-exhausted, and Guide still ticks every 15-30 minutes regardless.
-`loom-daemon guide create-docs-pr` (Step 5, #15851; until then the role
-prompt's `pool_pressure_fraction()`) reduces the ranking to "fraction of
-accounts NOT `available`" and compares it against
-`guide.docsMaintenance.poolPressureThreshold` (default `0.70`, config
-precedence env > `.loom/config.json` > default, same as
-`buildGate.loadThreshold`); once at/above threshold, filing is deferred until
-either pressure clears or `guide.docsMaintenance.poolPressureMaxDeferSecs`
-(default `14400` = 4h) has elapsed since the last docs-maintenance PR merged
-— the "never starves permanently" ceiling. Absent or unparseable ranking
-data is a valid numeric `0` (no pressure), but a read that produces no
-number at all is treated as pressure-UNKNOWN: deferred, bounded
-by the same ceiling, never a silent proceed (#14162). Full mechanism:
-`defaults/.claude/commands/loom/guide-documents.md` → "Step 4b: Check Token-Pool
-Pressure".
+Guide's former Document Maintenance phase consulted pool pressure before filing
+`WORK_LOG.md` / `WORK_PLAN.md` docs-maintenance PRs so it could defer under
+high pool pressure. Living-document generation is retired (#18124); the
+`loom-daemon tokens pressure` read below remains available as a cheap
+ranking-derived pressure indicator.
 
-#### It goes through `loom-daemon tokens pressure`, not a file read (#13839)
+#### `loom-daemon tokens pressure` (#13839)
 
-The fraction is the one this verb prints — the same function, called
-in-process since #15851 (before that, the role prompt's function spawned
-the verb):
+The fraction is derived from the refreshed ranking file without probing the
+upstream API:
 
 ```bash
 loom-daemon tokens pressure [--workspace <repo root>]   # prints 0-1, exits 0
@@ -534,21 +517,37 @@ bogus env token.
 
 ## Selection algorithm (`loom-daemon tokens select`)
 
-Three tiers, falling through to the next when the current tier yields nothing.
-Native Rust (`loom-daemon/src/tokens_pool/select.rs`), invoked directly by
-`spawn-claude.sh` / `claude-wrapper.sh` as of issue #4228 (epic #4081 Phase 2) —
-byte-compatible with the historical `loom_tools.tokens.select` implementation,
-which stays in-tree as reference/conformance material (`loom-tools/tests/tokens/`)
-but is no longer on the runtime path:
+The launcher and `loom-daemon tokens select` use the same Rust selector
+(`loom-daemon/src/tokens_pool/select.rs`). It tries three tiers in order,
+moving to the next when the current tier yields nothing.
+
+**Hosts with registered Claude seats** use the persistent rotation cursor
+in all three tiers. A single `.session-managed.json` under a Claude seat
+directory enables this behavior for the whole host, even if that account
+is ineligible. The selector sorts eligible names within the chosen tier
+before advancing the cursor. Resume pins bypass the cursor.
+
+On hosts without registered Claude seats, the selector uses repository
+affinity when available.
 
 1. **Ranking** — `.loom/tokens/.ranking` (pipe-delimited
-   `name|status|5h_util|limit_reset`, refreshed every <10 min). A persistent
-   rotation cursor spreads consecutive
-   dispatches one-per-account across the eligible accounts (#3909;
-   `LOOM_TOKEN_SPREAD_TOP_N` / `tokens.spreadTopN` optionally caps the window).
-2. **Allowlist** — `.loom/tokens/.allowlist` (one name per line). Random pick from
-   allowed accounts.
-3. **Random** — uniform pick from all `*.token` files.
+   `name|status|5h_util|limit_reset`, refreshed every <10 min). When a
+   repository identity resolves for the workspace (see below), selection
+   sorts the eligible healthy accounts by name,
+   slices a rotating active window of `tokens.activeWindowSize` accounts
+   (default `4`, advancing one slot every `tokens.activeWindowRotateSecs` =
+   `1800`s), and maps the repository deterministically into that window via
+   64-bit FNV-1a (`repo_affinity_hash`, #18122 — see below). Setting
+   `tokens.activeWindowSize` / `LOOM_TOKEN_ACTIVE_WINDOW_SIZE` to `0` (or
+   selecting from a directory with no repo identity) falls back to the
+   persistent rotation cursor, spreading consecutive dispatches one-per-account
+   across all eligible accounts (#3909; `LOOM_TOKEN_SPREAD_TOP_N` /
+   `tokens.spreadTopN` optionally caps the candidate set).
+2. **Allowlist** — `.loom/tokens/.allowlist` (one name per line). Active-window
+   repo-sticky pick when repo affinity resolves (and `activeWindowSize > 0`),
+   else random pick from allowed accounts.
+3. **Random** — active-window repo-sticky pick when repo affinity resolves (and
+   `activeWindowSize > 0`), else uniform random pick from all `*.token` files.
 
 Tokens marked bad in `.loom/tokens/.bad_tokens` are skipped at every tier.
 `loom-daemon tokens select --export` emits shell-evalable `export
@@ -623,6 +622,84 @@ and can be deleted. `claude-wrapper.sh`'s post-failure rotation still runs its
 `tokens select` under `env -u LOOM_ROLE`; that unset is now hygiene, and
 `test-token-cache-affinity.sh` still guards it.
 
+### Rotating active window and repo-sticky selection (#18122)
+
+Round-robin rotation across a large healthy pool (e.g. 21 Claude OAuth
+accounts) stretches a repository's per-account return gap past Claude's
+5-minute headless prompt-cache TTL (#17172), while a static
+`tokens.spreadTopN` would hammer the first `N` accounts in `.ranking` across
+every crew host without rotating load through the rest of the pool.
+
+`tokens_pool::select` instead combines a **time-rotating active window** with
+**stateless repository affinity** (`tokens_pool::repo_affinity`):
+
+- **Canonical repository key**. An explicit `LOOM_REPO_AFFINITY_SLUG` wins
+  (an empty value disables affinity). Otherwise Loom uses `LOOM_REPO`, then
+  the effective Git `origin` as `owner/repo`, then the checkout directory
+  name. The bounded, cached Git lookup honors includes, URL rewrites and
+  linked worktrees. A plain directory without an explicit identity keeps
+  the legacy selection behavior. Loom lowercases the key and hashes it with
+  64-bit FNV-1a (`repo_affinity_hash`).
+- **Active window (`tokens.activeWindowSize` / `tokens.activeWindowRotateSecs`)**:
+  over the filtered healthy, load-eligible, model-class-eligible candidate set,
+  candidates are sorted by account name so every host with the same healthy
+  pool computes the identical ring without shared state. At Unix timestamp `t`,
+  the window of width `W = min(activeWindowSize, eligible.len())` starts at
+  `((t / activeWindowRotateSecs) % eligible.len())` and selects
+  `window[repo_hash % W]`:
+  - `LOOM_TOKEN_ACTIVE_WINDOW_SIZE` > `tokens.activeWindowSize` > `4` (`<= 0`
+    disables windowing and restores legacy `next_rotation_index` full-pool
+    rotation).
+  - `LOOM_TOKEN_ACTIVE_WINDOW_ROTATE_SECS` > `tokens.activeWindowRotateSecs` >
+    `1800` (clamped `>= 60`).
+- **Uniform duty cycle & immediate spillover**: across `M` epochs each of the
+  `M` healthy accounts serves an identical `W / M` duty cycle. Any account that
+  acquires a `.bad_tokens` mark (including a model-class-scoped mark, #8058) or
+  `.ranking` exclusion drops out of `eligible` immediately so the next draw
+  spills over to a remaining healthy account.
+- **Dispatch after a concurrent-session limit on a host with Claude seats**.
+  Only the host can switch accounts, so the wrapper returns the capacity
+  fault even for an account running outside a seat. The next unpinned
+  dispatch advances to a sibling when the eligible pool is unchanged and
+  contains multiple accounts. No bad mark is written. Removing the last
+  registration restores normal active-window selection.
+- **Retry on hosts without Claude seats**. The selector tries unvisited
+  eligible accounts first, even with the active window disabled. After a
+  full pass it can revisit a sibling, always skipping the current account.
+  A capacity fault never marks an account bad. If no sibling is eligible,
+  selection fails and the proxy keeps its swap budget.
+  - An `.allowlist` that governs the draw also governs its retries. They move
+    among the allowed accounts only. If the current account is the only one
+    allowed and usable, selection fails and the wrapper falls back to its
+    normal backoff.
+  - `claude-wrapper.sh` passes the current account and the names it has
+    already tried to `tokens select` via `LOOM_TOKEN_ROTATE_FROM` and
+    `LOOM_TOKEN_ROTATE_HISTORY`. If `LOOM_TOKEN_NAME` is missing,
+    `loom-daemon tokens current-name --workspace <root>` matches the inherited
+    `CLAUDE_CODE_OAUTH_TOKEN` against the effective pool and prints only the
+    account name. It ignores retired in-worktree credentials.
+  - The egress proxy keeps the history on the host in the launch record.
+    Each new launch starts with an empty history and its usual affinity.
+  - Wrappers released before #18122 send no history, and a repository keeps
+    its installed copy until the workspace resync lands. The daemon treats
+    `tokens select --export` without `--auto-unpin` as such a retry when the
+    caller already runs on a pool account. It steps the rotation cursor past
+    that account instead of applying affinity. Launches pass `--auto-unpin`
+    and stay sticky.
+
+The same deterministic `repo_affinity_hash` breaks ties in the other two
+credential pools when a workspace repository identity resolves:
+
+- **Codex seats (`tokens_pool::health::select_healthy_for_class_at`)**: after
+  narrowing to the fewest transient failures and lowest measured weekly
+  utilization (#14585), multiple tied seats are sorted by name and selected via
+  `repo_hash % candidates.len()` so consecutive runs of a repository reuse the
+  same `loom-codex-session-<seat>` container checkout and caches.
+- **API-key pool (`api_keys_pool::select`)**: after tier-0 `maxConcurrent`
+  filtering and tier-2 `.allowlist` pinning, tier 3 narrows eligible accounts
+  to those tied for the **lowest current live in-flight lease count** (`0` =
+  idle keys preferred first) and selects `best[repo_hash % best.len()]`.
+
 ### `.ranking` status exclusions reach every tier (issue #5629)
 
 The `.ranking` file feeds **two** exclusion sets into the allowlist and random
@@ -656,10 +733,10 @@ and an account with no measured 5h utilization is written in the 2-field form
 — the Python probe (`check.py`) and monitor (`monitor.py`) paths and their
 byte-identical Rust ports (`tokens_pool::check` / `tokens_pool::monitor`).
 
-The ranked tier layers a **soft load gate** on top of the rotation cursor: in
-the preferred pass an account **at/above** the 5h threshold is excluded (so the
-cursor rotates only across the lightly-loaded accounts), and the fallback pass
-readmits them — the pool never hard-fails on load alone. A **missing or
+The ranked tier applies a **soft load gate** before the active window or
+rotation cursor. The preferred pass excludes accounts **at or above** the 5h
+threshold. The fallback pass readmits them so the pool never fails on load
+alone. A **missing or
 unparseable** utilization is treated as *unknown* → never gated. The threshold
 defaults to `0.70` and is overridable via the `LOOM_TOKEN_5H_LOAD_GATE` env var
 (a value `> 1.0` disables the gate); it follows the `LOOM_TOKEN_SPREAD_TOP_N`
@@ -2017,13 +2094,16 @@ For managed headless runs, `spawn-codex.sh` asks the native selector for an
 eligible profile and exports that profile as `CODEX_HOME`. Selection excludes
 disabled profiles, persistent `reauth_required` holds, and unexpired cooldowns;
 then prefers fewer recent transient failures. Within that group it prefers the
-seat(s) with the **lowest weekly (7d) utilization** (#14585) and round-robins
-among seats tied for the lowest. Ranking reads the provider's weekly window
+seat(s) with the **lowest weekly (7d) utilization** (#14585); when multiple
+seats remain tied and a repository identity resolves for the workspace, it
+selects deterministically by `repo_affinity_hash % candidates.len()` (#18122,
+falling back to round-robin when no repo identity resolves). Ranking reads the provider's weekly window
 from the seat's own rollout logs because provisioned profiles can share session
 history. A reading expires at its reported reset or after one known window
 from the observation when a reset is unavailable.
 If **any** candidate in the group lacks a live weekly reading, the whole group
-falls back to plain round-robin. A measured `0%` is a reading. Live-session
+remains tied for repository affinity or round-robin selection. A measured
+`0%` is a reading. Live-session
 preference, repository and model eligibility, and explicit profile pins apply
 first. A seat that turns out busy at lease time is skipped and the next-best
 eligible seat is tried. If none are healthy, selection exits closed rather than using

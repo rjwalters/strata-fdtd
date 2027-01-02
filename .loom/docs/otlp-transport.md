@@ -157,6 +157,10 @@ loom-daemon telemetry-export --input envelopes.jsonl --endpoint http://127.0.0.1
 It bounds input to 1 MiB/1000 envelopes, rejects placeholder endpoints before
 reading the key, prints acknowledgment/counter JSON, and exits unsuccessfully
 for partial rejection, drops or retries. It performs no automatic retries.
+For a `host.health` fixture with a measured agent-scope census, replay adds
+the same [`scope.orphans` log](telemetry-schema.md#scopeorphans) as the live
+collector unless the fixture already contains it. The acknowledgement counts
+include that companion envelope.
 Use synthetic fixtures; it assumes its input is already privacy-filtered, just
 like the normal daemon collector's output. It is not a redaction tool.
 

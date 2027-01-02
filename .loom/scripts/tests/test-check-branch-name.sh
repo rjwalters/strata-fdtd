@@ -305,7 +305,6 @@ case "$LDB_BODY" in
     *) fail "loom_default_branch no longer validates its result — every route-2 sink below is unguarded" ;;
 esac
 for sink in 'defaults/scripts/check-main-freshness.sh' \
-            'defaults/scripts/docs-worktree.sh' \
             'defaults/scripts/pr-worktree.sh' \
             'defaults/scripts/land-resync-commit.sh'; do
     if grep -q 'loom_default_branch' "$REPO_ROOT/$sink" 2>/dev/null; then

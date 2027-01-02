@@ -32,10 +32,12 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/test-merge-pr-tree-checks.XXXXXX")"
 trap 'rm -rf "$WORK" 2>/dev/null || true' EXIT
 
 FUNCS="$WORK/funcs.sh"
-awk '/^_check_tree_checks\(\) \{/ { print; exit }' "$MERGE_PR_SRC" > "$FUNCS"
+awk '/^_check_tree_checks\(\) \{/ { on=1 } on { print } on && /^}/ { exit }' "$MERGE_PR_SRC" > "$FUNCS"
 grep -q '_check_tree_checks()' "$FUNCS" || { echo "FATAL: could not extract _check_tree_checks" >&2; exit 2; }
 # shellcheck disable=SC1090
 source "$FUNCS"
+# shellcheck source=../lib/forge-helpers.sh
+source "$HELPERS_DIR/lib/forge-helpers.sh"
 
 # Stub daemon: records argv + invocation, then emits the canned outcome.
 make_stub() {
@@ -43,6 +45,7 @@ make_stub() {
     {
         echo '#!/usr/bin/env bash'
         echo "printf '%s\n' \"\$*\" >> '$WORK/argv-$mode'"
+        echo "cat > '$WORK/config-$mode'"
         case "$mode" in
             clean)    echo "echo LOOM-TREE-CHECKS-CLEAN" ;;
             red)      echo "echo 'Merge blocked: PR #7 merge tree fails the tree check \`scripts/check-migration-prefixes.sh\`'; echo 'duplicate prefix 002'; exit 1" ;;
@@ -71,11 +74,10 @@ echo "Testing _check_tree_checks behavior..."
 LOOM_DAEMON_BIN="$(make_stub clean)" run_guard
 assert_eq 0 "$LAST_RC" "passing tree -> guard passes"
 A="$(cat "$WORK/argv-clean")"
-assert_contains "$A" "merge-pr tree-checks --pr 7 --repo o/r --head-sha deadbeef --base-ref main" "daemon gets PR/repo/head/base operands"
-# The daemon must read the SAME config the guard just consulted (the main
-# checkout's), never the cwd's: run from an issue worktree, the cwd config is
-# the PR branch's own copy, which the PR could edit to declare no checks.
-assert_contains "$A" "--config $WORK/cfg/.loom/config.json" "daemon reads the guard's config, not the cwd's"
+assert_contains "$A" "merge-pr tree-checks --pr 7 --repo o/r --base-ref main" "daemon gets PR/repo/base operands"
+assert_contains "$A" "--config /dev/stdin --head-sha deadbeef" "daemon gets the guarded config and PR head"
+assert_eq '["scripts/check-migration-prefixes.sh","npm run typecheck"]' \
+    "$(jq -c '.merge.treeChecks' "$WORK/config-clean")" "daemon gets the checks from the merging checkout's snapshot"
 
 # T2: failing tree refused, real output + failing check named, no bypass flag
 LOOM_DAEMON_BIN="$(make_stub red)" run_guard
@@ -110,10 +112,10 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/silent"; chmod +x "$WORK/silent"
 LOOM_DAEMON_BIN="$WORK/silent" run_guard
 assert_eq 1 "$LAST_RC" "exit 0 without the sentinel -> refused"
 
-# T6: malformed config with the file present reaches the daemon (which fails closed), never a silent pass
+# T6: malformed config with the file present fails closed during capture.
 echo '{ not json' > "$WORK/none/.loom/config.json"
 REPO_ROOT="$WORK/none" LOOM_DAEMON_BIN="$(make_stub broken)" run_guard
-assert_eq 1 "$LAST_RC" "malformed config -> daemon consulted, refused"
+assert_eq 1 "$LAST_RC" "malformed config -> refused"
 
 # T7: dry-run reports the would-block without blocking, and forwards --dry-run (no comments)
 DRY_RUN=true LOOM_DAEMON_BIN="$(make_stub red)" run_guard
